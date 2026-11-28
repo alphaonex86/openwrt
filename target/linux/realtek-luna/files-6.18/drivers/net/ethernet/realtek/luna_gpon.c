@@ -4773,7 +4773,10 @@ static int bosadump_proc_show_locked(struct seq_file *s, void *v)
 /* Only the mapped PON-IP windows (gaps bus-fault on read): the readable spans of
  * cross-compiler/stock_dump_good.txt, in order. */
 static const struct eth_reg_range pidump_ranges[] = {
-	{ 0x0000, 256 }, { 0x2000, 768 }, { 0x4000, 64 }, { 0x5400, 64 },
+	{ 0x0000, 256 },		/* no register of this span is named here */
+	{ 0x2000, 768 },		/* US SID counters, scheduler, pages: PI_RX_SID_GOOD_CNT_US .. PI_PON_SCH_OPT */
+	{ 0x4000, 64 },			/* US NI: PI_PKT_OK_CNT_US .. PI_MEDIA_STS_US */
+	{ PI_PROBE_SELECT_US, 64 },	/* US IO: PI_PROBE_SELECT_US, PI_IO_CMD_0_US, PI_IO_CMD_1_US */
 };
 
 static u32 pidump_rd(void *ctx, u32 at)
@@ -4896,17 +4899,17 @@ static int swdump_proc_show(struct seq_file *s, void *v)
 	/* The GPON MAC / GTC block, through its OWN accessor. A range ...
 	 * dev/MEASURED-luna_gpon.c.md sec 163. */
 	static const u32 gt[][2] = {		/* offsets into gpon_base (phys 0x1b700000) */
-		{0x010a0, 0x010c4}, {0x01180, 0x011c8},
-		{0x01400, 0x015fc}, {0x02400, 0x027fc},
-		{0x04280, 0x042a8}, {0x05080, 0x050ac},
-		{0x050e0, 0x05100}, {0x06400, 0x065fc},
+		{GPON_GTC_DS_PLOAM_MSG, 0x010c4}, {GPON_GTC_DS_MISC_CNTR_BIP_ERR_BLK, 0x011c8},
+		{GPON_GTC_DS_TRAFFIC_CFG, 0x015fc}, {GPON_BWMAP_DATA, 0x027fc},
+		{0x04280, 0x042a8}, {GPON_GTC_US_BOH_DATA, 0x050ac},
+		{GPON_GTC_US_PLOAM_DATA, 0x05100}, {GPON_GEM_US_PORT_MAP, 0x065fc},
 		/* swdump_readback_guard.py scanned only sw_field/sw_wr while ...
 		 * dev/MEASURED-luna_gpon.c.md sec 164. */
-		{0x0000c, 0x00014}, {0x01004, 0x01080}, {0x01200, 0x01208},
-		{0x0200c, 0x0200c}, {0x03010, 0x03024}, {0x04064, 0x04098},
-		{0x05010, 0x05054}, {0x050c0, 0x050c0}, {0x05140, 0x05140},
-		{0x05200, 0x05200}, {0x0526c, 0x0526c}, {0x06020, 0x06024},
-		{0x06260, 0x06260},
+		{GPON_RESET, 0x00014}, {GPON_GTC_DS_INTR_MASK, 0x01080}, {GPON_GTC_DS_TDM_PTI, 0x01208},
+		{GPON_BWMAP_CTRL, GPON_BWMAP_CTRL}, {0x03010, 0x03024}, {GPON_GEM_DS_MISC_IND, 0x04098},
+		{GPON_GTC_US_ONU_ID, 0x05054}, {GPON_GTC_US_PLOAM_IND, GPON_GTC_US_PLOAM_IND}, {0x05140, 0x05140},
+		{GPON_GTC_US_PROC_MODE, GPON_GTC_US_PROC_MODE}, {0x0526c, 0x0526c},
+		{GPON_GEM_US_PTI_CFG, 0x06024}, {GPON_GEM_US_EOB_MERGE, GPON_GEM_US_EOB_MERGE},
 	};
 	static const u32 gm[][2] = {		/* absolute phys (separate ioremap) */
 		{0x18012000, 0x180120fc}, {0x18013400, 0x180134fc},

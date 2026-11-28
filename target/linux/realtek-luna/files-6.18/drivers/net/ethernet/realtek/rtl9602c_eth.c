@@ -715,14 +715,31 @@ static int rtl9602c_uboot_swcore_bringup(struct luna_eth *ep)
  * 0x15000-0x15004, which the chip reloads itself (idle: before the re-init; after a CPU-port stall: later). In the
  * NIC, its counters and the interrupt masks that NAPI holds while it is stopped. Those are "status", compared and
  * never judged. */
+/* Each range is named by its first register in the RTL9602C register map. */
+#define SW_CHIP_DEBUG_OUT		0x000a0
+#define SW_CFG_HOTCMD2_TRG		0x00100
+#define SW_FORCE_P_DMP			0x11000
+#define SW_STAT_ACL_REASON		0x15000
+#define SW_ACL_TEMPLATE_CTRL		0x15008
+#define SW_STAT_CF_REASON		0x16000
+#define SW_STAT_PRIVATE_REASON		0x1c098
+#define SW_LED_LED			0x1e000
+#define SW_P_TX_ERR_CNT			0x20000
+#define SW_DIGITAL_INTERFACE_SELECT	0x23000
+#define SW_FC_TL_USED_PAGE_CNT		0x23100
+#define SW_FC_P_EGR_DROP_TH		0x2d018
+#define SW_FC_PE_USED_PAGE_CNT		0x2d028
 static const struct eth_reg_range rtl9602c_state_regs[] = {
-	{ 0x00000, 40 }, { 0x000a4, 23 }, { 0x00100, 128 }, { 0x11000, 128 }, { 0x13000, 16 }, { 0x15008, 22 },
-	{ 0x16000, 8 }, { 0x17000, 4 }, { 0x1c000, 38 }, { 0x1c09c, 153 }, { 0x1e000, 24 }, { 0x20000, 256 },
-	{ 0x20800, 2 }, { 0x2080c, 13 }, { 0x20c00, 2 }, { 0x20c0c, 13 }, { 0x23000, 64 }, { 0x2311c, 57 },
-	{ 0x25000, 4 }, { 0x27000, 16 }, { 0x2a000, 10 }, { 0x2d800, 64 }, { 0, 0 } };
+	{ SW_GPHY_IND_WD, 40 }, { SW_CHIP_DEBUG_OUT + 4, 23 }, { SW_CFG_HOTCMD2_TRG, 128 }, { SW_FORCE_P_DMP, 128 },
+	{ SW_VLAN_PORT_ACCEPT_FRAME_TYPE, 16 }, { SW_ACL_TEMPLATE_CTRL, 22 }, { SW_STAT_CF_REASON, 8 }, { SW_LUT_CFG, 4 },
+	{ SW_LUT_UNMATCHED_SA_CTRL, 38 }, { SW_STAT_PRIVATE_REASON + 4, 153 }, { SW_LED_LED, 24 },
+	{ SW_P_TX_ERR_CNT, 256 }, { 0x20800, 2 }, { 0x2080c, 13 }, { 0x20c00, 2 }, { 0x20c0c, 13 },
+	{ SW_DIGITAL_INTERFACE_SELECT, 64 }, { SW_FC_PON_GLB_HI_TH, 57 }, { SW_METER_TB_CTRL, 4 }, { SW_PISO_PORT, 16 },
+	{ SW_VLAN_EGRESS_TAG, 10 }, { SW_WFQ_CTRL, 64 }, { 0, 0 } };
 static const struct eth_reg_range rtl9602c_state_status[] = {
-	{ 0x000a0, 1 }, { 0x15000, 2 }, { 0x1c098, 1 }, { 0x20808, 1 }, { 0x20c08, 1 }, { 0x23100, 7 }, { 0x2d018, 3 },
-	{ 0x2d028, 4 }, { 0x2d058, 32 }, { 0, 0 } };
+	{ SW_CHIP_DEBUG_OUT, 1 }, { SW_STAT_ACL_REASON, 2 }, { SW_STAT_PRIVATE_REASON, 1 }, { 0x20808, 1 },
+	{ 0x20c08, 1 }, { SW_FC_TL_USED_PAGE_CNT, 7 }, { SW_FC_P_EGR_DROP_TH, 3 }, { SW_FC_PE_USED_PAGE_CNT, 4 },
+	{ 0x2d058, 32 }, { 0, 0 } };
 static const struct eth_reg_range rtl9602c_state_mib[] = { { SW_STAT_PORT_TX_MIB, 128 },
 							   { SW_STAT_PORT_RX_MIB_RTL9602C, 128 }, { 0, 0 } };
 static const struct { const char *name; u8 type, words; u16 rows; bool learned; } rtl9602c_state_l34[] = {

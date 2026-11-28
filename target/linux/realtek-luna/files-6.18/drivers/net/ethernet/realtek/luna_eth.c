@@ -2462,9 +2462,9 @@ static const struct luna_ring_ops luna_eth_ring_ops = {
 
 /* The GMAC's own registers, the same on every die: what a recovery snapshot reads of the NIC. */
 static const struct eth_reg_range luna_state_nic[] = {
-	{ 0x00, 4 }, { 0x14, 3 }, { 0x24, 6 }, { 0x40, 36 }, { 0xd4, 11 }, { 0, 0 } };
+	{ R_IDR0, 4 }, { R_TXERR, 3 }, { R_RXOKMUL, 6 }, { R_TCR, 36 }, { 0xd4, 11 }, { 0, 0 } };
 static const struct eth_reg_range luna_state_nic_status[] = {
-	{ 0x10, 1 }, { 0x20, 1 }, { 0x3c, 1 }, { 0xd0, 1 }, { 0, 0 } };
+	{ R_TXOKCNT, 1 }, { R_RXOKPHY, 1 }, { R_IMR, 1 }, { R_IMR0, 1 }, { 0, 0 } };
 
 static bool luna_sw_begin(void *ctx)
 {

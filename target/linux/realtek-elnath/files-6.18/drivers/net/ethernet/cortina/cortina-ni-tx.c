@@ -822,7 +822,8 @@ static struct cortina_ni __rcu *cortina_ni_pon_tx_ni;
 static const u8 cortina_ni_pon_hdr[CA_NI_PON_HDR_LEN] = {
 	0x00, 0x13, 0x25, 0x00, 0x00, 0x00,	/* DA */
 	0x00, 0x13, 0x25, 0x00, 0x00, 0x01,	/* SA */
-	0xff, 0xf1, 0x00, 0x01,			/* OMCI link type + G3 cos>=7 flag */
+	0xff, 0xf1,				/* link type: OMCI */
+	0x00, 0x01,				/* [14] = 0, [15] = cos > 6: the G3 build */
 };
 
 /* ⚠ THE POINTER IS ACQUIRED INSIDE AN RCU READ-SIDE SECTION, ...

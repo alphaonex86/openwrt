@@ -917,6 +917,17 @@ static const struct omci_attr omci_attrs[] = {
 	A_C(247, 16, 1, 0),			/* #16 Reset default */
 #endif
 #ifdef CONFIG_OLT_HSGQ
+	/* ---- ME 245 ONU information (inst 1); origin: Get by the HSGQ G01, stock MIB upload of X400AXF
+	 * (2026-10-30). Stock's constants; its account name and password (#8, #9) are never served ---- */
+	A_C(245, 1, 1, 1),			/* #1 */
+	A_C(245, 2, 1, 0),			/* #2 */
+	A_C(245, 3, 1, 0),			/* #3 */
+	A_ID(245, 4, vendor_id),		/* #4  Vendor */
+	A_ZERO(245, 5, 12),			/* #5  Serial number as text */
+	A_ID(245, 6, equipment_id),		/* #6  Model */
+	A_C(245, 7, 1, 1),			/* #7 */
+	A_ZERO(245, 8, 20),			/* #8  Account name */
+	A_ZERO(245, 9, 20),			/* #9  Account password */
 	/* ---- ME 251 WAN management ACL (mib_wanacl); origin: Get by the HSGQ G008 ---- */
 	A_CW(251, 1, 1, 0),			/* #1  Telnet */
 	A_CW(251, 2, 2, 0),			/* #2  Telnet port */

@@ -401,9 +401,8 @@ try_identity() {
 
 retry_identity() {
 	local interval=5
-	while :; do
+	until try_identity; do
 		sleep "$interval"
-		try_identity && return 0
 		interval=$((interval * 2))
 		[ "$interval" -le 300 ] || interval=300
 	done
@@ -441,7 +440,8 @@ start_service() {
 		return 0
 	}
 	capacity_from_env
-	try_identity && return 0
+	# The optics and the serial take seconds and only the PON waits for them:
+	# the worker applies them in order (the serial last: it starts ranging).
 	procd_open_instance identity
 	procd_set_param command /bin/sh /etc/init.d/gpon_provision --retry-identity
 	procd_set_param stdout 1

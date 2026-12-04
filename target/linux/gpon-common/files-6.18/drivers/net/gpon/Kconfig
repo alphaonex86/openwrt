@@ -129,6 +129,17 @@ config OLT_HSGQ
 	  writes reaches the wireless config (/proc/gpon_wifi, gpon-wifi).
 	  Off, all are unknown vendor classes again.
 
+config OLT_VSOL
+	bool "Serve VSOL OLTs"
+	depends on GPON_CORE
+	default y
+	help
+	  The VSOL vendor MEs 250 (extended IP host config) and 30001..30005
+	  (WAN number, config, PPPoE, port bind, IP host) as the V2801RGW
+	  stock uploads them (instance 0, and 0..2 of each WAN ME): read-only
+	  constants, uploaded by every board; nothing an OLT writes is held.
+	  Off, they are unknown classes.
+
 config OLT_CTC
 	bool "Serve CTC-extension OLTs"
 	depends on GPON_CORE

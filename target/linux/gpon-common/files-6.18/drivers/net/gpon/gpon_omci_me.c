@@ -333,7 +333,7 @@ static const struct omci_attr omci_attrs[] = {
 	/* ---- ME 2 ONU-Data (inst 0) ---- */
 	A_MDS(2, 1),				/* #1  MIB-Data-Sync */
 
-	/* ---- ME 256 ONU-G (inst 0).  ALL 14 attributes are servable: a
+	/* ---- ME 256 ONU-G (inst 0).  ALL 16 attributes are servable: a
 	 * missing one answers a short mask and the OLT re-GETs forever. ---- */
 	A_ID(256,  1, vendor_id),		/* #1  Vendor ID */
 	A_ID(256,  2, onu_g_version),		/* #2  Version */
@@ -343,12 +343,25 @@ static const struct omci_attr omci_attrs[] = {
 	A_C(256,  6,  1, 0x00),			/* #6  Battery backup */
 	A_C(256,  7,  1, 0x00),			/* #7  Admin state */
 	A_C(256,  8,  1, 0x00),			/* #8  Op state */
-	A_HIDE(256, 9, 1, OMCI_SRC_CONST, 0x00, 0),	/* #9  Survival time */
+	A_C(256,  9,  1, 0x00),			/* #9  Survival time */
 	A_ID(256, 10, loid),			/* #10 Logical ONU ID */
 	A_ID(256, 11, loid_passwd),		/* #11 Logical password */
 	A_C(256, 12,  1, 0x00),			/* #12 Credentials status */
-	A_HIDE(256, 13, 2, OMCI_SRC_CONST, 0x0000, 0),	/* #13 Ext TC-layer options */
-	A_HIDE(256, 14, 1, OMCI_SRC_CONST, 0x01, 0),	/* #14 ONT state */
+	A_C(256, 13,  2, 0x0000),		/* #13 Ext TC-layer options */
+	A_C(256, 14,  1, 0x01),			/* #14 ONT state */
+	/* #9/#13/#14 uploaded and #15/#16 served as zeros: the V2801RGW stock MIB upload */
+	A_ZERO(256, 15, 5),			/* #15 */
+	A_ZERO(256, 16, 4),			/* #16 */
+
+	/* ---- ME 91 PPTP 802.11 UNI (G.988), where a board declares it (extra-me-instances);
+	 * sizes as the V2801RGW stock plugin declares them ---- */
+	A_POOL(91, 1, 1, 1),			/* #1  Admin state: stock locked */
+	A_C(91, 2, 1, 0),			/* #2  Op state */
+	A_ZERO(91, 3, 8),			/* #3  TX data rates */
+	A_ZERO(91, 4, 8),			/* #4  RX data rates */
+	A_ZERO(91, 5, 16),			/* #5  TX power levels */
+	A_C(91, 6, 1, 0),			/* #6  ARC */
+	A_C(91, 7, 1, 0),			/* #7  ARC interval */
 
 	/* ---- ME 257 ONU2-G (inst 0) ---- */
 	A_ID(257,  1, equipment_id),		/* #1  Equipment ID */
@@ -948,6 +961,47 @@ static const struct omci_attr omci_attrs[] = {
 	A_POOL(252, 8, 24, 0),		/* #8  5 GHz SSID */
 	A_POOL(252, 9, 24, 0),		/* #9  5 GHz key */
 	A_POOL(252, 10, 1, 0),		/* #10  Commit */
+#endif
+#ifdef CONFIG_OLT_VSOL
+	/* ---- ME 250 extended IP host config, 30001..30005 WAN config (VSOL plugins);
+	 * origin: V2801RGW stock MIB upload (2026-10-30 capture), its values.  Read-only
+	 * constants: nothing an OLT writes is held, so no credential is ever served ---- */
+	A_C(250, 1, 1, 0),			/* #1  NAT status */
+	A_C(250, 2, 1, 0),			/* #2  Mode */
+	A_C(250, 3, 1, 0),			/* #3  Connect */
+	A_C(250, 4, 2, 1200),			/* #4  Release time */
+	A_ZERO(250, 5, 25),			/* #5  User */
+	A_ZERO(250, 6, 25),			/* #6  Password */
+	A_C(250, 7, 1, 0),			/* #7  State */
+	A_C(250, 8, 4, 0),			/* #8  Online duration */
+	A_C(30001, 1, 1, 0),			/* #1  WAN number */
+	A_C(30002, 1, 1, 0),			/* #1  WAN index */
+	A_TXT(30002, 2, 20, OMCI_TEXT_ZERO_DIGIT),	/* #2  WAN name 1 */
+	A_TXT(30002, 3, 20, OMCI_TEXT_ZERO_DIGIT),	/* #3  WAN name 2 */
+	A_C(30002, 4, 1, 0),			/* #4  Connection mode */
+	A_C(30002, 5, 1, 0),			/* #5  Connection type */
+	A_C(30002, 6, 2, 0),			/* #6  VLAN ID */
+	A_C(30002, 7, 1, 0),			/* #7  Priority */
+	A_C(30002, 8, 1, 0),			/* #8  NAT enable */
+	A_C(30002, 9, 1, 0),			/* #9  Address mode */
+	A_C(30002, 10, 1, 0),			/* #10 QoS enable */
+	A_C(30002, 11, 1, 0),			/* #11 Connection status */
+	A_C(30002, 12, 2, 0),			/* #12 MTU */
+	A_C(30003, 1, 1, 0),			/* #1  Proxy enable */
+	A_C(30003, 2, 1, 0),			/* #2  Dial pattern */
+	A_TXT(30003, 3, 16, OMCI_TEXT_ZERO_DIGIT),	/* #3  User name 1 */
+	A_TXT(30003, 4, 16, OMCI_TEXT_ZERO_DIGIT),	/* #4  User name 2 */
+	A_TXT(30003, 5, 16, OMCI_TEXT_ZERO_DIGIT),	/* #5  Password 1: stock's "0" */
+	A_TXT(30003, 6, 16, OMCI_TEXT_ZERO_DIGIT),	/* #6  Password 2 */
+	A_TXT(30003, 7, 16, OMCI_TEXT_ZERO_DIGIT),	/* #7  Service name 1 */
+	A_ZERO(30003, 8, 16),			/* #8  Service name 2 */
+	A_C(30004, 1, 1, 0),			/* #1  FE bind */
+	A_C(30004, 2, 1, 0),			/* #2  SSID bind */
+	A_TXT(30005, 1, 4, OMCI_TEXT_ZERO_DIGIT),	/* #1  IP address */
+	A_TXT(30005, 2, 4, OMCI_TEXT_ZERO_DIGIT),	/* #2  Mask */
+	A_TXT(30005, 3, 4, OMCI_TEXT_ZERO_DIGIT),	/* #3  Gateway */
+	A_TXT(30005, 4, 4, OMCI_TEXT_ZERO_DIGIT),	/* #4  Primary DNS */
+	A_TXT(30005, 5, 4, OMCI_TEXT_ZERO_DIGIT),	/* #5  Secondary DNS */
 #endif
 #ifdef CONFIG_OLT_HUAWEI
 	/* ---- ME 350 (mib_Me350, HW_EXTEND_ONT_ABILITY); origin: Huawei by name ---- */
@@ -2481,6 +2535,9 @@ static const struct {
 	{ OMCI_ME_PPTP_POTS_UNI, 0, OMCI_MI_POTS },
 	{ OMCI_ME_OLT_G, 0, OMCI_MI_ONE },
 	{ OMCI_ME_IP_HOST, 0, OMCI_MI_IP_HOST },
+#ifdef CONFIG_OLT_VSOL
+	{ 250, 0, OMCI_MI_ONE },
+#endif
 #ifdef CONFIG_OLT_HSGQ
 	{ OMCI_ME_WLAN_PROFILE, 0, OMCI_MI_WIFI },
 #endif
@@ -2495,6 +2552,13 @@ static const struct {
 	{ OMCI_ME_VEIP, OMCI_VEIP_INST, OMCI_MI_ONE },
 #ifdef CONFIG_OLT_HUAWEI
 	{ OMCI_ME_ONT2_ABILITY, 0, OMCI_MI_ONE },
+#endif
+#ifdef CONFIG_OLT_VSOL
+	{ 30001, 0, OMCI_MI_ONE }, { 30001, 1, OMCI_MI_ONE }, { 30001, 2, OMCI_MI_ONE },
+	{ 30002, 0, OMCI_MI_ONE }, { 30002, 1, OMCI_MI_ONE }, { 30002, 2, OMCI_MI_ONE },
+	{ 30003, 0, OMCI_MI_ONE }, { 30003, 1, OMCI_MI_ONE }, { 30003, 2, OMCI_MI_ONE },
+	{ 30004, 0, OMCI_MI_ONE }, { 30004, 1, OMCI_MI_ONE }, { 30004, 2, OMCI_MI_ONE },
+	{ 30005, 0, OMCI_MI_ONE }, { 30005, 1, OMCI_MI_ONE }, { 30005, 2, OMCI_MI_ONE },
 #endif
 #ifdef CONFIG_OLT_HSGQ
 	{ OMCI_ME_WLAN_COMMON, 0, OMCI_MI_WIFI_SSID },

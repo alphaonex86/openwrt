@@ -16,6 +16,7 @@
 # CONFIG_OLT_FIBERHOME is not set
 # CONFIG_OLT_HSGQ is not set
 # CONFIG_OLT_HUAWEI is not set
+# CONFIG_OLT_VSOL is not set
 # CONFIG_OLT_ZTE is not set
 # CONFIG_ONU_HALT_RESET is not set
 # CONFIG_PCIE_IPROC_BCMA is not set

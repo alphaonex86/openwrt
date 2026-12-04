@@ -3,6 +3,7 @@
 #
 # Run-from-RAM kernel: U-Boot bootm's an LZMA uImage loaded at 0x80000000.
 load-$(CONFIG_REALTEK_LUNA)	+= 0xffffffff80000000
+cflags-$(CONFIG_REALTEK_LUNA)	+= -I$(srctree)/arch/mips/include/asm/mach-realtek-luna
 
 # The RLX Taroko part (MIPS32 R1 here; the interAptiv one is R2) branches on a mul
 # that sits in its delay slot: keep mul out of delay slots (gcc -mfix-rlx).

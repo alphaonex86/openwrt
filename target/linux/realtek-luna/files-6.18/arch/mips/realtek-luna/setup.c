@@ -266,6 +266,7 @@ static void __init luna_ram_root_leaves_flash(void)
 	}
 }
 
+u32 luna_gmac_entry_io_cmd[2] __initdata;
 void __init device_tree_init(void)
 {
 	unflatten_and_copy_device_tree();

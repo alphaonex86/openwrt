@@ -3,8 +3,8 @@
 /*
  * The GMAC as the boot loader hands it over. Its RX engine may still own ring slots whose buffers lie in
  * memory the kernel is about to give its page allocator: until ndo_open resets the engine, a received frame
- * would be written into a page someone else owns. Stock stops and resets the engine at probe; this runs the
- * same stop from device_tree_init(), while memblock still owns all of memory, and says what it found.
+ * would be written into a page someone else owns. Stock stops and resets the engine at probe; kernel_entry_setup
+ * stops its DMA before .bss is cleared, this completes the stop from device_tree_init() and says what it found.
  */
 #include <linux/init.h>
 #include <linux/io.h>
@@ -30,8 +30,8 @@ void __init luna_gmac_quiesce_inherited(void)
 		pr_info("luna-gmac: boot loader left the engine clock-gated: no DMA to stop\n");
 		return;
 	}
-	io_cmd = ioread32(LUNA_GMAC0 + R_IO_CMD);
-	io_cmd1 = ioread32(LUNA_GMAC0 + R_IO_CMD1);
+	io_cmd = luna_gmac_entry_io_cmd[0];
+	io_cmd1 = luna_gmac_entry_io_cmd[1];
 	luna_eth_hw_stop(LUNA_GMAC0);
 	if (ioread32(LUNA_GMAC0 + R_IO_CMD) || ioread32(LUNA_GMAC0 + R_IO_CMD1))
 		pr_err("luna-gmac: the inherited DMA did not stop: IO_CMD %08x IO_CMD1 %08x\n",

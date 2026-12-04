@@ -96,7 +96,6 @@ config OLT_ZTE
 	bool "Serve ZTE OLTs"
 	depends on GPON_CORE
 	default y
-	select OLT_CTC
 	help
 	  What only a ZTE OLT needs of the ONU: the "zte" far-end profile
 	  (OMCC 0xa2, ME 138 and ME 340 on the VEIP), ZTE's vendor MEs 247
@@ -116,7 +115,6 @@ config OLT_HSGQ
 	bool "Serve HSGQ OLTs"
 	depends on GPON_CORE
 	default y
-	select OLT_CTC
 	help
 	  What only an HSGQ OLT needs of the ONU: its vendor ME 251 (WAN
 	  management ACL: telnet, HTTP, HTTPS, ICMP and their ports), held as
@@ -141,14 +139,13 @@ config OLT_VSOL
 	  Off, they are unknown classes.
 
 config OLT_CTC
-	bool "Serve CTC-extension OLTs"
-	depends on GPON_CORE
-	default y
+	def_bool OLT_ZTE || OLT_HSGQ
 	help
 	  The China Telecom OMCI extension several OLT vendors speak: ME 65529
 	  (ONU capability, Get by the HSGQ G008) and ME 65530 (LoID
-	  authentication, Set by the Entel and AXS ZTE OLTs). Selected by every
-	  OLT_<VENDOR> whose OLT was seen using it.
+	  authentication, Set by the Entel and AXS ZTE OLTs). A group: its
+	  selection is the list above, written once; an ME several OLTs share
+	  is gated on one such group, never copied per OLT (me_find.py).
 
 config OLT_HUAWEI
 	bool "Serve Huawei OLTs"

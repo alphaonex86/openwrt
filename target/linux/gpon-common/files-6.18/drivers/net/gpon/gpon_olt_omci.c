@@ -29,11 +29,6 @@ enum { LOCAL_PLAN = 1, LOCAL_GRAPH, LOCAL_ACS_DONE, LOCAL_ONLINE };
 #define OLT_ADDRESS	1
 #define OLT_TD		1
 
-/* G.988 MEs the OLT creates for the TR-069 push that the ONU model lacks. */
-#define ME_NET_ADDRESS	137
-#define ME_AUTH_METHOD	148
-#define ME_LARGE_STRING	157
-
 #define GET_VALUES	25	/* Get response value octets 11..35 */
 #define NEXT_VALUES	29	/* Get next response value octets 11..39 */
 #define UPLOAD_VALUES	26	/* MIB upload next value octets 14..39 */
@@ -71,11 +66,11 @@ static bool reached(u32 now, u32 at)
 static u8 extra_size(u16 class_id, u8 attr)
 {
 	switch (class_id) {
-	case ME_LARGE_STRING:
+	case OMCI_ME_LARGE_STRING:
 		return attr == 1 ? 1 : attr <= 16 ? GPON_OLT_PART_LEN : 0;
-	case ME_AUTH_METHOD:
+	case OMCI_ME_AUTH_SECURITY:
 		return attr == 1 ? 1 : attr <= 5 ? GPON_OLT_PART_LEN : 0;
-	case ME_NET_ADDRESS:
+	case OMCI_ME_NET_ADDR:
 		return attr <= 2 ? 2 : 0;
 	}
 	return 0;
@@ -541,20 +536,20 @@ static void plan_acs(struct gpon_olt_omci *o)
 		o->acs_fail = f;
 		return;
 	}
-	create(o, ME_LARGE_STRING, OLT_STRING, F_ACS);
-	put_num(set(o, ME_LARGE_STRING, OLT_STRING, F_ACS), 1, parts);
+	create(o, OMCI_ME_LARGE_STRING, OLT_STRING, F_ACS);
+	put_num(set(o, OMCI_ME_LARGE_STRING, OLT_STRING, F_ACS), 1, parts);
 	for (i = 0; i < parts; i++)
-		put_str(set(o, ME_LARGE_STRING, OLT_STRING, F_ACS), (u8)(2 + i),
+		put_str(set(o, OMCI_ME_LARGE_STRING, OLT_STRING, F_ACS), (u8)(2 + i),
 			p->acs_url + i * GPON_OLT_PART_LEN,
 			len - i * GPON_OLT_PART_LEN);
-	create(o, ME_AUTH_METHOD, OLT_AUTH, F_ACS);
-	put_num(set(o, ME_AUTH_METHOD, OLT_AUTH, F_ACS), 1,
+	create(o, OMCI_ME_AUTH_SECURITY, OLT_AUTH, F_ACS);
+	put_num(set(o, OMCI_ME_AUTH_SECURITY, OLT_AUTH, F_ACS), 1,
 		p->acs_user[0] ? 1 : 0);
-	put_str(set(o, ME_AUTH_METHOD, OLT_AUTH, F_ACS), 2, p->acs_user,
+	put_str(set(o, OMCI_ME_AUTH_SECURITY, OLT_AUTH, F_ACS), 2, p->acs_user,
 		text_len(p->acs_user, GPON_OLT_PART_LEN));
-	put_str(set(o, ME_AUTH_METHOD, OLT_AUTH, F_ACS), 3, p->acs_password,
+	put_str(set(o, OMCI_ME_AUTH_SECURITY, OLT_AUTH, F_ACS), 3, p->acs_password,
 		text_len(p->acs_password, GPON_OLT_PART_LEN));
-	s = create(o, ME_NET_ADDRESS, OLT_ADDRESS, F_ACS);
+	s = create(o, OMCI_ME_NET_ADDR, OLT_ADDRESS, F_ACS);
 	put_num(s, 1, OLT_AUTH);
 	put_num(s, 2, OLT_STRING);
 	s = set(o, OMCI_ME_TR069_SERVER, o->tr069, F_ACS);

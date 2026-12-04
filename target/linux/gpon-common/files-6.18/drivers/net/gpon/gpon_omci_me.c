@@ -1047,6 +1047,20 @@ static const struct omci_attr omci_attrs[] = {
 	A_C(30403, 1, 1, 0),
 	A_TXT(30405, 1, 4, OMCI_TEXT_ZERO_DIGIT),
 	A_TXT(30405, 2, 4, OMCI_TEXT_ZERO_DIGIT),
+	/* ---- 30406 aging time, 30407 MAC limit, 30408 port isolate, 30410 FE loop check,
+	 * 30411 MAC table, 30501 firewall grade (VSOL plugins); origin: the 2026-10-30 V2801RGW
+	 * stock MIB upload, sizes from its own plugin tables.  Constants ---- */
+	A_TXT(30406, 1, 2, OMCI_TEXT_ZERO_DIGIT),
+	A_C(30407, 1, 1, 0),
+	A_TXT(30407, 2, 2, OMCI_TEXT_ZERO_DIGIT),
+	A_C(30407, 3, 1, 0),
+	A_TXT(30407, 4, 2, OMCI_TEXT_ZERO_DIGIT),
+	A_C(30408, 1, 1, 0),
+	A_C(30410, 1, 1, 0),
+	A_TXT(30410, 2, 2, OMCI_TEXT_ZERO_DIGIT),
+	A_C(30411, 1, 2, 0),
+	A_TXT(30411, 2, 9, OMCI_TEXT_ZERO_DIGIT),
+	A_C(30501, 1, 1, 0),
 #endif
 #ifdef CONFIG_OLT_HUAWEI
 	/* ---- ME 350 (mib_Me350, HW_EXTEND_ONT_ABILITY); origin: Huawei by name ---- */
@@ -2608,6 +2622,7 @@ static const struct {
 	{ 30101, 0, OMCI_MI_ONE }, { 30101, 1, OMCI_MI_ONE }, { 30101, 2, OMCI_MI_ONE }, { 30101, 3, OMCI_MI_ONE }, { 30101, 4, OMCI_MI_ONE },
 	{ 30103, 0, OMCI_MI_ONE }, { 30103, 1, OMCI_MI_ONE }, { 30103, 2, OMCI_MI_ONE }, { 30103, 3, OMCI_MI_ONE }, { 30103, 4, OMCI_MI_ONE },
 	{ 30400, 0, OMCI_MI_ONE }, { 30401, 0, OMCI_MI_ONE }, { 30402, 0, OMCI_MI_ONE }, { 30403, 0, OMCI_MI_ONE }, { 30405, 0, OMCI_MI_ONE },
+	{ 30406, 0, OMCI_MI_ONE }, { 30407, 0, OMCI_MI_ONE }, { 30408, 0, OMCI_MI_ONE }, { 30410, 0, OMCI_MI_ONE }, { 30411, 0, OMCI_MI_ONE }, { 30501, 0, OMCI_MI_ONE },
 #endif
 #ifdef CONFIG_OLT_HSGQ
 	{ OMCI_ME_WLAN_COMMON, 0, OMCI_MI_WIFI_SSID },

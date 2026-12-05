@@ -138,6 +138,11 @@ static int rtl9602c_l34_op_install(void *sh, const struct gpon_flow_key *k,
 			*idx_out = f->hw_index;
 			p->last_hit = jiffies;
 		}
+		/* the engine egresses only to a switch port: a host behind the CPU (WiFi) has no row */
+		if (ret == -ENOENT)
+			return l34_refuse(&ep->cs.l34, L34_DS_NO_L2_ROW);
+		if (ret == -EOPNOTSUPP)
+			return l34_refuse(&ep->cs.l34, L34_DS_L2_ROW_OFF_LAN);
 		return ret;
 	}
 

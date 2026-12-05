@@ -344,6 +344,8 @@ int  rtl9602c_l34_flow_hit(struct rtl9602c_l34 *l, u16 hw_index, bool *active);
 /* With the routed switch on, a routed leg provisions the engine and is refused under this name: the block route
  * forwards its packets. */
 #define L34_ROUTED_NO_ROW "routed: forwarded by the block route, no row per flow"
+#define L34_DS_NO_L2_ROW "downstream: the LAN host has no switch L2 row (behind the CPU port: WiFi, or not learned)"
+#define L34_DS_L2_ROW_OFF_LAN "downstream: the LAN host's L2 row is on the PON or CPU port"
 void rtl9602c_l34_lan_neigh(struct rtl9602c_l34 *l, u32 ip, const u8 *mac);
 void rtl9602c_l34_proc_init(struct rtl9602c_l34 *l);	/* bring-up test harness */
 

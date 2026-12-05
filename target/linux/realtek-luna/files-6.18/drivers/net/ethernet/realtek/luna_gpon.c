@@ -7944,16 +7944,21 @@ static int gpon_install_tcont(u8 tcont, u16 alloc)
 		u8 qid = (tcont == GPON_OMCC_TCONT_ALT) ? swc->omcc_phys_qid
 						       : luna_tcont_phys_qid(tcont);
 		int drain_rc;
+		u32 qmapped;
 
 		pi_packed_set(PI_PON_TCONT_EN, tcont, 1, 1);	/* PON_TCONT_EN[tcont] (1b packed) */
 		/* Drain out the physical queue BEFORE binding it into the ...
 		 * dev/MEASURED-luna_gpon.c.md sec 220. */
-		drain_rc = luna_queue_drain(qid);
+		/* Like stock, only a queue joining the T-CONT is drained: a re-bind after a
+		 * teardown finds it still mapped, holding frames no grant will carry, and
+		 * that drain never completes (V2801RGW 2026-12-05, every Assign refused). */
+		qmapped = pi_packed_get(PI_PON_SCH_QMAP, tcont, swc->sch_qmap_bits);
+		drain_rc = qmapped & 0x1 ? 0 : luna_queue_drain(qid);
 		if (drain_rc < 0) {
 			pr_err("luna-gpon: qid %u drain-out failed (%d)\n", qid, drain_rc);
 			return drain_rc;
 		}
-		if (ctrl_queue && tcont == GPON_DATA_TCONT) {
+		if (ctrl_queue && tcont == GPON_DATA_TCONT && !(qmapped & 0x2)) {
 			drain_rc = luna_queue_drain(qid + 1);
 			if (drain_rc < 0) {
 				pr_err("luna-gpon: control qid %u drain-out failed (%d)\n",

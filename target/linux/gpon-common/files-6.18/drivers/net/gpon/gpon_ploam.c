@@ -280,6 +280,12 @@ static void set_state(struct gpon_ploam *o, enum gpon_ostate st, u32 now_ms)
 	if (prev != st)
 		o->popup_until_tick = 0;
 	o->state = st;
+	/* G.984.3, and stock on every O1/O2 entry: the ONU-ID goes back to 255. A refused
+	 * OMCC bind keeps it at O3 (stock too), and O3_UNHEARD must not carry it down. */
+	if (st <= GPON_O2_STANDBY && o->onu_id != 0xff) {
+		o->onu_id = 0xff;
+		o->ops->set_hw_onu_id(o->sh, 0xff);
+	}
 
 	/* ★ The EARLY clock, armed AFTER the state is really set -- ...
 	 * dev/MEASURED-gpon_ploam.c.md sec 40. */

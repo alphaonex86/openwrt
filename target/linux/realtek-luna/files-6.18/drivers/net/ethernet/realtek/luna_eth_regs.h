@@ -418,12 +418,14 @@ static inline u32 sw_packed_ins(u32 word, unsigned int port, unsigned int bits,
 /* The ingress ACL [tier 3, its register map and table list] */
 static const struct luna_ctl_acl rtl9602c_ctl_acl = {
 	.tmpl = 0x15008, .en = 0x15040, .permit = 0x15044, .act_ctrl = 0x15048, .pri_sel = 0x1C0F4,
+	.fs_ctrl = 0x23144, .fs_pppoe = 2,
 	.care_is_one = true,
 	.data_base = 128, .rule_tbl = 2, .act_tbl = 3, .act_words = 3, .rules = 96, .ports = 0xf,
 	.pri_shift = 11, .pri_groups = 2, .acl_weight_shift = 9, .addr_shift = 9,
 };
 static const struct luna_ctl_acl rtl9603cvd_ctl_acl = {
 	.tmpl = 0x15008, .en = 0x15048, .permit = 0x1504C, .act_ctrl = 0x15050, .pri_sel = 0x1C23C,
+	.fs_ctrl = 0x23188, .fs_pppoe = 1,
 	.data_base = 128, .rule_tbl = 2, .act_tbl = 3, .act_words = 2, .rules = 64, .ports = 0x3f,
 	.pri_shift = 16, .pri_groups = 4, .acl_weight_shift = 9, .addr_shift = 12,
 };

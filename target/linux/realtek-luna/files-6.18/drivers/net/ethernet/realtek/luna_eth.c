@@ -140,7 +140,7 @@ static_assert(R_TXOKCNT == 0x10 && R_TXERR == 0x14 && R_MISSPKT == 0x18 &&
 /* SoC per-IP enable (system block 0xb8000600, OUTSIDE the ...
  * dev/MEASURED-luna_eth.c.md sec 11. */
 #define R_RRING_ROUTING1 0x1370	/* RX-ring routing by priority: PRI_n_ROUTE = ring# at nibble n (operational default 0x65432100). 0 => all priorities to ring 0. */
-/* The control RX ring: the ingress ACL (luna_ctl_acl.h) stamps ARP and PPPoE discovery CTL_RX_PRIO, the
+/* The control RX ring: the ingress ACL (luna_ctl_acl.h) stamps ARP, PPPoE discovery and LCP CTL_RX_PRIO, the
  * GMAC routes that priority to its ring 2 and NAPI drains it first, so a WAN flood that fills the data
  * ring cannot take the link's control with it (the GMAC is luna_eth.c's). */
 #define CTL_RING_SIZE	64

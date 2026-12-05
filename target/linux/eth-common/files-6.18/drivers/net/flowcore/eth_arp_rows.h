@@ -12,6 +12,7 @@
 #include <linux/errno.h>
 #include <linux/string.h>
 #include <linux/types.h>
+#include "eth_row_bits.h"
 
 struct eth_arp_row {
 	u32	ip;		/* host order */
@@ -301,6 +302,34 @@ static inline int eth_arp_rows_mac_gone(struct eth_arp_rows *r, const u8 *mac)
 	return 0;
 }
 
+/* Where an engine's L2 row keeps what a take edits: eth_row_bits.h positions, as the stock table geometry gives them. */
+struct eth_l2_row {
+	u16 port, valid, arp, statik, age;
+	u8 port_w, age_w;
+};
+
+/* The form of a row taken on @port: static, valid, age 1 (a static unicast row still needs a nonzero age). */
+static inline void eth_l2_row_pin(const struct eth_l2_row *r, u32 *w, u8 port)
+{
+	eth_row_set(w, r->statik, 1, 1);
+	eth_row_set(w, r->age, r->age_w, 1);
+	eth_row_set(w, r->port, r->port_w, port);
+	eth_row_set(w, r->valid, 1, 1);
+}
+
+static inline bool eth_l2_row_ours(const struct eth_l2_row *r, const u32 *w)
+{
+	return eth_row_get(w, r->statik, 1) && eth_row_get(w, r->valid, 1);
+}
+
+/* -> true: a forwarding target, on an @allowed port or static on a @static_only one (a host behind the CPU port). */
+static inline bool eth_l2_row_target(const struct eth_l2_row *r, const u32 *w, u32 allowed, u32 static_only)
+{
+	u32 port = 1u << eth_row_get(w, r->port, r->port_w);
+
+	return (allowed & port) || ((static_only & port) && eth_row_get(w, r->statik, 1));
+}
+
 /* An L2 row the engine takes in its own form (e.g. a gateway's: static, marked) and gives back as it found it: the
  * row learnt before word for word, else none. */
 #define ETH_L2_WORDS 4
@@ -313,7 +342,7 @@ struct eth_l2_own_hw {
 	int (*read)(void *ctx, const u8 *mac, u32 *w);	/* -> 1 and *w: @mac's row, 0 none, or the read's error */
 	int (*take)(void *ctx, const u8 *mac, u8 port);	/* writes the engine's form -> the row index */
 	int (*put)(void *ctx, const u8 *mac, const u32 *w);	/* @w NULL: delete */
-	bool (*ours)(const u32 *w);				/* the engine's form */
+	bool (*ours)(void *ctx, const u32 *w);			/* the engine's form */
 };
 
 static inline int eth_l2_take(const struct eth_l2_own_hw *hw, void *ctx, struct eth_l2_taken *t, const u8 *mac,
@@ -346,7 +375,7 @@ static inline int eth_l2_give(const struct eth_l2_own_hw *hw, void *ctx, struct 
 	ret = hw->read(ctx, t->mac, w);
 	if (ret < 0)
 		return ret;
-	if ((ret && hw->ours(w)) != (t->had && hw->ours(t->before)))
+	if ((ret && hw->ours(ctx, w)) != (t->had && hw->ours(ctx, t->before)))
 		return -EIO;
 	t->taken = false;
 	return 0;

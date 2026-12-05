@@ -1668,9 +1668,13 @@ static void luna_chip_rx_seen(struct luna_eth *ep, const struct rx_desc *d, unsi
 	}
 }
 
-/* OWED: the luna_flow engine has no CPU-port host row yet; its WiFi downstream stays on the CPU path. */
+/* The flow engine routes to a host behind the CPU port once its L2 row is there; no engine on this die, none. */
 static const struct eth_cpu_host_ops *luna_chip_cpu_host_ops(struct luna_eth *ep)
 {
+#if IS_ENABLED(CONFIG_LUNA_FLOWOFFLOAD)
+	if (ep->cs.flow)
+		return &luna_flow_cpu_host_ops;
+#endif
 	return NULL;
 }
 

@@ -531,7 +531,7 @@ static int l34_l2_put(void *ctx, const u8 *mac, const u32 *w)
 	return ret < 0 && ret != -ENOENT ? ret : 0;
 }
 
-static bool l34_l2_ours(const u32 *w)
+static bool l34_l2_ours(void *ctx, const u32 *w)
 {
 	return l34_field_get(w, L2UC_STATIC_LSP, L2UC_STATIC_W) && l34_field_get(w, L2UC_ARPUSED_LSP, L2UC_ARPUSED_W);
 }

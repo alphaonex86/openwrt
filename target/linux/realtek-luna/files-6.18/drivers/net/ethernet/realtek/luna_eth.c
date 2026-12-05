@@ -1105,13 +1105,14 @@ static void luna_cpu_host_release(void *data)
 /* Hosts behind the CPU port (WiFi stations) offloaded like wired ones (eth_cpu_host.h), where the chip can. */
 static void luna_cpu_host_start(struct luna_eth *ep, struct device *dev)
 {
-	int ret = -EOPNOTSUPP;
+	int ret;
 
 	ep->cpu_host.ops = luna_chip_cpu_host_ops(ep);
 	ep->cpu_host.ctx = ep;
 	ep->cpu_host.lan = ep->ndev;
-	if (ep->cpu_host.ops)
-		ret = eth_cpu_host_start(&ep->cpu_host);
+	if (!ep->cpu_host.ops)
+		return;		/* no routing engine: nothing is offloaded, wired or not (its probe said so) */
+	ret = eth_cpu_host_start(&ep->cpu_host);
 	if (!ret)
 		ret = devm_add_action_or_reset(dev, luna_cpu_host_release, ep);
 	if (ret)

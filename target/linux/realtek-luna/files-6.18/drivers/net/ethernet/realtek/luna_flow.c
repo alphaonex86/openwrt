@@ -10,6 +10,7 @@
 #include "gpon_flow_offload.h"
 #include "luna_flow_sram.h"
 #include "luna_flow_mac.h"
+#include "eth_arp_rows.h"
 
 static bool hw_nat = true;
 module_param(hw_nat, bool, 0444);
@@ -24,11 +25,28 @@ struct luna_flow_priv {
 	u64 mib_bytes;
 };
 
+static const struct eth_l2_own_hw luna_flow_l2_own = {
+	luna_flow_l2_read, luna_flow_l2_take, luna_flow_l2_put, luna_flow_l2_ours
+};
+
+/* The engine's L2 row of @mac static on @port, given back as found: the ONU's own MACs and a host behind the CPU port. */
+static int luna_flow_l2_pin(struct luna_flow_mac_table *t, struct eth_l2_taken *row, const u8 *mac, u8 port)
+{
+	int ret = eth_l2_take(&luna_flow_l2_own, t, row, mac, port);
+
+	return ret < 0 ? ret : 0;
+}
+
+static int luna_flow_l2_unpin(struct luna_flow_mac_table *t, struct eth_l2_taken *row)
+{
+	return eth_l2_give(&luna_flow_l2_own, t, row);
+}
+
 struct luna_flow_engine {
 	struct luna_flow_sram sram;
 	struct luna_flow_mac_table macs;
-	struct luna_flow_local_mac local[2];
-	struct luna_flow_local_mac wan_pin;
+	struct eth_l2_taken local[2];
+	struct eth_l2_taken wan_pin;
 	struct gpon_flow_offload *fo;
 	struct gpon_edge edge;
 	bool initialized, provisioned;
@@ -191,7 +209,7 @@ static int luna_flow_provision(struct luna_eth *ep, const struct gpon_edge *edge
 		return ret;
 	e->provisioned = false;
 	for (i = 0; i < 2; i++) {
-		ret = luna_flow_local_put(&e->macs, &e->local[i]);
+		ret = luna_flow_l2_unpin(&e->macs, &e->local[i]);
 		if (ret)
 			return ret;
 	}
@@ -200,7 +218,7 @@ static int luna_flow_provision(struct luna_eth *ep, const struct gpon_edge *edge
 				      LUNA_FLOW_NETIF_WORDS, true);
 		if (ret)
 			return ret;
-		ret = luna_flow_local_get(&e->macs, &e->local[i],
+		ret = luna_flow_l2_pin(&e->macs, &e->local[i],
 					  i ? edge->wan_mac : edge->lan_mac,
 					  ep->cs.c->sw_map->cpu_port);
 		if (ret)
@@ -288,7 +306,8 @@ static int luna_flow_install(void *sh, const struct gpon_flow_key *key,
 	if (ret)
 		return ret;
 	ret = luna_flow_mac_get(&e->macs, &p->mac, act->gw_dmac,
-				ds ? ep->cs.lan_flood_mask : BIT(ep->cs.c->sw_map->pon_port));
+				ds ? ep->cs.lan_flood_mask : BIT(ep->cs.c->sw_map->pon_port),
+				ds ? BIT(ep->cs.c->sw_map->cpu_port) : 0);
 	if (ret)
 		return ret;
 	a.ingress_if = ds ? 1 : 0;
@@ -415,14 +434,42 @@ static void luna_flow_wan_pin(struct luna_eth *ep, const u8 *mac)
 	if (!ep->cs.flow)
 		return;
 	mutex_lock(&luna_flow_mutex);
-	ret = luna_flow_local_put(&ep->cs.flow->macs, &ep->cs.flow->wan_pin);
+	ret = luna_flow_l2_unpin(&ep->cs.flow->macs, &ep->cs.flow->wan_pin);
 	if (!ret && mac)
-		ret = luna_flow_local_get(&ep->cs.flow->macs, &ep->cs.flow->wan_pin, mac,
+		ret = luna_flow_l2_pin(&ep->cs.flow->macs, &ep->cs.flow->wan_pin, mac,
 					  ep->cs.c->sw_map->cpu_port);
 	mutex_unlock(&luna_flow_mutex);
 	if (ret)
 		netdev_err(ep->ndev, "WAN MAC lookup pin failed: %d\n", ret);
 }
+
+/* A host behind the CPU port (eth_cpu_host.h): its L2 row static on the CPU port, so the engine routes to it. */
+static int luna_flow_cpu_host_take(void *ctx, struct eth_l2_taken *t, const u8 *mac)
+{
+	struct luna_eth *ep = ctx;
+	int ret;
+
+	mutex_lock(&luna_flow_mutex);
+	ret = luna_flow_l2_pin(&ep->cs.flow->macs, t, mac, ep->cs.c->sw_map->cpu_port);
+	mutex_unlock(&luna_flow_mutex);
+	return ret;
+}
+
+/* ...given back as found; the flows still naming it flushed first (their MAC entry pins the row). */
+static int luna_flow_cpu_host_give(void *ctx, struct eth_l2_taken *t)
+{
+	struct luna_eth *ep = ctx;
+	int ret = 0;
+
+	mutex_lock(&luna_flow_mutex);
+	if (t->taken && luna_flow_mac_named(&ep->cs.flow->macs, t->mac))
+		ret = gpon_flow_offload_flush(ep->cs.flow->fo);
+	ret = ret ?: luna_flow_l2_unpin(&ep->cs.flow->macs, t);
+	mutex_unlock(&luna_flow_mutex);
+	return ret;
+}
+
+static const struct eth_cpu_host_ops luna_flow_cpu_host_ops = { luna_flow_cpu_host_take, luna_flow_cpu_host_give };
 
 static void luna_flow_stop(struct luna_eth *ep)
 {
@@ -439,7 +486,7 @@ static void luna_flow_stop(struct luna_eth *ep)
 		ret = luna_flow_reset(ep);
 	}
 	for (i = 0; !ret && i < 2; i++)
-		ret = luna_flow_local_put(&ep->cs.flow->macs, &ep->cs.flow->local[i]);
+		ret = luna_flow_l2_unpin(&ep->cs.flow->macs, &ep->cs.flow->local[i]);
 	if (ret)
 		netdev_err(ep->ndev, "flow shutdown failed: %d\n", ret);
 	mutex_unlock(&luna_flow_mutex);
@@ -513,11 +560,11 @@ static void luna_flow_release(void *data)
 	if (ret)
 		netdev_err(ep->ndev, "flow hardware reset failed during release: %d\n", ret);
 	for (i = 0; i < 2; i++) {
-		ret = luna_flow_local_put(&ep->cs.flow->macs, &ep->cs.flow->local[i]);
+		ret = luna_flow_l2_unpin(&ep->cs.flow->macs, &ep->cs.flow->local[i]);
 		if (ret)
 			netdev_err(ep->ndev, "local MAC restore failed: %d\n", ret);
 	}
-	ret = luna_flow_local_put(&ep->cs.flow->macs, &ep->cs.flow->wan_pin);
+	ret = luna_flow_l2_unpin(&ep->cs.flow->macs, &ep->cs.flow->wan_pin);
 	if (ret)
 		netdev_err(ep->ndev, "WAN MAC pin restore failed: %d\n", ret);
 	gpon_flow_offload_free(ep->cs.flow->fo);

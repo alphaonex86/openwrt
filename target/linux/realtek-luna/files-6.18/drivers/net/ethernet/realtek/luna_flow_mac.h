@@ -6,19 +6,19 @@
 #include <linux/string.h>
 #include "luna_l2_access.h"
 #include "luna_l34_acc.h"
+#include "eth_arp_rows.h"
 
 #define LUNA_FLOW_MAC_COUNT 256
 #define LUNA_FLOW_TABLE_MAC 10
 
 struct luna_flow_mac_layout {
 	const struct luna_l2_layout *l2;
-	u8 port_shift, port_bits, valid_shift, arp_shift, static_shift, age_shift;
+	struct eth_l2_row row;
 };
 
 static const struct luna_flow_mac_layout luna_flow_mac_rtl9603cvd = {
 	.l2 = &luna_l2_rtl9603cvd,
-	.port_shift = 2, .port_bits = 3, .valid_shift = 14, .arp_shift = 10,
-	.static_shift = 29, .age_shift = 5,
+	.row = { .port = 66, .port_w = 3, .valid = 78, .arp = 74, .statik = 61, .age = 69, .age_w = 3 },
 };
 
 struct luna_flow_mac_entry {
@@ -39,78 +39,11 @@ struct luna_flow_mac_ref {
 	bool owned;
 };
 
-struct luna_flow_local_mac {
-	u32 original[3], installed[3];
-	bool owned;
-};
-
-static inline int luna_flow_local_put(struct luna_flow_mac_table *t,
-				      struct luna_flow_local_mac *m)
+static inline void luna_flow_l2_key(u32 *w, const u8 *mac)
 {
-	u32 words[3];
-	int ret;
-
-	if (!m->owned)
-		return 0;
-	memcpy(words, m->installed, sizeof(words));
-	ret = luna_l2_access(t->sw, t->layout->l2, 0, words, true, false);
-	if (ret < 0 && ret != -ENOENT)
-		return ret;
-	/* A replaced entry belongs to its new owner. */
-	if (ret >= 0 && !memcmp(words, m->installed, sizeof(words))) {
-		memcpy(words, m->original, sizeof(words));
-		ret = luna_l2_access(t->sw, t->layout->l2, 0, words, false, true);
-		if (ret < 0)
-			return ret;
-	}
-	m->owned = false;
-	return 0;
-}
-
-static inline int luna_flow_local_get(struct luna_flow_mac_table *t,
-				      struct luna_flow_local_mac *m,
-				      const u8 *mac, unsigned int cpu_port)
-{
-	u32 words[3] = { 0 }, port_mask;
-	int ret;
-
-	if (!t || !m || !mac || !t->layout || cpu_port >= (1u << t->layout->port_bits))
-		return -EINVAL;
-	if (m->owned)
-		return -EALREADY;
-	if ((mac[0] & 1) || !(mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]))
-		return -EINVAL;
-	words[0] = ((u32)mac[2] << 24) | ((u32)mac[3] << 16) |
-		   ((u32)mac[4] << 8) | mac[5];
-	words[1] = ((u32)mac[0] << 8) | mac[1];
-	memcpy(m->original, words, sizeof(words));
-	ret = luna_l2_access(t->sw, t->layout->l2, 0, words, true, false);
-	if (ret < 0 && ret != -ENOENT)
-		return ret;
-	port_mask = ((1u << t->layout->port_bits) - 1) << t->layout->port_shift;
-	if (ret >= 0) {
-		if (((words[2] & port_mask) >> t->layout->port_shift) != cpu_port)
-			return -EADDRINUSE;
-		memcpy(m->original, words, sizeof(words));
-	} else {
-		memcpy(words, m->original, sizeof(words));
-	}
-	words[1] |= 1u << t->layout->static_shift;
-	/* Static unicast entries still require a nonzero age. */
-	words[2] = (words[2] & ~(7u << t->layout->age_shift)) |
-		   (1u << t->layout->age_shift);
-	words[2] = (words[2] & ~port_mask) | (cpu_port << t->layout->port_shift) |
-		   (1u << t->layout->valid_shift);
-	memcpy(m->installed, words, sizeof(words));
-	/* A timed-out write may still complete; retain its rollback state. */
-	m->owned = true;
-	ret = luna_l2_access(t->sw, t->layout->l2, 0, words, false, true);
-	if (ret < 0)
-		return ret;
-	ret = luna_l2_access(t->sw, t->layout->l2, 0, words, true, false);
-	if (ret < 0)
-		return ret;
-	return memcmp(words, m->installed, sizeof(words)) ? -EIO : 0;
+	w[0] = ((u32)mac[2] << 24) | ((u32)mac[3] << 16) | ((u32)mac[4] << 8) | mac[5];
+	w[1] = ((u32)mac[0] << 8) | mac[1];
+	w[2] = 0;
 }
 
 static inline bool luna_flow_mac_same_key(const u32 *a, const u32 *b)
@@ -153,8 +86,8 @@ static inline int luna_flow_mac_put(struct luna_flow_mac_table *t,
 		if (ret < 0 && ret != -ENOENT)
 			return ret;
 		if (ret >= 0 && luna_flow_mac_same_key(words, m->key) &&
-		    (words[2] & (1u << t->layout->valid_shift))) {
-			words[2] &= ~(1u << t->layout->arp_shift);
+		    eth_row_get(words, t->layout->row.valid, 1)) {
+			eth_row_set(words, t->layout->row.arp, 1, 0);
 			ret = luna_l2_access(t->sw, t->layout->l2, m->l2_index,
 					     words, false, true);
 			if (ret < 0)
@@ -166,12 +99,13 @@ static inline int luna_flow_mac_put(struct luna_flow_mac_table *t,
 	return 0;
 }
 
+/* @static_ports: a row there only when static, the form luna_flow_l2_take gives a host behind the CPU port */
 static inline int luna_flow_mac_get(struct luna_flow_mac_table *t,
 				    struct luna_flow_mac_ref *ref,
-				    const u8 *mac, u32 allowed_ports)
+				    const u8 *mac, u32 allowed_ports, u32 static_ports)
 {
 	struct luna_flow_mac_entry *m;
-	u32 words[3] = { 0 }, index, port, pin;
+	u32 words[3] = { 0 }, index;
 	int ret, free_slot = -1;
 	unsigned int i;
 
@@ -179,18 +113,14 @@ static inline int luna_flow_mac_get(struct luna_flow_mac_table *t,
 		return -EINVAL;
 	if (ref->owned)
 		return -EALREADY;
-	words[0] = ((u32)mac[2] << 24) | ((u32)mac[3] << 16) |
-		   ((u32)mac[4] << 8) | mac[5];
-	words[1] = ((u32)mac[0] << 8) | mac[1];
+	luna_flow_l2_key(words, mac);
 	ret = luna_l2_access(t->sw, t->layout->l2, 0, words, true, false);
 	if (ret < 0)
 		return ret;
 	index = ret;
-	if (!(words[2] & (1u << t->layout->valid_shift)))
+	if (!eth_row_get(words, t->layout->row.valid, 1))
 		return -ENOENT;
-	port = (words[2] >> t->layout->port_shift) &
-	       ((1u << t->layout->port_bits) - 1);
-	if (!(allowed_ports & (1u << port)))
+	if (!eth_l2_row_target(&t->layout->row, words, allowed_ports, static_ports))
 		return -EOPNOTSUPP;
 	for (i = 0; i < LUNA_FLOW_MAC_COUNT; i++) {
 		m = &t->entry[i];
@@ -202,7 +132,7 @@ static inline int luna_flow_mac_get(struct luna_flow_mac_table *t,
 		if (!luna_flow_mac_same_key(words, m->key))
 			continue;
 		if (!m->ready || m->l2_index != index ||
-		    !(words[2] & (1u << t->layout->arp_shift)))
+		    !eth_row_get(words, t->layout->row.arp, 1))
 			return -EAGAIN;
 		if (m->users == 0xffff)
 			return -ENOSPC;
@@ -219,11 +149,10 @@ static inline int luna_flow_mac_get(struct luna_flow_mac_table *t,
 	m->l2_index = index;
 	ref->index = free_slot;
 	ref->owned = true;
-	pin = 1u << t->layout->arp_shift;
-	m->original_pin = !!(words[2] & pin);
+	m->original_pin = eth_row_get(words, t->layout->row.arp, 1);
 	m->pinned = true;
 	if (!m->original_pin) {
-		words[2] |= pin;
+		eth_row_set(words, t->layout->row.arp, 1, 1);
 		ret = luna_l2_access(t->sw, t->layout->l2, index, words, false, true);
 		if (ret < 0)
 			return ret;
@@ -235,6 +164,72 @@ static inline int luna_flow_mac_get(struct luna_flow_mac_table *t,
 	if (!ret)
 		m->ready = true;
 	return ret;
+}
+
+/* The eth_l2_own_hw hooks (eth_arp_rows.h) on the L2 table, ctx = the table: the row of a host behind the CPU port. */
+static inline int luna_flow_l2_read(void *ctx, const u8 *mac, u32 *w)
+{
+	struct luna_flow_mac_table *t = ctx;
+	int ret;
+
+	luna_flow_l2_key(w, mac);
+	ret = luna_l2_access(t->sw, t->layout->l2, 0, w, true, false);
+	if (ret == -ENOENT)
+		return 0;
+	return ret < 0 ? ret : (int)eth_row_get(w, t->layout->row.valid, 1);
+}
+
+/* The row as found (an ARP pin kept), made static on @port -> its index. */
+static inline int luna_flow_l2_take(void *ctx, const u8 *mac, u8 port)
+{
+	struct luna_flow_mac_table *t = ctx;
+	u32 w[3];
+	int ret;
+
+	if (port >> t->layout->row.port_w)
+		return -EINVAL;
+	ret = luna_flow_l2_read(t, mac, w);
+	if (ret < 0)
+		return ret;
+	if (!ret)
+		luna_flow_l2_key(w, mac);
+	eth_l2_row_pin(&t->layout->row, w, port);
+	return luna_l2_access(t->sw, t->layout->l2, 0, w, false, true);
+}
+
+/* @w NULL: delete (the key alone, not valid). */
+static inline int luna_flow_l2_put(void *ctx, const u8 *mac, const u32 *w)
+{
+	struct luna_flow_mac_table *t = ctx;
+	u32 d[3];
+	int ret;
+
+	if (w)
+		memcpy(d, w, sizeof(d));
+	else
+		luna_flow_l2_key(d, mac);
+	ret = luna_l2_access(t->sw, t->layout->l2, 0, d, false, true);
+	return ret < 0 && ret != -ENOENT ? ret : 0;
+}
+
+static inline bool luna_flow_l2_ours(void *ctx, const u32 *w)
+{
+	struct luna_flow_mac_table *t = ctx;
+
+	return eth_l2_row_ours(&t->layout->row, w);
+}
+
+/* -> true: a flow's MAC entry still names @mac (it holds the row's ARP pin). */
+static inline bool luna_flow_mac_named(const struct luna_flow_mac_table *t, const u8 *mac)
+{
+	u32 key[3];
+	unsigned int i;
+
+	luna_flow_l2_key(key, mac);
+	for (i = 0; i < LUNA_FLOW_MAC_COUNT; i++)
+		if (t->entry[i].users && t->entry[i].key[0] == key[0] && (t->entry[i].key[1] & 0xffff) == key[1])
+			return true;
+	return false;
 }
 
 #endif

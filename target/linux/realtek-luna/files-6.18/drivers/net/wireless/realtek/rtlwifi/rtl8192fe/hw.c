@@ -1027,7 +1027,7 @@ static bool _rtl92fe_init_mac(struct ieee80211_hw *hw)
 	/* A 32-bit register on the 8192F (the map reaches bit 21); the RX-DMA nibble is kept. */
 	dwordtmp = rtl_read_dword(rtlpriv, REG_TRXDMA_CTRL);
 	dwordtmp &= 0xf;
-	dwordtmp |= TRXDMA_CTRL_QMAP_VALUE;
+	dwordtmp |= TRXDMA_CTRL_QMAP_VALUE | RXDMA_AGG_EN;	/* stock's readback 0x00124924 */
 	rtl_write_dword(rtlpriv, REG_TRXDMA_CTRL, dwordtmp);
 	/* Reported Tx status from HW for rate adaptive. */
 	rtl_write_byte(rtlpriv, REG_FWHW_TXQ_CTRL + 1, 0x1F);
@@ -1108,7 +1108,8 @@ dma64_end:
 	rtl_write_word(rtlpriv, REG_RXQ_TXBD_IDX,
 		       rtl_pci_rx_doorbell(&rtlpci->rx_ring[RX_MPDU_QUEUE]));
 
-	rtl_write_dword(rtlpriv, REG_INT_MIG, 0);
+	/* RX interrupt after 6 frames or one migration timer unit, as stock (0x00160000) */
+	rtl_write_dword(rtlpriv, REG_INT_MIG, 0x00160000);
 
 	rtl_write_dword(rtlpriv, REG_MCUTST_1, 0x0);
 

@@ -409,8 +409,10 @@ bool rtl92fe_rx_query_desc(struct ieee80211_hw *hw,
 	hdr = (struct ieee80211_hdr *)(buf + status->rx_drvinfo_size +
 				       status->rx_bufshift + 24);
 
-	rtl92f_spy("RX", hdr, status->length, status->rate,
-		   status->crc, status->icv);
+	/* A C2H report is no 802.11 frame: decoded as one it printed nonsense MACs. */
+	if (status->packet_report_type == NORMAL_RX)
+		rtl92f_spy("RX", hdr, status->length, status->rate,
+			   status->crc, status->icv);
 
 	if (status->crc)
 		rx_status->flag |= RX_FLAG_FAILED_FCS_CRC;

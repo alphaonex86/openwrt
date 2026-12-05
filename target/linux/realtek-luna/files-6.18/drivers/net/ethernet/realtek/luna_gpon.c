@@ -4792,6 +4792,20 @@ void luna_gpon_stall_dump(struct net_device *ndev)
 }
 EXPORT_SYMBOL_GPL(luna_gpon_stall_dump);
 
+/* ethtool -d gpon0: the same windows, as (offset, value) pairs; none before the PON-IP is mapped. */
+int luna_gpon_regs_len(void)
+{
+	return ponip_base ? eth_regs_words(pidump_ranges, ARRAY_SIZE(pidump_ranges)) * 2 * sizeof(u32) : 0;
+}
+EXPORT_SYMBOL_GPL(luna_gpon_regs_len);
+
+void luna_gpon_regs_get(u32 *out)
+{
+	if (ponip_base)
+		eth_regs_pairs(pidump_ranges, ARRAY_SIZE(pidump_ranges), pidump_rd, NULL, out);
+}
+EXPORT_SYMBOL_GPL(luna_gpon_regs_get);
+
 /* gpon_us_watch.h; the frames counted in SID counter group 4, where every SID not enrolled in CNT_MASK_US counts (the
  * OMCC is group 0): lab X111W 2026-11-19, 20 WAN pings moved it by 22 taken and 22 sent, gpon0's tx_packets by 22. */
 #define LUNA_US_SID_GRP_ALL	(4u * PI_SID_CNT_GROUP_STRIDE)

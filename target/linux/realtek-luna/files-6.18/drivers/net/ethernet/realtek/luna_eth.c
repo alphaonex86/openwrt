@@ -2410,10 +2410,24 @@ static const struct luna_loop_ops luna_eth_loop_ops = {
 	.xmit	= luna_loop_xmit,
 };
 
-/* The PON WAN netdev: link state and line rate by the standard call (eth_pon_link.h). */
+static int luna_wan_regs_len(struct net_device *ndev)
+{
+	return IS_ENABLED(CONFIG_LUNA_GPON) ? luna_gpon_regs_len() : 0;
+}
+
+static void luna_wan_regs_get(struct net_device *ndev, struct ethtool_regs *regs, void *data)
+{
+	regs->version = 1;
+	if (IS_ENABLED(CONFIG_LUNA_GPON))
+		luna_gpon_regs_get(data);
+}
+
+/* The PON WAN netdev: link state and line rate by the standard call (eth_pon_link.h), its PON-IP registers by ethtool -d. */
 static const struct ethtool_ops luna_wan_ethtool_ops = {
 	.get_link		= ethtool_op_get_link,
 	.get_link_ksettings	= eth_pon_get_link_ksettings,
+	.get_regs_len		= luna_wan_regs_len,
+	.get_regs		= luna_wan_regs_get,
 };
 
 ETH_RX_WINDOW_DRAM_MIB();
@@ -2722,7 +2736,7 @@ static int luna_eth_probe(struct platform_device *pdev)
 			netif_carrier_off(wan);
 			if (eth_devm_register_netdev(dev, wan, NULL,
 								     ETH_NO_set_link_ksettings | ETH_NO_get_pauseparam | ETH_NO_set_pauseparam |
-								     ETH_NO_get_ethtool_stats | ETH_NO_get_ringparam | ETH_NO_get_regs | ETH_NO_rx_watch) == 0)
+								     ETH_NO_get_ethtool_stats | ETH_NO_get_ringparam | ETH_NO_rx_watch) == 0)
 				ep->wan_ndev = wan;
 			else
 				dev_warn(dev, "gpon0 (WAN) register failed; WAN datapath disabled\n");

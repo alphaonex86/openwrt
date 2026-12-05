@@ -98,6 +98,9 @@ void gpon_pbo_init(void);
 /* The nonzero PON-IP words in the kernel log (defined in luna_gpon.c), for a stalled port. */
 struct net_device;
 void luna_gpon_stall_dump(struct net_device *ndev);
+/* ethtool -d of the PON WAN netdev: those PON-IP windows as pairs; 0 bytes while unmapped. */
+int luna_gpon_regs_len(void);
+void luna_gpon_regs_get(u32 *out);
 /* The PON upstream past the switch, judged and recovered at O5 (the luna_eth_mib backstop samples it). */
 void luna_gpon_us_sample(struct net_device *wan);
 u32 luna_gpon_us_stalls(void);

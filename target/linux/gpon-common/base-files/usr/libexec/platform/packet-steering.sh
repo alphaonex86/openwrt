@@ -11,8 +11,9 @@ for dev in gpon0 eth0; do
 done
 
 # Stock's IRQ placement, per board: network.globals.irq_cpu_<wifi|eth>, derived from the board's stock
-# /proc/interrupts by netcfg_gen. A WiFi netdev then gets no RPS (stock never steers wlan), so its
-# receive path stays on the one CPU that takes its interrupt. Absent options: nothing is touched.
+# /proc/interrupts by netcfg_gen. A WiFi netdev's RPS targets the other CPUs: its RX tasklet keeps
+# the IRQ CPU and the forwarding moves off it, as stock's softirq spreads (G24W 60 B WiFi->WAN:
+# 19 -> 27 Mbit/s, RX FIFO overflows /3). Absent options: nothing is touched.
 pin_irq() { # irq cpu netdev
 	echo "$(printf %x $((1 << $2)))" > "/proc/irq/$1/smp_affinity" ||
 		logger -t packet-steering "cannot pin IRQ $1 ($3) to CPU$2"
@@ -30,9 +31,11 @@ for n in /sys/class/net/*; do
 		[ -n "$irqs" ] || irqs="$(cat "$pci/irq" 2>/dev/null)"
 		[ -n "$irqs" ] || logger -t packet-steering "no IRQ found for $dev"
 		for irq in $irqs; do pin_irq "$irq" "$wifi_cpu" "$dev"; done
+		cpus="$(grep -c ^processor /proc/cpuinfo)"
+		rps="$(printf %x $(( ((1 << cpus) - 1) & ~(1 << wifi_cpu) )))"
 		for q in "$n"/queues/rx-*/rps_cpus; do
 			[ -e "$q" ] || continue
-			echo 0 > "$q" || logger -t packet-steering "cannot clear $q"
+			echo "$rps" > "$q" || logger -t packet-steering "cannot set $q to $rps"
 		done
 	elif [ -n "$eth_cpu" ]; then
 		for irq in $(awk -v d="$dev" '$NF == d { sub(":", "", $1); print $1 }' /proc/interrupts); do

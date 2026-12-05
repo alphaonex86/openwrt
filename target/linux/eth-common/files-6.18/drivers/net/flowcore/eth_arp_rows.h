@@ -284,6 +284,23 @@ static inline int eth_arp_rows_unhold(struct eth_arp_rows *r)
 	return 0;
 }
 
+/* @mac's L2 row is about to be given back: every row of ours naming @mac is unbound first, its owners keep the slot
+ * (a row naming a freed L2 index delivers to whoever reuses it). The neighbour's next update binds it again. */
+static inline int eth_arp_rows_mac_gone(struct eth_arp_rows *r, const u8 *mac)
+{
+	unsigned int i;
+	int ret;
+
+	for (i = 0; i < r->n; i++) {
+		if (!eth_arp_row_owned(&r->row[i]) || memcmp(r->row[i].mac, mac, 6))
+			continue;
+		ret = eth_arp_row_unbind(r, i);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
 /* An L2 row the engine takes in its own form (e.g. a gateway's: static, marked) and gives back as it found it: the
  * row learnt before word for word, else none. */
 #define ETH_L2_WORDS 4
@@ -333,5 +350,12 @@ static inline int eth_l2_give(const struct eth_l2_own_hw *hw, void *ctx, struct 
 		return -EIO;
 	t->taken = false;
 	return 0;
+}
+
+/* A taken L2 row of a host given back: every row of ours naming it unbound first. */
+static inline int eth_arp_rows_l2_give(struct eth_arp_rows *r, const struct eth_l2_own_hw *hw, void *ctx,
+				       struct eth_l2_taken *t)
+{
+	return eth_arp_rows_mac_gone(r, t->mac) ?: eth_l2_give(hw, ctx, t);
 }
 #endif

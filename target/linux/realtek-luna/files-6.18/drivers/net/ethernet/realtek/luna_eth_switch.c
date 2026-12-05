@@ -1668,6 +1668,12 @@ static void luna_chip_rx_seen(struct luna_eth *ep, const struct rx_desc *d, unsi
 	}
 }
 
+/* OWED: the luna_flow engine has no CPU-port host row yet; its WiFi downstream stays on the CPU path. */
+static const struct eth_cpu_host_ops *luna_chip_cpu_host_ops(struct luna_eth *ep)
+{
+	return NULL;
+}
+
 /* The CPU port frames a packet as [DA][SA][switch tag][ethertype][payload]: excise the 8-byte 0x8899 tag by
  * sliding DA+SA over it, then drop our own egress flooded back to the CPU port (a LAN loop's witness). */
 static bool luna_chip_rx_consume(struct luna_eth *ep, struct sk_buff *skb, struct net_device *rdev, u32 opts3)

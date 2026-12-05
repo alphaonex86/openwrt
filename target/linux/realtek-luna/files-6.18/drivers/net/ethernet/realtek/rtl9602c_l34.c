@@ -473,6 +473,7 @@ static bool l2uc_matches(const u32 *w, const u8 *mac)
 static int l34_arp_l2_find(void *ctx, const u8 *mac)
 {
 	u32 w[L34_WORDS_L2UC] = {};
+	unsigned int spa;
 	int l2idx;
 
 	l34_mac48_set(w, L2UC_MAC_LSP, mac);
@@ -481,7 +482,10 @@ static int l34_arp_l2_find(void *ctx, const u8 *mac)
 		return l2idx;
 	if (!l2uc_matches(w, mac))
 		return -ENOENT;
-	return l34_field_get(w, L2UC_SPA_LSP, L2UC_SPA_W) >= GMAC_PON_PORT ? -EOPNOTSUPP : l2idx;
+	spa = l34_field_get(w, L2UC_SPA_LSP, L2UC_SPA_W);
+	/* a CPU-port row only when static: the one eth_cpu_host.h took for a host it delivers */
+	return spa == GMAC_PON_PORT || (spa > GMAC_PON_PORT && !l34_field_get(w, L2UC_STATIC_LSP, L2UC_STATIC_W)) ?
+	       -EOPNOTSUPP : l2idx;
 }
 
 static int l34_arp_l2_mark(void *ctx, u16 l2idx, const u8 *mac, bool on, bool *was)
@@ -905,6 +909,30 @@ int rtl9602c_l34_wan_release(struct rtl9602c_l34 *l, bool core_empty)
 			pr_err("rtl9602c-l34: gateway L2 row %pM not given back (%d)\n", l->gw_row.mac, ret);
 	}
 out:
+	mutex_unlock(&l->lock);
+	return ret;
+}
+
+/* A host behind the CPU port (eth_cpu_host.h): its L2 row taken on @cpu_port, so the engine routes to it. */
+int rtl9602c_l34_cpu_host_take(struct rtl9602c_l34 *l, struct eth_l2_taken *t, const u8 *mac, u8 cpu_port)
+{
+	int ret;
+
+	if (!l->ready)
+		return -ENODEV;
+	mutex_lock(&l->lock);
+	ret = eth_l2_take(&l34_l2_own, l, t, mac, cpu_port);
+	mutex_unlock(&l->lock);
+	return ret < 0 ? ret : 0;
+}
+
+/* ...given back as found, every ARP row naming it unbound first. */
+int rtl9602c_l34_cpu_host_give(struct rtl9602c_l34 *l, struct eth_l2_taken *t)
+{
+	int ret;
+
+	mutex_lock(&l->lock);
+	ret = eth_arp_rows_l2_give(&l->arp, &l34_l2_own, l, t);
 	mutex_unlock(&l->lock);
 	return ret;
 }

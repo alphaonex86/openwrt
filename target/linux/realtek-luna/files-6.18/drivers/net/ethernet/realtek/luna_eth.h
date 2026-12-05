@@ -9,6 +9,7 @@
 #include <linux/eth_netdev_contract.h>
 #include "eth_pon_link.h"	/* the PON WAN netdev's ethtool link */
 #include "eth_neigh_watch.h"	/* the engine's rows follow the kernel neighbours they copied */
+#include "eth_cpu_host.h"	/* WiFi stations: downstream routed by the engine to the CPU port */
 #include <linux/netdevice.h>
 #include <linux/etherdevice.h>
 #include <linux/dma-mapping.h>
@@ -71,6 +72,8 @@ static u32 luna_chip_wan_txd_word3(struct luna_eth *ep, unsigned int flow);
 static void luna_chip_omci_sid(struct luna_eth *ep, unsigned int sid);
 static void luna_chip_rx_seen(struct luna_eth *ep, const struct rx_desc *d, unsigned int len);
 static bool luna_chip_rx_consume(struct luna_eth *ep, struct sk_buff *skb, struct net_device *rdev, u32 opts3);
+/* The chip's L2 rows for hosts behind the CPU port (eth_cpu_host.h, ctx = ep), NULL when it cannot. */
+static const struct eth_cpu_host_ops *luna_chip_cpu_host_ops(struct luna_eth *ep);
 static u32 luna_chip_lan_txd_word2(struct luna_eth *ep, const struct sk_buff *skb);
 /* -> true: a received frame belongs to gpon0. Per die: what marks a fibre ingress is a measured fact of each one. */
 static bool luna_chip_rx_is_wan(struct luna_eth *ep, u32 opts3, const u8 *dst);

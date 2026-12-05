@@ -337,6 +337,8 @@ int  rtl9602c_l34_lan_setup(struct rtl9602c_l34 *l, u8 idx, u32 lan_ip,
 			    const u8 *lan_mac, u32 lan_net, u8 prefix, u16 vlan);
 int  rtl9602c_l34_provision(struct rtl9602c_l34 *l, const struct gpon_edge *e);
 int  rtl9602c_l34_wan_release(struct rtl9602c_l34 *l, bool core_empty);
+int  rtl9602c_l34_cpu_host_take(struct rtl9602c_l34 *l, struct eth_l2_taken *t, const u8 *mac, u8 cpu_port);
+int  rtl9602c_l34_cpu_host_give(struct rtl9602c_l34 *l, struct eth_l2_taken *t);
 bool rtl9602c_l34_has_owners(struct rtl9602c_l34 *l);
 int  rtl9602c_l34_flow_add(struct rtl9602c_l34 *l, struct l34_flow *f);
 int  rtl9602c_l34_flow_del(struct rtl9602c_l34 *l, struct l34_flow *f);
@@ -345,7 +347,7 @@ int  rtl9602c_l34_flow_hit(struct rtl9602c_l34 *l, u16 hw_index, bool *active);
  * forwards its packets. */
 #define L34_ROUTED_NO_ROW "routed: forwarded by the block route, no row per flow"
 #define L34_DS_NO_L2_ROW "downstream: the LAN host has no switch L2 row (behind the CPU port: WiFi, or not learned)"
-#define L34_DS_L2_ROW_OFF_LAN "downstream: the LAN host's L2 row is on the PON or CPU port"
+#define L34_DS_L2_ROW_OFF_LAN "downstream: the LAN host's L2 row is on the PON port, or learnt on the CPU port"
 void rtl9602c_l34_lan_neigh(struct rtl9602c_l34 *l, u32 ip, const u8 *mac);
 void rtl9602c_l34_proc_init(struct rtl9602c_l34 *l);	/* bring-up test harness */
 

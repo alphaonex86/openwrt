@@ -244,6 +244,7 @@ struct luna_eth {
 	bool		in_recovery;	/* GMAC block may be power-gated: /proc
 					 * diag must not touch its MMIO (bus abort) */
 	u32		dbg_tx_recover;	/* completed GMAC power-cycle recoveries */
+	struct eth_cpu_host cpu_host;	/* LAN hosts behind the CPU port */
 
 	/* Dedicated US-OMCI TX ring (the stock OMCC TX ring, default ring 4).
 	 * Small single-purpose ring: US OMCI is low-rate control traffic, so a
@@ -1092,6 +1093,32 @@ static void luna_rxq_rearm(struct luna_rxq *q, unsigned int i, struct sk_buff *s
 	luna_rx_arm(q->ring, q->skb, q->buf_dma, j, q->n, RX_BUF_SIZE, skb, dma);
 }
 
+static void luna_cpu_host_release(void *data)
+{
+	struct luna_eth *ep = data;
+	int ret = eth_cpu_host_stop(&ep->cpu_host);
+
+	if (ret)
+		pr_err("luna-eth: CPU-port host rows not all given back (%d)\n", ret);
+}
+
+/* Hosts behind the CPU port (WiFi stations) offloaded like wired ones (eth_cpu_host.h), where the chip can. */
+static void luna_cpu_host_start(struct luna_eth *ep, struct device *dev)
+{
+	int ret = -EOPNOTSUPP;
+
+	ep->cpu_host.ops = luna_chip_cpu_host_ops(ep);
+	ep->cpu_host.ctx = ep;
+	ep->cpu_host.lan = ep->ndev;
+	if (ep->cpu_host.ops)
+		ret = eth_cpu_host_start(&ep->cpu_host);
+	if (!ret)
+		ret = devm_add_action_or_reset(dev, luna_cpu_host_release, ep);
+	if (ret)
+		dev_warn(dev, "hosts behind the CPU port (WiFi) are not offloaded (%d): their downstream stays on the CPU\n",
+			 ret);
+}
+
 static int luna_eth_rx(struct luna_eth *ep, struct luna_rxq *q, int budget,
 			   bool napi_ctx)
 {
@@ -1190,6 +1217,8 @@ static int luna_eth_rx(struct luna_eth *ep, struct luna_rxq *q, int budget,
 						sp, q->ring[i].opts3, dst,
 						rdev == ep->wan_ndev ? "gpon0" : "host");
 			}
+			if (rdev == ep->wan_ndev && eth_cpu_host_rx(&ep->cpu_host, skb))
+				goto rx_rearm;
 			if (luna_chip_rx_consume(ep, skb, rdev, q->ring[i].opts3))
 				goto rx_rearm;
 			if (rdev == ep->wan_ndev) {
@@ -2278,6 +2307,8 @@ static int luna_ethdump_show(struct seq_file *m, void *v)
 		   ep_rd(ep, R_IMR0), ep_rd(ep, R_ISR1));
 	/* GMAC0 MAC-level MIB counters (16-bit, BE-packed two per ...
 	 * dev/MEASURED-luna_eth.c.md sec 110. */
+	seq_printf(m, "cpu_host br=%d fwd=%u miss=%u drop=%u err=%u\n", READ_ONCE(ep->cpu_host.br),
+		   ep->cpu_host.fwd, ep->cpu_host.miss, ep->cpu_host.drop, ep->cpu_host.err);
 	seq_printf(m, "GMAC_MIB txok=%u rxok=%u txerr=%u rxerr=%u miss=%u\n",
 		   ep_rd(ep, R_TXOKCNT) >> 16, ep_rd(ep, R_TXOKCNT) & 0xffff,
 		   ep_rd(ep, R_TXERR) >> 16, ep_rd(ep, R_TXERR) & 0xffff,
@@ -2669,6 +2700,7 @@ static int luna_eth_probe(struct platform_device *pdev)
 	}
 
 	luna_chip_offload_probe(ep, dev);
+	luna_cpu_host_start(ep, dev);
 
 	ndev->netdev_ops = &luna_eth_netdev_ops;
 	ndev->watchdog_timeo = msecs_to_jiffies(ETH_TX_TIMEOUT_MS);
@@ -2736,10 +2768,12 @@ static int luna_eth_probe(struct platform_device *pdev)
 			netif_carrier_off(wan);
 			if (eth_devm_register_netdev(dev, wan, NULL,
 								     ETH_NO_set_link_ksettings | ETH_NO_get_pauseparam | ETH_NO_set_pauseparam |
-								     ETH_NO_get_ethtool_stats | ETH_NO_get_ringparam | ETH_NO_rx_watch) == 0)
+								     ETH_NO_get_ethtool_stats | ETH_NO_get_ringparam | ETH_NO_rx_watch) == 0) {
 				ep->wan_ndev = wan;
-			else
+				ep->cpu_host.wan = wan;
+			} else {
 				dev_warn(dev, "gpon0 (WAN) register failed; WAN datapath disabled\n");
+			}
 		}
 	}
 

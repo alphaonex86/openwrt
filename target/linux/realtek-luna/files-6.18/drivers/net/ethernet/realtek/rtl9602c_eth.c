@@ -967,6 +967,27 @@ static bool luna_chip_rx_consume(struct luna_eth *ep, struct sk_buff *skb, struc
 	return false;
 }
 
+static int rtl9602c_cpu_host_take(void *ctx, struct eth_l2_taken *t, const u8 *mac)
+{
+	struct luna_eth *ep = ctx;
+
+	return rtl9602c_l34_cpu_host_take(&ep->cs.l34, t, mac, ep->swm->cpu_port);
+}
+
+static int rtl9602c_cpu_host_give(void *ctx, struct eth_l2_taken *t)
+{
+	struct luna_eth *ep = ctx;
+
+	return rtl9602c_l34_cpu_host_give(&ep->cs.l34, t);
+}
+
+static const struct eth_cpu_host_ops rtl9602c_cpu_host_ops = { rtl9602c_cpu_host_take, rtl9602c_cpu_host_give };
+
+static const struct eth_cpu_host_ops *luna_chip_cpu_host_ops(struct luna_eth *ep)
+{
+	return ep->cs.l34.ready ? &rtl9602c_cpu_host_ops : NULL;
+}
+
 /* A plain LAN frame: the switch floods or forwards it by its own L2 lookup. */
 static u32 luna_chip_lan_txd_word2(struct luna_eth *ep, const struct sk_buff *skb)
 {

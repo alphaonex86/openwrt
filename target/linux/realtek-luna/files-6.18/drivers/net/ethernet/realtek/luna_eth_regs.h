@@ -878,6 +878,10 @@ static inline void luna_rx_rearm(struct rx_desc *ring, unsigned int idx,
  * luna_rx_rearm() instead.  Never NULL out skbs[idx] as a shortcut: the loops
  * have no !skb guard, so that converts the use-after-free into a NULL deref
  * and still leaves the stale dmas[idx] to be unmapped twice. */
+/* A frame routed to a WiFi station gets 802.11 + LLC/SNAP + IV, an A-MSDU subframe header and the radio's TX
+ * descriptor pushed in front (up to ~82 B): NET_SKB_PAD alone made mac80211 reallocate every one of them. */
+#define LUNA_RX_HEADROOM	(NET_SKB_PAD + 64)
+
 static inline struct sk_buff *luna_rx_alloc_gfp(struct net_device *ndev, struct device *dev,
 						unsigned int buf_size, dma_addr_t *da, gfp_t gfp)
 {
@@ -886,7 +890,7 @@ static inline struct sk_buff *luna_rx_alloc_gfp(struct net_device *ndev, struct 
 
 	/* ONE PAGE PER BUFFER, never a slice of the shared page-frag cache: a
 	 * slot lives until its ring wraps, and one slice pins its 32 KiB chunk. */
-	BUILD_BUG_ON(NET_SKB_PAD + RX_BUF_SIZE > SKB_WITH_OVERHEAD(PAGE_SIZE));
+	BUILD_BUG_ON(LUNA_RX_HEADROOM + RX_BUF_SIZE > SKB_WITH_OVERHEAD(PAGE_SIZE));
 	if (WARN_ON_ONCE(buf_size > RX_BUF_SIZE))
 		return NULL;
 	page = __dev_alloc_page(gfp);
@@ -897,7 +901,7 @@ static inline struct sk_buff *luna_rx_alloc_gfp(struct net_device *ndev, struct 
 		__free_page(page);
 		return NULL;
 	}
-	skb_reserve(skb, NET_SKB_PAD);
+	skb_reserve(skb, LUNA_RX_HEADROOM);
 	skb->dev = ndev;
 	*da = dma_map_single(dev, skb->data, buf_size, DMA_FROM_DEVICE);
 	if (dma_mapping_error(dev, *da)) {

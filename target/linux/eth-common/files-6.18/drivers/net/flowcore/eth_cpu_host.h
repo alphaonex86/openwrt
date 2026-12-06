@@ -139,6 +139,7 @@ static inline bool eth_cpu_host_rx(struct eth_cpu_host *h, struct sk_buff *skb)
 	struct eth_l4_tuple l4;
 	struct net_device *br;
 	bool offloaded;
+	int rc;
 
 	if (!ifindex)
 		return false;
@@ -168,7 +169,8 @@ static inline bool eth_cpu_host_rx(struct eth_cpu_host *h, struct sk_buff *skb)
 	skb->dev = br;
 	skb_reset_mac_header(skb);
 	skb->protocol = htons(ETH_P_IP);
-	if (net_xmit_eval(dev_queue_xmit(skb)))
+	rc = dev_queue_xmit(skb);	/* once: net_xmit_eval() evaluates its argument twice */
+	if (net_xmit_eval(rc))
 		h->drop++;
 	else
 		h->fwd++;

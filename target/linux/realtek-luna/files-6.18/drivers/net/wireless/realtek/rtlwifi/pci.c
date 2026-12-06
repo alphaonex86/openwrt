@@ -1995,6 +1995,28 @@ static bool rtl_pci_tx_chk_waitq_insert(struct ieee80211_hw *hw,
 	return true;
 }
 
+/* A data slot for ring index @idx, built in cached memory (the ring is uncached and the
+ * fill is read-modify-write) -> the buffer address the chip layer wrote, 0 if it wrote none. */
+static u64 rtl_pci_stage(struct ieee80211_hw *hw, struct rtl8192_tx_ring *ring, u16 idx,
+			 struct ieee80211_hdr *hdr, struct ieee80211_tx_info *info,
+			 struct ieee80211_sta *sta, struct sk_buff *skb, u8 hw_queue,
+			 struct rtl_tcb_desc *ptcb_desc, struct rtl_tx_desc *sd,
+			 struct rtl_tx_buffer_desc *sbd)
+{
+	struct rtl_priv *rtlpriv = rtl_priv(hw);
+	u8 *bd = rtlpriv->use_new_trx_flow ? (u8 *)sbd : NULL;
+
+	memset(sd, 0, sizeof(*sd));
+	memset(sbd, 0, sizeof(*sbd));
+	if (!rtlpriv->use_new_trx_flow) {
+		u32 next = (u32)ring->dma + ((idx + 1) % ring->entries) * sizeof(*sd);
+
+		rtlpriv->cfg->ops->set_desc(hw, (u8 *)sd, true, HW_DESC_TX_NEXTDESC_ADDR, (u8 *)&next);
+	}
+	rtlpriv->cfg->ops->fill_tx_desc(hw, hdr, (u8 *)sd, bd, info, sta, skb, hw_queue, ptcb_desc);
+	return rtlpriv->cfg->ops->get_desc(hw, bd ? bd : (u8 *)sd, true, HW_DESC_TXBUFF_ADDR);
+}
+
 static int rtl_pci_tx_timed(struct ieee80211_hw *hw,
 		      struct ieee80211_sta *sta,
 		      struct sk_buff *skb,
@@ -2019,8 +2041,8 @@ static int rtl_pci_tx_timed(struct ieee80211_hw *hw,
 	u8 temp_one = 1;
 	struct rtl_tx_desc stage_desc;
 	struct rtl_tx_buffer_desc stage_bd;
-	u8 *fill_desc, *fill_bd, *fill_entry;
 	u64 tx_t[5] __maybe_unused;
+	u16 staged_idx = U16_MAX;
 
 	if (ieee80211_is_mgmt(fc))
 		rtl_tx_mgmt_proc(hw, skb);
@@ -2054,6 +2076,19 @@ static int rtl_pci_tx_timed(struct ieee80211_hw *hw,
 		}
 	}
 
+	ring = &rtlpci->tx_ring[hw_queue];
+	after = 0;
+	if (ptcb_desc->premapped) {
+		u16 slot = rtlpriv->use_new_trx_flow ? READ_ONCE(ring->cur_tx_wp) :
+			   (ring->idx + skb_queue_len(&ring->queue)) % ring->entries;
+
+		after = rtl_pci_stage(hw, ring, slot, hdr, info, sta, skb, hw_queue,
+				      ptcb_desc, &stage_desc, &stage_bd);
+		/* The chip layer reads the write pointer itself: a fill it moved under is rebuilt. */
+		if (!rtlpriv->use_new_trx_flow || READ_ONCE(ring->cur_tx_wp) == slot)
+			staged_idx = slot;
+	}
+
 	spin_lock_irqsave(&rtlpriv->locks.irq_th_lock, flags);
 	TX_NS(tx_t, 0);
 	if (beacon_window && rtlpci->bcn_prep_budget_us &&
@@ -2062,7 +2097,6 @@ static int rtl_pci_tx_timed(struct ieee80211_hw *hw,
 		rtlpci->bcn_late++;
 		goto drop;
 	}
-	ring = &rtlpci->tx_ring[hw_queue];
 	if (rtlpci->tx_reclaim_poll && hw_queue != BEACON_QUEUE &&
 	    skb_queue_len(&ring->queue) > RTL_PCI_TX_RECLAIM_BACKLOG)
 		_rtl_pci_tx_isr(hw, hw_queue);
@@ -2142,41 +2176,29 @@ static int rtl_pci_tx_timed(struct ieee80211_hw *hw,
 	 * its last valid contents; a host-indexed slot is read only after
 	 * the index write and starts from zero.
 	 */
-	before = rtlpriv->cfg->ops->get_desc(hw, entry, true,
-					     HW_DESC_TXBUFF_ADDR);
-	fill_desc = (u8 *)pdesc;
-	fill_bd = (u8 *)ptx_bd_desc;
-	fill_entry = entry;
 	if (hw_queue != BEACON_QUEUE) {
-		/* The ring is uncached and the fill is read-modify-write: build the
-		 * slot in cached memory, then copy it with plain stores. */
-		memset(&stage_desc, 0, sizeof(stage_desc));
-		memset(&stage_bd, 0, sizeof(stage_bd));
-		fill_desc = (u8 *)&stage_desc;
-		fill_bd = ptx_bd_desc ? (u8 *)&stage_bd : NULL;
-		fill_entry = rtlpriv->use_new_trx_flow ? fill_bd : fill_desc;
-		before = 0;
-	}
-	if (!rtlpriv->use_new_trx_flow && hw_queue != BEACON_QUEUE) {
-		u32 next = (u32)ring->dma +
-			   ((idx + 1) % ring->entries) * sizeof(*pdesc);
-
-		rtlpriv->cfg->ops->set_desc(hw, fill_desc, true,
-					    HW_DESC_TX_NEXTDESC_ADDR, (u8 *)&next);
-	}
-	if (ptcb_desc->cmd_or_init)
-		rtlpriv->cfg->ops->fill_tx_cmddesc(hw, fill_desc, skb);
-	else
-		rtlpriv->cfg->ops->fill_tx_desc(hw, hdr, fill_desc,
-			fill_bd, info, sta, skb, hw_queue, ptcb_desc);
-	/* A descriptor the chip layer did not fill is never published. */
-	after = rtlpriv->cfg->ops->get_desc(hw, fill_entry, true, HW_DESC_TXBUFF_ADDR);
-	if (!after || after == before)
-		goto drop;
-	if (fill_desc == (u8 *)&stage_desc) {
+		/* Built before the IRQ-off section for the slot then predicted; rebuilt here
+		 * only when the slot moved meanwhile. */
+		if (staged_idx != idx)
+			after = rtl_pci_stage(hw, ring, idx, hdr, info, sta, skb, hw_queue,
+					      ptcb_desc, &stage_desc, &stage_bd);
+		if (!after)
+			goto drop;
 		memcpy(pdesc, &stage_desc, sizeof(*pdesc));
 		if (ptx_bd_desc)
 			memcpy(ptx_bd_desc, &stage_bd, sizeof(*ptx_bd_desc));
+	} else {
+		before = rtlpriv->cfg->ops->get_desc(hw, entry, true,
+						     HW_DESC_TXBUFF_ADDR);
+		if (ptcb_desc->cmd_or_init)
+			rtlpriv->cfg->ops->fill_tx_cmddesc(hw, (u8 *)pdesc, skb);
+		else
+			rtlpriv->cfg->ops->fill_tx_desc(hw, hdr, (u8 *)pdesc,
+				(u8 *)ptx_bd_desc, info, sta, skb, hw_queue, ptcb_desc);
+		/* A descriptor the chip layer did not fill is never published. */
+		after = rtlpriv->cfg->ops->get_desc(hw, entry, true, HW_DESC_TXBUFF_ADDR);
+		if (!after || after == before)
+			goto drop;
 	}
 	if (hw_queue == BEACON_QUEUE) {
 		/* The skb keeps its own mapping (unmapped when it is retired); the chip is

@@ -31,10 +31,13 @@ struct eth_cpu_host {
 	struct eth_l2_taken	*row;		/* grown 8 by 8, touched only by the ordered work */
 	unsigned int		n;
 	int			br;		/* the bridge's ifindex, 0 before the first host */
+	u32			hash_seed;	/* of a routed frame's skb->hash */
 	u32			fwd, miss, drop, err;
 };
 
 #if IS_REACHABLE(CONFIG_NF_CONNTRACK) && IS_ENABLED(CONFIG_NET_SWITCHDEV)
+#include <linux/jhash.h>
+#include <linux/random.h>
 #include <net/switchdev.h>
 #include <net/netfilter/nf_conntrack_core.h>
 
@@ -169,6 +172,9 @@ static inline bool eth_cpu_host_rx(struct eth_cpu_host *h, struct sk_buff *skb)
 	skb->dev = br;
 	skb_reset_mac_header(skb);
 	skb->protocol = htons(ETH_P_IP);
+	/* The tuple is in hand: without it the WiFi queue dissects and siphashes every frame again. */
+	skb_set_hash(skb, jhash_3words(l4.saddr, l4.daddr, (u32)l4.sport << 16 | l4.dport, h->hash_seed ^ l4.proto),
+		     PKT_HASH_TYPE_L4);
 	rc = dev_queue_xmit(skb);	/* once: net_xmit_eval() evaluates its argument twice */
 	if (net_xmit_eval(rc))
 		h->drop++;
@@ -186,6 +192,7 @@ static inline int eth_cpu_host_start(struct eth_cpu_host *h)
 {
 	int ret;
 
+	h->hash_seed = get_random_u32();
 	h->wq = alloc_ordered_workqueue("eth-cpu-host", 0);
 	if (!h->wq)
 		return -ENOMEM;

@@ -105,17 +105,10 @@ static int rtl92fe_init_sw_vars(struct ieee80211_hw *hw)
 				  RCR_APM			|
 				  0);
 
-	rtlpci->irq_mask[0] = (u32)(IMR_PSTIMEOUT		|
-				    IMR_C2HCMD			|
-				    IMR_HIGHDOK			|
-				    IMR_MGNTDOK			|
-				    IMR_BKDOK			|
-				    IMR_BEDOK			|
-				    IMR_VIDOK			|
-				    IMR_VODOK			|
-				    IMR_RDU			|
-				    IMR_ROK			|
-				    0);
+	/* Stock's mask: no TX-done and no RDU interrupt; the rings are reclaimed by pci.c's
+	 * poll, RDU is read from the status unmasked (rtl92fe_interrupt_recognized). */
+	rtlpci->irq_mask[0] = (u32)(IMR_HISR1_IND_INT | IMR_C2HCMD | IMR_ROK);
+	rtlpci->tx_reclaim_poll = true;
 	rtlpci->irq_mask[1] = (u32)(IMR_RXFOVW | IMR_TXERR);
 
 	/* for LPS & IPS */

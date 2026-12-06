@@ -2119,7 +2119,7 @@ void rtl92fe_interrupt_recognized(struct ieee80211_hw *hw,
 	struct rtl_priv *rtlpriv = rtl_priv(hw);
 	struct rtl_pci *rtlpci = rtl_pcidev(rtl_pcipriv(hw));
 
-	intvec->inta = rtl_read_dword(rtlpriv, ISR) & rtlpci->irq_mask[0];
+	intvec->inta = rtl_read_dword(rtlpriv, ISR) & (rtlpci->irq_mask[0] | IMR_RDU);
 	rtl_write_dword(rtlpriv, ISR, intvec->inta);
 
 	intvec->intb = rtl_read_dword(rtlpriv, REG_HISRE) & rtlpci->irq_mask[1];

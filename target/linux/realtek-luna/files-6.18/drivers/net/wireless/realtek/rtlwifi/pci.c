@@ -702,6 +702,20 @@ tx_status_ok:
 		rtl_lps_leave(hw, false);
 }
 
+/* A chip run without TX-done interrupts (stock's 8192F mask) has its rings reclaimed
+ * on every interrupt it does take and, past this backlog, on the send path itself. */
+#define RTL_PCI_TX_RECLAIM_BACKLOG 10
+
+static void _rtl_pci_tx_reclaim_all(struct ieee80211_hw *hw)
+{
+	struct rtl_pci *rtlpci = rtl_pcidev(rtl_pcipriv(hw));
+	int prio;
+
+	for (prio = 0; prio < RTL_PCI_MAX_TX_QUEUE_COUNT; prio++)
+		if (prio != BEACON_QUEUE && skb_queue_len(&rtlpci->tx_ring[prio].queue))
+			_rtl_pci_tx_isr(hw, prio);
+}
+
 /* One order covers the buffer: order 0 (one 4 KB page, as stock's) for the 4042-byte request. */
 #define RTL_PCI_RX_ORDER	get_order(RTL_PCI_RX_BUFFER_SIZE)
 
@@ -1218,8 +1232,8 @@ static void _rtl_pci_rx_unmask(struct ieee80211_hw *hw)
 	spin_lock_irqsave(&rtlpriv->locks.irq_th_lock, flags);
 	if (rtlpci->rx_deferred) {
 		rtlpci->rx_deferred = false;
-		rtlpci->irq_mask[0] |= _rtl_pci_rx_imr(rtlpriv, 0);
-		rtlpci->irq_mask[1] |= _rtl_pci_rx_imr(rtlpriv, 1);
+		rtlpci->irq_mask[0] |= rtlpci->rx_masked[0];
+		rtlpci->irq_mask[1] |= rtlpci->rx_masked[1];
 		if (rtlpci->irq_enabled)
 			rtlpriv->cfg->ops->enable_interrupt(hw);
 	}
@@ -1398,6 +1412,9 @@ static irqreturn_t _rtl_pci_interrupt(int irq, void *dev_id)
 		}
 	}
 
+	if (rtlpci->tx_reclaim_poll)
+		_rtl_pci_tx_reclaim_all(hw);
+
 	/*<3> Rx related: drained by rx_tasklet, the RX sources masked meanwhile */
 	if (intvec.inta & rtlpriv->cfg->maps[RTL_IMR_RDU])
 		rtlpci->rx_rdu++;
@@ -1405,6 +1422,10 @@ static irqreturn_t _rtl_pci_interrupt(int irq, void *dev_id)
 		rtlpci->rx_fovw++;
 	if ((intvec.inta & _rtl_pci_rx_imr(rtlpriv, 0)) ||
 	    (intvec.intb & _rtl_pci_rx_imr(rtlpriv, 1))) {
+		if (!rtlpci->rx_deferred) {
+			rtlpci->rx_masked[0] = rtlpci->irq_mask[0] & _rtl_pci_rx_imr(rtlpriv, 0);
+			rtlpci->rx_masked[1] = rtlpci->irq_mask[1] & _rtl_pci_rx_imr(rtlpriv, 1);
+		}
 		rtlpci->irq_mask[0] &= ~_rtl_pci_rx_imr(rtlpriv, 0);
 		rtlpci->irq_mask[1] &= ~_rtl_pci_rx_imr(rtlpriv, 1);
 		rtlpci->rx_deferred = true;
@@ -2042,6 +2063,9 @@ static int rtl_pci_tx_timed(struct ieee80211_hw *hw,
 		goto drop;
 	}
 	ring = &rtlpci->tx_ring[hw_queue];
+	if (rtlpci->tx_reclaim_poll && hw_queue != BEACON_QUEUE &&
+	    skb_queue_len(&ring->queue) > RTL_PCI_TX_RECLAIM_BACKLOG)
+		_rtl_pci_tx_isr(hw, hw_queue);
 	if (hw_queue != BEACON_QUEUE) {
 		if (rtlpriv->use_new_trx_flow)
 			idx = ring->cur_tx_wp;

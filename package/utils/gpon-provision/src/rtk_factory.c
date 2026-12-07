@@ -13,8 +13,10 @@
  *   HW (lastgood_hs.xml): ELAN_MAC_ADDR WLAN_MAC_ADDR GPON_SN OUI
  *                         PON_VENDOR_ID GPON_ONU_MODEL MAC_KEY HW_HWVER
  *                         HW_WLAN0_* (the WiFi cal: TX power, THER, XCAP, REG_DOMAIN)
+ *                         DEFAULT_WLAN_SSID DEFAULT_WLAN_WPAKEY (the label WiFi pair)
  *   SW (lastgood.xml):    LOID LOID_PASSWD GPON_PLOAM_PASSWD OMCI_OLT_MODE
  *                         OMCI_SW_VER1 OMCI_SW_VER2 OMCI_VENDOR_PRODUCT_CODE
+ *                         WLAN_MBSSIB_TBL.0 (the AP the customer or ISP set)
  * The *_bak and *_mp_hs2 (manufacturing-default) variants are never read.
  *
  * JFFS2 facts (big-endian on this MIPS target): node header = {u16 magic 0x1985,
@@ -527,12 +529,13 @@ static const struct map MAP[] = {
 	{ "sw_ver1",       F_SW,    "OMCI_SW_VER1",      0, 0 },
 	{ "sw_ver2",       F_SW,    "OMCI_SW_VER2",      0, 0 },
 	{ "product_code",  F_SW,    "OMCI_VENDOR_PRODUCT_CODE", 0, 0 },
-	/* The stock AP of this unit: the first row of the vendor's SSID chain,
-	 * else its flat pair. A key is a secret: `all` never prints it. */
-	{ "wlan_ssid",      F_SW, "WLAN_MBSSIB_TBL.0.ssid",   0, 0 },
-	{ "wlan_psk",       F_SW, "WLAN_MBSSIB_TBL.0.wpaPSK", 0, 1 },
-	{ "wlan_ssid_flat", F_SW, "SSID",                     0, 0 },
-	{ "wlan_psk_flat",  F_SW, "WLAN_WPA_PSK",             0, 1 },
+	/* The label WiFi pair is the manufacturer's default in the HW half; the SW
+	 * half's AP is what the previous customer or ISP set: read only to prove a
+	 * refurbished unit never serves it. A key is a secret: `all` never prints it. */
+	{ "wlan_ssid",          F_HW, "DEFAULT_WLAN_SSID",        0, 0 },
+	{ "wlan_psk",           F_HW, "DEFAULT_WLAN_WPAKEY",      0, 1 },
+	{ "customer_wlan_ssid", F_SW, "WLAN_MBSSIB_TBL.0.ssid",   0, 0 },
+	{ "customer_wlan_psk",  F_SW, "WLAN_MBSSIB_TBL.0.wpaPSK", 0, 1 },
 	{ NULL, F_HW, NULL, 0, 0 }
 };
 
@@ -922,7 +925,7 @@ int main(int argc, char **argv)
 			"wlan_cck_a|wlan_cck_b|wlan_ht40_a|wlan_ht40_b|wlan_thermal|"
 			"wlan_xcap|wlan_reg_domain|"
 			"olt_mode|sw_ver1|sw_ver2|product_code|wlan_ssid|wlan_psk|"
-			"wlan_ssid_flat|wlan_psk_flat|all|"
+			"customer_wlan_ssid|customer_wlan_psk|all|"
 			"optical_cal|laser_cal|bosa_cal <outfile>>\n");
 		return 2;
 	}

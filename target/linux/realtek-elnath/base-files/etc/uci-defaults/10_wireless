@@ -67,33 +67,22 @@
 [ -s /etc/config/wireless ] || exit 1
 
 mnt="/tmp/.factory_cfg"
-mac="" country="" pairs=""
+mac="" country="" ssid_2g="" key_2g=""
 mkdir -p "$mnt"
 if mount -t ubifs -o ro ubi0:ubi_Config "$mnt" 2>/dev/null; then
 	mac=$(sed -n 's/.*Name="ELAN_MAC_ADDR"[^V]*Value="\([0-9a-fA-F]\{12\}\)".*/\1/p' \
 		"$mnt/config_hs.xml" 2>/dev/null | head -n1)
 	country=$(sed -n 's/.*Name="HW_WLAN0_COUNTRYSTR"[^V]*Value="\([A-Za-z][A-Za-z]\)".*/\1/p' \
 		"$mnt/config_hs.xml" 2>/dev/null | head -n1)
-	pairs=$(awk -F'"' '
-		$2 == "wpaPSK"       { psk = $4 }
-		$2 == "wlanDisabled" { dis = $4 }
-		$2 == "ssid"         { if (dis == "0" && $4 != "") print $4 "\t" psk; dis = "" }
-	' "$mnt/config.xml" 2>/dev/null | tr -d "'")
+	# The label pair: the manufacturer's default in the HW half; config.xml's AP is
+	# what the previous customer set and is never served.
+	ssid_2g=$(sed -n 's/.*Name="DEFAULT_WLAN_SSID"[^V]*Value="\([^"]*\)".*/\1/p' \
+		"$mnt/config_hs.xml" 2>/dev/null | head -n1 | tr -d "'")
+	key_2g=$(sed -n 's/.*Name="DEFAULT_WLAN_WPAKEY"[^V]*Value="\([^"]*\)".*/\1/p' \
+		"$mnt/config_hs.xml" 2>/dev/null | head -n1 | tr -d "'")
 	umount "$mnt"
 fi
 rmdir "$mnt" 2>/dev/null
-
-ssid_2g="" ssid_5g="" key_2g="" key_5g=""
-oldifs="$IFS"; IFS="$(printf '\t')"
-while read -r s k; do
-	case "$s" in
-	*-5[Gg]) [ -n "$ssid_5g" ] || { ssid_5g="$s"; key_5g="$k"; } ;;
-	*)       [ -n "$ssid_2g" ] || { ssid_2g="$s"; key_2g="$k"; } ;;
-	esac
-done <<EOF
-$pairs
-EOF
-IFS="$oldifs"
 
 # fallback scheme (per-board, derived at runtime - never hardcoded)
 [ "${#mac}" = "12" ] || mac=$(cat /sys/class/net/eth0/address 2>/dev/null | tr -d :)

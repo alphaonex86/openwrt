@@ -34,9 +34,9 @@ unit_mac_valid "$MAC" || {
 	logger -t onu-wifi "no factory MAC: WiFi identity $MAC derived from ${SN:-this boot}"
 }
 
-# SSID + key = this unit's stock values (operator 2026-10-16), read as one pair: the
-# first row of the vendor's SSID chain, else its flat pair; else ONU-<last 3 MAC
-# octets> and a random per-unit key. ONE name and key on every band; never logged.
+# SSID + key = this unit's LABEL values (operator 2026-10-16): the manufacturer's
+# default pair in the HW half, never the AP a previous customer set; else ONU-<last
+# 3 MAC octets> and a random per-unit key. ONE name and key on every band; never logged.
 SUFFIX=$(echo "$MAC" | awk -F: '{ printf "%s%s%s", toupper($4), toupper($5), toupper($6) }')
 pick() {
 	factory_get "$1" || [ $? = 1 ] || unreadable "$1"
@@ -46,7 +46,7 @@ pick() {
 	case "$S$P" in *\'*) return 1 ;; esac
 	[ -n "$S" ] && [ "${#P}" -ge 8 ] && SSID=$S && PSK=$P
 }
-pick wlan_ssid wlan_psk || pick wlan_ssid_flat wlan_psk_flat || {
+pick wlan_ssid wlan_psk || {
 	SSID="ONU-$SUFFIX"
 	PSK=$(head -c 32 /dev/urandom | sha256sum | cut -c1-16)
 }

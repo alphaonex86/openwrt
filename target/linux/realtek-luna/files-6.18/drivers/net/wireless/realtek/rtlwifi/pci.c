@@ -1162,7 +1162,7 @@ static int _rtl_pci_rx_interrupt(struct ieee80211_hw *hw, int budget,
 			} else if (unlikely(!rtl_action_proc(hw, skb, false))) {
 				dev_kfree_skb_any(skb);
 			} else {
-				ieee80211_rx_list(hw, NULL, skb, stack);
+				rtl_rx_reorder_frame(hw, skb, stack);
 			}
 		} else {
 			/* drop packets with errors or those too short */

@@ -16,6 +16,7 @@
 #include <linux/bitfield.h>
 #include "debug.h"
 #include "restart_budget.h"
+#include "wifi_rx_sessions.h"
 
 #define	MASKBYTE0				0xff
 #define	MASKBYTE1				0xff00
@@ -1402,6 +1403,7 @@ struct rtl_tid_data {
 
 struct rtl_sta_info {
 	struct list_head list;
+	struct wifi_rx_sta rx __aligned(8);	/* its A-MPDU windows and replay counters, core.c */
 	struct rtl_tid_data tids[MAX_TID_COUNT];
 	/* just used for ap adhoc or mesh*/
 	struct rssi_sta rssi_stat;
@@ -2704,6 +2706,8 @@ struct rtl_priv {
 
 	/* sta entry list for ap adhoc or mesh */
 	struct list_head entry_list;
+
+	struct wifi_rx_sessions rx_sessions;	/* every station's RX windows, core.c */
 
 	/* c2hcmd list for kthread level access */
 	struct sk_buff_head c2hcmd_queue;

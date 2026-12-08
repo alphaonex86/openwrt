@@ -1003,6 +1003,7 @@ static int rtl_op_sta_add(struct ieee80211_hw *hw,
 			sta->deflink.supp_rates[0] &= 0xfffffff0;
 
 		memcpy(sta_entry->mac_addr, sta->addr, ETH_ALEN);
+		wifi_rx_sta_add(&rtlpriv->rx_sessions, sta);
 		rtl_dbg(rtlpriv, COMP_MAC80211, DBG_DMESG,
 			"Add sta addr is %pM\n", sta->addr);
 		rtlpriv->cfg->ops->update_rate_tbl(hw, sta, 0, true);
@@ -1026,6 +1027,7 @@ static int rtl_op_sta_remove(struct ieee80211_hw *hw,
 		if (rtlpriv->cfg->ops->txbf_sta_remove)
 			rtlpriv->cfg->ops->txbf_sta_remove(hw, sta);
 		sta_entry = (struct rtl_sta_info *)sta->drv_priv;
+		wifi_rx_sta_remove(&rtlpriv->rx_sessions, sta);
 		sta_entry->wireless_mode = 0;
 		sta_entry->ratr_index = 0;
 		spin_lock_bh(&rtlpriv->locks.entry_list_lock);
@@ -1503,6 +1505,14 @@ static void rtl_op_sta_notify(struct ieee80211_hw *hw,
 	}
 }
 
+/* A received frame to mac80211, through the driver's reorder windows and replay checks, so
+ * mac80211 runs its fast RX path (wifi_rx_sessions.h). RCU held. */
+void rtl_rx_reorder_frame(struct ieee80211_hw *hw, struct sk_buff *skb, struct list_head *list)
+{
+	wifi_rx_frame(&rtl_priv(hw)->rx_sessions, skb, list);
+}
+EXPORT_SYMBOL_GPL(rtl_rx_reorder_frame);
+
 static int rtl_op_ampdu_action(struct ieee80211_hw *hw,
 			       struct ieee80211_vif *vif,
 			       struct ieee80211_ampdu_params *params)
@@ -1533,10 +1543,12 @@ static int rtl_op_ampdu_action(struct ieee80211_hw *hw,
 	case IEEE80211_AMPDU_RX_START:
 		rtl_dbg(rtlpriv, COMP_MAC80211, DBG_TRACE,
 			"IEEE80211_AMPDU_RX_START:TID:%d\n", tid);
-		return rtl_rx_agg_start(hw, sta, tid);
+		return rtl_rx_agg_start(hw, sta, tid) ?:
+		       wifi_rx_start(&rtlpriv->rx_sessions, sta, tid, params->ssn, params->buf_size);
 	case IEEE80211_AMPDU_RX_STOP:
 		rtl_dbg(rtlpriv, COMP_MAC80211, DBG_TRACE,
 			"IEEE80211_AMPDU_RX_STOP:TID:%d\n", tid);
+		wifi_rx_stop(&rtlpriv->rx_sessions, sta, tid);
 		return rtl_rx_agg_stop(hw, sta, tid);
 	default:
 		pr_err("IEEE80211_AMPDU_ERR!!!!:\n");
@@ -1789,10 +1801,14 @@ static int rtl_op_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 		/*use software CCMP encryption for management frames (MFP) */
 		if (key_type == AESCCMP_ENCRYPTION)
 			key->flags |= IEEE80211_KEY_FLAG_SW_MGMT_TX;
+		if (sta && !group_key)
+			wifi_rx_rekey(&rtlpriv->rx_sessions, sta, key_type == AESCCMP_ENCRYPTION, key_idx);
 		break;
 	case DISABLE_KEY:
 		rtl_dbg(rtlpriv, COMP_SEC, DBG_DMESG,
 			"disable key delete one entry\n");
+		if (sta && !group_key)
+			wifi_rx_rekey(&rtlpriv->rx_sessions, sta, false, 0);
 		/*set local buf about wep key. */
 		if (vif->type == NL80211_IFTYPE_AP ||
 			vif->type == NL80211_IFTYPE_MESH_POINT) {

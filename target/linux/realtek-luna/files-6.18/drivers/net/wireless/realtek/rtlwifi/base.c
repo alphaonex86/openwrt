@@ -381,9 +381,7 @@ static void _rtl_init_mac80211(struct ieee80211_hw *hw)
 	ieee80211_hw_set(hw, SUPPORTS_AMSDU_IN_AMPDU);
 	ieee80211_hw_set(hw, TX_AMSDU);
 	ieee80211_hw_set(hw, SUPPORT_FAST_XMIT);
-#ifdef CONFIG_RTLWIFI_LAB_FASTRX_BOUND
-	ieee80211_hw_set(hw, SUPPORTS_REORDERING_BUFFER);	/* lab bound only: no reorder */
-#endif
+	ieee80211_hw_set(hw, SUPPORTS_REORDERING_BUFFER);	/* core.c reorders: mac80211 keeps fast-RX */
 
 	/* swlps or hwlps has been set in diff chip in init_sw_vars */
 	if (rtlpriv->psc.swctrl_lps) {
@@ -577,6 +575,7 @@ int rtl_init_core(struct ieee80211_hw *hw)
 	INIT_LIST_HEAD(&rtlpriv->scan_list.list);
 	skb_queue_head_init(&rtlpriv->tx_report.queue);
 	skb_queue_head_init(&rtlpriv->c2hcmd_queue);
+	wifi_rx_init(&rtlpriv->rx_sessions, hw, offsetof(struct rtl_sta_info, rx));
 
 	rtlmac->link_state = MAC80211_NOLINK;
 
@@ -594,6 +593,7 @@ void rtl_deinit_core(struct ieee80211_hw *hw)
 	struct rtl_priv *rtlpriv = rtl_priv(hw);
 
 	rtl_c2hcmd_launcher(hw, 0);
+	wifi_rx_deinit(&rtlpriv->rx_sessions);
 	rtl_free_entries_from_scan_list(hw);
 	rtl_free_entries_from_ack_queue(hw, false);
 	if (rtlpriv->works.rtl_wq) {

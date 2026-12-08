@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0
 # the common restart budget (restart_budget.h), shared with the Ethernet drivers
 subdir-ccflags-y += -I$(srctree)/drivers/net/flowcore
+# the common mac80211 RX windows (wifi_rx_sessions.h)
+subdir-ccflags-y += -I$(srctree)/drivers/net/wireless
 obj-$(CONFIG_RTLWIFI) 		+= rtlwifi.o
 rtlwifi-objs	:=		\
 		base.o		\

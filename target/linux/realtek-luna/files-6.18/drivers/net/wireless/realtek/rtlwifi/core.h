@@ -131,5 +131,6 @@ static inline bool rtl_rx_drop_neighbour_bss(const struct rtl_mac *mac, enum ban
 /* rtlpriv->status bit beside RTL_STATUS_INTERFACE_START (wifi.h, bit 0) */
 #define RTL_STATUS_HW_RESTART		1
 void rtl_restart_hw(struct ieee80211_hw *hw);
+void rtl_rx_reorder_frame(struct ieee80211_hw *hw, struct sk_buff *skb, struct list_head *list);
 
 #endif

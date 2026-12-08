@@ -301,6 +301,14 @@
 	};
 };
 
+/* On at least one unit (stock V3.7.0R01-5B19, SoC cut C) pcie0 reaches L0, then drops to LTSSM 0x05
+ * about 45 ms later during the Gen2 speed change and never returns; any DBI access after that hangs
+ * the SoC. Limited to Gen1 the link stays in L0 and the RTL8852CE enumerates. 2.5 GT/s x1 is ~2 Gb/s,
+ * above what the 5 GHz radio moves. */
+&pcie0 {
+	max-link-speed = <1>;
+};
+
 &qspi {
 	nand@0 {
 		compatible = "spi-nand";

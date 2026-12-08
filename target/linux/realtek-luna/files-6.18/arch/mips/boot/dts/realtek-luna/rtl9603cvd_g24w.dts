@@ -70,7 +70,7 @@
 		/* The family's line (luna.dtsi: no debug word, never keep_bootcon). */
 		/* No TX A-MPDU here (2026-10-29): with it a TXDMA error stalls a data
 		 * queue and the radio restarts under load; this host's open TXDMA bug. */
-		bootargs = "console=ttyS0,115200 rtlwifi.tx_ampdu=0";
+		bootargs = "console=ttyS0,115200";
 	};
 
 	/*

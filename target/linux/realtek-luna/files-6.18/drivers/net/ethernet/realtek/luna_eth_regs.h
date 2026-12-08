@@ -911,12 +911,7 @@ static inline struct sk_buff *luna_rx_alloc_gfp(struct net_device *ndev, struct 
 	return skb;
 }
 
-/* The poll's refill: atomic, it runs in softirq. A window that grows allocates with GFP_KERNEL, from its worker. */
-static inline struct sk_buff *luna_rx_alloc(struct net_device *ndev, struct device *dev,
-					    unsigned int buf_size, dma_addr_t *da)
-{
-	return luna_rx_alloc_gfp(ndev, dev, buf_size, da, GFP_ATOMIC | __GFP_NOWARN);
-}
+/* The window's worker allocates here, with GFP_KERNEL; the poll refills from the RX page pool (luna_eth.c). */
 
 /* Install an already-allocated buffer in slot @idx and hand it to HW. */
 static inline void luna_rx_arm(struct rx_desc *ring, struct sk_buff **skbs,
@@ -930,21 +925,6 @@ static inline void luna_rx_arm(struct rx_desc *ring, struct sk_buff **skbs,
 	luna_rx_rearm(ring, idx, nr, buf_size);
 }
 
-/* alloc + arm, for callers with nothing to lose: the OPEN path, where the slot
- * is still NULL and a failure simply propagates. */
-static inline int luna_rx_refill(struct net_device *ndev, struct device *dev,
-				    struct rx_desc *ring, struct sk_buff **skbs,
-				    dma_addr_t *dmas, unsigned int idx,
-				    unsigned int nr, unsigned int buf_size)
-{
-	dma_addr_t da;
-	struct sk_buff *skb = luna_rx_alloc(ndev, dev, buf_size, &da);
-
-	if (!skb)
-		return -ENOMEM;
-	luna_rx_arm(ring, skbs, dmas, idx, nr, buf_size, skb, da);
-	return 0;
-}
 
 
 /* ---- the GMAC0 clock/reset gate -------------------------------------------

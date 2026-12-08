@@ -5,6 +5,7 @@
 
 #include <linux/of_net.h>	/* of_get_mac_address() -- the DT rung of the ladder */
 #include <linux/interrupt.h>	/* request_irq, irqreturn_t, IRQF_SHARED */
+#include "eth_rx_pool.h"	/* the RX pages, recycled */
 #include "gpon_omci_core.h"	/* the responder + omci_finalize + the AVC emitters */
 
 /* The DRAM controller page (a die with luna_eth_gmac.memctl). The boot loader trains it on every boot; we write only what stock's own
@@ -200,6 +201,7 @@ struct luna_eth {
 	struct net_device *wan_ndev;	/* gpon0: WAN data-GEM netdev (DS demux'd from PON port 2, US steered to GPON_DATA_FLOW) */
 	struct device	*dev;
 
+	struct eth_rx_pool rx_pool;	/* rxq[0..1]'s pages, recycled */
 	struct luna_rxq rxq[2];	/* [0] data (<= RX_RING_SIZE, DT), [1] control */
 	unsigned int	n_rxq;
 	bool		ctl_ring_on;	/* the GMAC was programmed with rxq[1] */
@@ -497,11 +499,16 @@ static int luna_eth_set_mac_address(struct net_device *ndev, void *p)
 	return 0;
 }
 
-/* Give RX descriptor @idx a fresh buffer and hand it to HW (own=1). */
-/* The body is the FAMILY's (luna_eth_regs.h). */
+/* Give RX descriptor @idx a fresh buffer and hand it to HW (own=1): the OPEN path, the slot is still empty. */
 static int luna_eth_refill(struct luna_eth *ep, struct luna_rxq *q, unsigned int idx)
 {
-	return luna_rx_refill(ep->ndev, ep->dev, q->ring, q->skb, q->buf_dma, idx, q->n, RX_BUF_SIZE);
+	dma_addr_t da;
+	struct sk_buff *skb = eth_rx_pool_alloc(ep->rx_pool.cur, ep->ndev, LUNA_RX_HEADROOM, &da);
+
+	if (!skb)
+		return -ENOMEM;
+	luna_rx_arm(q->ring, q->skb, q->buf_dma, idx, q->n, RX_BUF_SIZE, skb, da);
+	return 0;
 }
 
 /* ===== M2: G.988 OMCI responder + upstream OMCC TX ...
@@ -1126,6 +1133,8 @@ static int luna_eth_rx(struct luna_eth *ep, struct luna_rxq *q, int budget,
 	struct net_device *ndev = ep->ndev;
 	int rx_done = 0;
 
+	if (eth_rx_pool_take(&ep->rx_pool, ep->rxq[0].rw.armed))
+		schedule_work(&ep->rxw_work);
 	while (rx_done < budget) {
 		unsigned int i = q->head;
 		u32 opts1 = q->ring[i].opts1;
@@ -1140,7 +1149,7 @@ static int luna_eth_rx(struct luna_eth *ep, struct luna_rxq *q, int budget,
 
 		/* Secure the REPLACEMENT before consuming the frame: every arm
 		 * dev/MEASURED-luna_eth.c.md sec 70. */
-		fresh = luna_rx_alloc(ndev, ep->dev, RX_BUF_SIZE, &fresh_dma);
+		fresh = eth_rx_pool_alloc(ep->rx_pool.cur, ndev, LUNA_RX_HEADROOM, &fresh_dma);
 		if (!fresh) {
 			ndev->stats.rx_dropped++;
 			luna_rxq_rearm(q, i, q->skb[i], q->buf_dma[i]);
@@ -1155,8 +1164,7 @@ static int luna_eth_rx(struct luna_eth *ep, struct luna_rxq *q, int budget,
 					 (opts1 & (D_FS | D_LS)) == (D_FS | D_LS), &fr);
 		luna_chip_rx_seen(ep, &q->ring[i], fr.len);
 		skb = q->skb[i];
-		dma_unmap_single(ep->dev, q->buf_dma[i], RX_BUF_SIZE,
-				 DMA_FROM_DEVICE);
+		eth_rx_buf_release(ep->dev, skb, q->buf_dma[i], RX_BUF_SIZE);
 		luna_eth_rx_dump(ep, &q->ring[i], skb->data, fr.len, geom);
 
 		if (geom != ETH_RX_OK) {
@@ -1369,7 +1377,7 @@ static int luna_rxw_alloc(void *ctx, struct eth_rx_window_buf *b)
 
 static void luna_rxw_free(void *ctx, struct eth_rx_window_buf b)
 {
-	dma_unmap_single(((struct luna_eth *)ctx)->dev, b.dma, RX_BUF_SIZE, DMA_FROM_DEVICE);
+	eth_rx_buf_release(((struct luna_eth *)ctx)->dev, b.buf, b.dma, RX_BUF_SIZE);
 	dev_kfree_skb_any(b.buf);
 }
 
@@ -1392,6 +1400,8 @@ static void luna_rxw_work(struct work_struct *work)
 	struct luna_eth *ep = container_of(work, struct luna_eth, rxw_work);
 
 	if (eth_rx_window_ring_work(&ep->rxq[0].rw, &luna_rxw_ops, ep))
+		luna_rxw_kick_poll(ep);
+	if (eth_rx_pool_trim(&ep->rx_pool, READ_ONCE(ep->rxq[0].rw.armed), ep->rx_floor))
 		luna_rxw_kick_poll(ep);
 }
 
@@ -1536,7 +1546,11 @@ static void luna_rxq_restart(struct luna_rxq *q)
 static int luna_eth_alloc_rings(struct luna_eth *ep)
 {
 	unsigned int i, k;
+	/* a burst the stack frees at once (one ring's worth) fits the pool */
+	int ret = eth_rx_pool_start(&ep->rx_pool, ep->dev, RX_RING_SIZE, LUNA_RX_HEADROOM, RX_BUF_SIZE);
 
+	if (ret)
+		return ret;
 	for (i = 0; i < ep->n_rxq; i++) {
 		struct luna_rxq *q = &ep->rxq[i];
 
@@ -1606,7 +1620,7 @@ static void luna_eth_free_rings(struct luna_eth *ep)
 	for (q = ep->rxq; q < ep->rxq + ep->n_rxq; q++) {
 		for (i = 0; i < q->n; i++) {
 			if (q->skb[i]) {
-				dma_unmap_single(ep->dev, q->buf_dma[i], RX_BUF_SIZE, DMA_FROM_DEVICE);
+				eth_rx_buf_release(ep->dev, q->skb[i], q->buf_dma[i], RX_BUF_SIZE);
 				dev_kfree_skb_any(q->skb[i]);
 				q->skb[i] = NULL;
 			}
@@ -1616,6 +1630,7 @@ static void luna_eth_free_rings(struct luna_eth *ep)
 			dma_free_coherent(ep->dev, q->n * sizeof(struct rx_desc), q->ring, q->ring_dma);
 		q->ring = NULL;
 	}
+	eth_rx_pool_stop(&ep->rx_pool);
 	for (i = 0; i < TX_RING_SIZE; i++) {
 		if (ep->tx_skb[i]) {
 			dma_unmap_single(ep->dev, ep->tx_buf_dma[i],

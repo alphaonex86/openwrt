@@ -1,0 +1,98 @@
+From: BRULE Herman <contact@herman-brule.com>
+Subject: netfilter: flowtable: push VLAN/PPPoE in the direct software xmit
+
+A DIRECT flow routed to a PPPoE (over VLAN) upper still re-entered the ppp,
+pppoe and vlan drivers: three dev_queue_xmit and two qdiscs per frame. The
+flow already holds the encapsulation (the reverse tuple's ingress encaps), so
+push it here and transmit on the real device. GSO, CHECKSUM_PARTIAL, tagged or
+bridge-untagged frames and other stacks keep the old path.
+
+--- a/net/netfilter/nf_flow_table_ip.c
++++ b/net/netfilter/nf_flow_table_ip.c
+@@ -360,6 +360,70 @@
+ 	return NF_STOLEN;
+ }
+ 
++/* A DIRECT flow whose route ends on a VLAN and/or PPPoE upper device: build
++ * that encapsulation here and transmit on the real device, instead of walking
++ * the ppp/pppoe/vlan drivers (one dev_queue_xmit and one qdisc each). Only the
++ * [vlan], [pppoe] and [vlan, pppoe] stacks; anything else keeps the upper. */
++static struct net_device *nf_flow_encap_push(struct net *net, struct sk_buff *skb,
++					     const struct flow_offload *flow,
++					     enum flow_offload_tuple_dir dir)
++{
++	const struct flow_offload_tuple *tx = &flow->tuplehash[dir].tuple;
++	const struct flow_offload_tuple *rx = &flow->tuplehash[!dir].tuple;
++	bool vlan = false, pppoe = false;
++	struct net_device *hwdev;
++	__be16 vlan_proto = 0;
++	u16 vid = 0, sid = 0;
++	int i;
++
++	if (tx->out.hw_ifidx == tx->out.ifidx || !rx->encap_num ||
++	    rx->in_vlan_ingress || skb_is_gso(skb) ||
++	    skb->ip_summed == CHECKSUM_PARTIAL || skb_vlan_tag_present(skb))
++		return NULL;
++
++	for (i = 0; i < rx->encap_num; i++) {
++		switch (rx->encap[i].proto) {
++		case htons(ETH_P_8021Q):
++		case htons(ETH_P_8021AD):
++			if (i != 0)
++				return NULL;
++			vlan = true;
++			vlan_proto = rx->encap[i].proto;
++			vid = rx->encap[i].id;
++			break;
++		case htons(ETH_P_PPP_SES):
++			if (i != rx->encap_num - 1)
++				return NULL;
++			pppoe = true;
++			sid = rx->encap[i].id;
++			break;
++		default:
++			return NULL;
++		}
++	}
++
++	hwdev = dev_get_by_index_rcu(net, tx->out.hw_ifidx);
++	if (!hwdev || skb_cow_head(skb, PPPOE_SES_HLEN + LL_RESERVED_SPACE(hwdev)))
++		return NULL;
++
++	if (pppoe) {
++		__be16 ppp_proto = skb->protocol == htons(ETH_P_IP) ?
++				   htons(PPP_IP) : htons(PPP_IPV6);
++		struct pppoe_hdr *ph = skb_push(skb, PPPOE_SES_HLEN);
++
++		ph->ver = 1;
++		ph->type = 1;
++		ph->code = 0;
++		ph->sid = htons(sid);
++		ph->length = htons(skb->len - sizeof(*ph));
++		*(__be16 *)((u8 *)ph + sizeof(*ph)) = ppp_proto;
++		skb->protocol = htons(ETH_P_PPP_SES);
++	}
++	if (vlan)
++		__vlan_hwaccel_put_tag(skb, vlan_proto, vid);
++	return hwdev;
++}
++
+ static struct flow_offload_tuple_rhash *
+ nf_flow_offload_lookup(struct nf_flowtable_ctx *ctx,
+ 		       struct nf_flowtable *flow_table, struct sk_buff *skb)
+@@ -483,6 +547,7 @@
+ 			flow_offload_teardown(flow);
+ 			return NF_DROP;
+ 		}
++		xmit.outdev = nf_flow_encap_push(state->net, skb, flow, dir) ?: xmit.outdev;
+ 		xmit.dest = tuplehash->tuple.out.h_dest;
+ 		xmit.source = tuplehash->tuple.out.h_source;
+ 		break;
+@@ -788,6 +853,7 @@
+ 			flow_offload_teardown(flow);
+ 			return NF_DROP;
+ 		}
++		xmit.outdev = nf_flow_encap_push(state->net, skb, flow, dir) ?: xmit.outdev;
+ 		xmit.dest = tuplehash->tuple.out.h_dest;
+ 		xmit.source = tuplehash->tuple.out.h_source;
+ 		break;

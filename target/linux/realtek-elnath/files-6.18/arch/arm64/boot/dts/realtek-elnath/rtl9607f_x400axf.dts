@@ -188,31 +188,38 @@
 		 * Do NOT instead edit the trigger strings: that would light the
 		 * correct lamp again while putting the sysfs NAME back out of
 		 * agreement with the socket, which is the defect being fixed.
+		 *
+		 * ★ 2026-12-08, a second unit (stock V3.7.0R01-5B19): that check
+		 * failed. Cable in socket LAN4 (port 0 link) lit the lamp beside
+		 * LAN1; driving the pins one at a time put pin 7 beside LAN4, pin 1
+		 * beside LAN3 and pin 6 beside LAN1. The gpios= lines are swapped
+		 * accordingly, labels and triggers unchanged. The socket<->port
+		 * map (LAN1 = port 3 ... LAN4 = port 0) held on this unit too.
 		 */
 		led-lan1 {
-			label = "x400axf:green:lan1";	/* LED_EPHY3, pin 7 */
-			gpios = <&gpio3 0x07 0x00>;
+			label = "x400axf:green:lan1";	/* LED_EPHY0, pin 6 */
+			gpios = <&gpio3 0x06 0x00>;
 			linux,default-trigger = "cortina-ni-port3-link";
 			default-state = "off";
 		};
 
 		led-lan2 {
-			label = "x400axf:green:lan2";	/* LED_EPHY2, pin 1 */
-			gpios = <&gpio3 0x01 0x00>;
+			label = "x400axf:green:lan2";	/* LED_EPHY1, pin 3 */
+			gpios = <&gpio3 0x03 0x00>;
 			linux,default-trigger = "cortina-ni-port2-link";
 			default-state = "off";
 		};
 
 		led-lan3 {
-			label = "x400axf:green:lan3";	/* LED_EPHY1, pin 3 */
-			gpios = <&gpio3 0x03 0x00>;
+			label = "x400axf:green:lan3";	/* LED_EPHY2, pin 1 */
+			gpios = <&gpio3 0x01 0x00>;
 			linux,default-trigger = "cortina-ni-port1-link";
 			default-state = "off";
 		};
 
 		led-lan4 {
-			label = "x400axf:green:lan4";	/* LED_EPHY0, pin 6 */
-			gpios = <&gpio3 0x06 0x00>;
+			label = "x400axf:green:lan4";	/* LED_EPHY3, pin 7 */
+			gpios = <&gpio3 0x07 0x00>;
 			linux,default-trigger = "cortina-ni-port0-link";
 			default-state = "off";
 		};

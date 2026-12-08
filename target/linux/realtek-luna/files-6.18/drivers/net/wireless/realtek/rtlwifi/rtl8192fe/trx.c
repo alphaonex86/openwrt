@@ -623,6 +623,20 @@ static void rtl92fe_pre_fill_tx_bd_desc(struct ieee80211_hw *hw,
 	set_tx_desc_tx_buffer_size(desc, (u16)(pkt_len));
 }
 
+/* The beacon as stock describes it: no rate fallback, and the TIM offset (from the
+ * frame body) with GROUPBIT_IE so the chip keeps the TIM's group bit itself. */
+static void rtl92fe_fill_beacon_fields(__le32 *pdesc, struct sk_buff *skb)
+{
+	const struct ieee80211_mgmt *mgmt = (void *)skb->data;
+	const u8 *tim = cfg80211_find_ie(WLAN_EID_TIM, mgmt->u.beacon.variable,
+					 skb->len - offsetof(struct ieee80211_mgmt,
+							     u.beacon.variable));
+
+	set_tx_desc_disable_fb(pdesc, 1);
+	if (tim && tim - skb->data - 24 <= GENMASK(6, 0))
+		le32p_replace_bits(pdesc + 9, (tim - skb->data - 24) | BIT(7), GENMASK(7, 0));
+}
+
 void rtl92fe_tx_fill_desc(struct ieee80211_hw *hw,
 			  struct ieee80211_hdr *hdr, u8 *pdesc8,
 			  u8 *pbd_desc_tx,
@@ -792,8 +806,6 @@ void rtl92fe_tx_fill_desc(struct ieee80211_hw *hw,
 		rtl_set_tx_report(ptcb_desc, pdesc8, hw, tx_info);
 	}
 
-	set_tx_desc_first_seg(pdesc, (firstseg ? 1 : 0));
-	set_tx_desc_last_seg(pdesc, (lastseg ? 1 : 0));
 	set_tx_desc_tx_buffer_address(pdesc, mapping);
 	if (rtlpriv->dm.useramask) {
 		set_tx_desc_rate_id(pdesc, ptcb_desc->ratr_index);
@@ -807,6 +819,8 @@ void rtl92fe_tx_fill_desc(struct ieee80211_hw *hw,
 	if (is_multicast_ether_addr(ieee80211_get_DA(hdr)) ||
 	    is_broadcast_ether_addr(ieee80211_get_DA(hdr)))
 		set_tx_desc_bmc(pdesc, 1);
+	if (hw_queue == BEACON_QUEUE)
+		rtl92fe_fill_beacon_fields(pdesc, skb);
 
 	/* TX-FINAL probe (spy_data): read back the FINAL descriptor ...
 	 * dev/MEASURED-trx.c.md sec 5. */
@@ -852,9 +866,6 @@ void rtl92fe_tx_fill_cmddesc(struct ieee80211_hw *hw, u8 *pdesc8,
 
 	set_tx_desc_queue_sel(pdesc, fw_queue);
 
-	set_tx_desc_first_seg(pdesc, 1);
-	set_tx_desc_last_seg(pdesc, 1);
-
 	set_tx_desc_tx_buffer_size(pdesc, (u16)(skb->len));
 
 	set_tx_desc_tx_buffer_address(pdesc, mapping);
@@ -862,12 +873,7 @@ void rtl92fe_tx_fill_cmddesc(struct ieee80211_hw *hw, u8 *pdesc8,
 	set_tx_desc_rate_id(pdesc, 7);
 	set_tx_desc_macid(pdesc, 0);
 
-	set_tx_desc_own(pdesc, 1);
-
 	set_tx_desc_pkt_size(pdesc, (u16)(skb->len));
-
-	set_tx_desc_first_seg(pdesc, 1);
-	set_tx_desc_last_seg(pdesc, 1);
 
 	set_tx_desc_offset(pdesc, 40);
 

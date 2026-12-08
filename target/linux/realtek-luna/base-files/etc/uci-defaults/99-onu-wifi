@@ -34,22 +34,42 @@ unit_mac_valid "$MAC" || {
 	logger -t onu-wifi "no factory MAC: WiFi identity $MAC derived from ${SN:-this boot}"
 }
 
-# SSID + key = this unit's LABEL values (operator 2026-10-16): the manufacturer's
-# default pair in the HW half, never the AP a previous customer set; else ONU-<last
-# 3 MAC octets> and a random per-unit key. ONE name and key on every band; never logged.
+# SSID + key = this unit's LABEL values (operator 2026-10-16), never the AP a previous
+# customer set; else ONU-<last 3 MAC octets> and a random per-unit key. ONE name and key
+# on every band; the key is never logged.
 SUFFIX=$(echo "$MAC" | awk -F: '{ printf "%s%s%s", toupper($4), toupper($5), toupper($6) }')
-pick() {
+MACTAIL=$(printf '%s' "$MAC" | tr -d ':' | tr 'a-f' 'A-F' | cut -c9-12)
+read_pair() {
 	factory_get "$1" || [ $? = 1 ] || unreadable "$1"
 	S=$FACTORY_VALUE
 	factory_get "$2" || [ $? = 1 ] || unreadable "$2"
 	P=$FACTORY_VALUE
+}
+# A label names THIS unit: its SSID carries the MAC's last 4 hex digits (X111W HS-3282AE,
+# G24W Lanly2.4G-CE90). The vendor's bare default ("HS", "FTTH") is the fleet's: refused.
+is_label() {
 	case "$S$P" in *\'*) return 1 ;; esac
-	[ -n "$S" ] && [ "${#P}" -ge 8 ] && SSID=$S && PSK=$P
+	[ -n "$S" ] && [ "${#P}" -ge 8 ] || return 1
+	case "$(printf '%s' "$S" | tr 'a-f' 'A-F')" in *"$MACTAIL"*) return 0 ;; esac
+	logger -t onu-wifi "$1 SSID '$S' does not name this unit (no $MACTAIL): not served"
+	return 1
 }
-pick wlan_ssid wlan_psk || {
-	SSID="ONU-$SUFFIX"
-	PSK=$(head -c 32 /dev/urandom | sha256sum | cut -c1-16)
-}
+read_pair wlan_ssid wlan_psk
+FACTORY_PSK=$P
+if is_label "factory default"; then
+	SSID=$S PSK=$P
+else
+	# The stock AP is the label only while untouched: it names this unit AND keeps the
+	# factory key; a name or key a customer chose never is.
+	read_pair customer_wlan_ssid customer_wlan_psk
+	if [ -n "$FACTORY_PSK" ] && [ "$P" = "$FACTORY_PSK" ] && is_label "stock AP"; then
+		SSID=$S PSK=$P
+	else
+		logger -t onu-wifi "no label pair on this unit: ONU-$SUFFIX with its own key"
+		SSID="ONU-$SUFFIX"
+		PSK=$(head -c 32 /dev/urandom | sha256sum | cut -c1-16)
+	fi
+fi
 
 # Default 2.4GHz channel = one of the 3 non-overlapping channels (1/6/11), chosen
 # per board from the MAC's last octet -- THE ONE RULE, the same as Elnath's

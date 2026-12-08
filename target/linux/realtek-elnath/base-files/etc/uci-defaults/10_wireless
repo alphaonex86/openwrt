@@ -101,6 +101,14 @@ case "$mac" in
 	;;
 esac
 suffix="${mac#??????}"
+# A label names THIS unit (its SSID carries the MAC's last 4 hex digits); the vendor's
+# bare default ("HS", "FTTH") is the fleet's and is refused.
+tail=$(echo "$suffix" | cut -c3-6 | tr 'a-f' 'A-F')
+case "$(echo "$ssid_2g" | tr 'a-f' 'A-F')" in
+""|*"$tail"*) ;;
+*)	logger -t 10_wireless "factory default SSID '$ssid_2g' does not name this unit (no $tail): not served"
+	ssid_2g="" ;;
+esac
 # ONE SSID + ONE key on BOTH bands so a phone picks the band itself: the unit's
 # stock 2.4G name and key (operator 2026-10-16), else ONU-<last-3-MAC-octets>
 # uppercase and a random per-unit key -- never a fleet-wide literal.

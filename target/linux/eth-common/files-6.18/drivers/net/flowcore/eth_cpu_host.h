@@ -17,6 +17,16 @@
 #include "eth_arp_rows.h"
 #include "eth_rx_routed.h"
 
+/* A flow conntrack proved offloaded, trusted without asking again until @until (jiffies): direct-mapped by the flow's
+ * hash, so a frame pays the siphashed conntrack lookup once a second per flow, not once per frame. */
+#define ETH_CPU_HOST_PROVEN	64
+#define ETH_CPU_HOST_PROVEN_FOR	HZ
+
+struct eth_cpu_host_proven {
+	struct eth_l4_tuple	t;
+	unsigned long		until;
+};
+
 struct eth_cpu_host_ops {
 	int (*take)(void *ctx, struct eth_l2_taken *t, const u8 *mac);	/* the row on the CPU port -> 0 */
 	int (*give)(void *ctx, struct eth_l2_taken *t);			/* its ARP rows unbound, the row given back */
@@ -32,7 +42,8 @@ struct eth_cpu_host {
 	unsigned int		n;
 	int			br;		/* the bridge's ifindex, 0 before the first host */
 	u32			hash_seed;	/* of a routed frame's skb->hash */
-	u32			fwd, miss, drop, err;
+	u32			fwd, miss, drop, err, proved;	/* proved: conntrack lookups */
+	struct eth_cpu_host_proven proven[ETH_CPU_HOST_PROVEN];	/* touched only by the RX poll */
 };
 
 #if IS_REACHABLE(CONFIG_NF_CONNTRACK) && IS_ENABLED(CONFIG_NET_SWITCHDEV)
@@ -132,16 +143,45 @@ static inline int eth_cpu_host_event(struct notifier_block *nb, unsigned long ev
 	return NOTIFY_DONE;
 }
 
+static inline bool eth_l4_tuple_equal(const struct eth_l4_tuple *a, const struct eth_l4_tuple *b)
+{
+	return a->saddr == b->saddr && a->daddr == b->daddr && a->sport == b->sport && a->dport == b->dport &&
+	       a->proto == b->proto;
+}
+
+/* -> true: conntrack holds @l4 as an ORIGINAL-direction flow we offloaded. */
+static inline bool eth_cpu_host_offloaded(struct eth_cpu_host *h, struct net_device *br, const struct eth_l4_tuple *l4)
+{
+	struct nf_conntrack_tuple t = {};
+	struct nf_conntrack_tuple_hash *th;
+	bool offloaded;
+
+	h->proved++;
+	t.src.l3num = AF_INET;
+	t.src.u3.ip = htonl(l4->daddr);
+	t.src.u.all = htons(l4->dport);
+	t.dst.u3.ip = htonl(l4->saddr);
+	t.dst.u.all = htons(l4->sport);
+	t.dst.protonum = l4->proto;
+	t.dst.dir = IP_CT_DIR_ORIGINAL;
+	th = nf_conntrack_find_get(dev_net(br), &nf_ct_zone_dflt, &t);
+	if (!th)
+		return false;
+	offloaded = NF_CT_DIRECTION(th) == IP_CT_DIR_ORIGINAL &&
+		    test_bit(IPS_OFFLOAD_BIT, &nf_ct_tuplehash_to_ctrack(th)->status);
+	nf_ct_put(nf_ct_tuplehash_to_ctrack(th));
+	return offloaded;
+}
+
 /* -> true: a downstream frame the engine routed to a CPU-port host (skb->data at its Ethernet header), handed to
  * the bridge. */
 static inline bool eth_cpu_host_rx(struct eth_cpu_host *h, struct sk_buff *skb)
 {
 	int ifindex = READ_ONCE(h->br);
-	struct nf_conntrack_tuple t = {};
-	struct nf_conntrack_tuple_hash *th;
+	struct eth_cpu_host_proven *p;
 	struct eth_l4_tuple l4;
 	struct net_device *br;
-	bool offloaded;
+	u32 hash;
 	int rc;
 
 	if (!ifindex)
@@ -150,31 +190,21 @@ static inline bool eth_cpu_host_rx(struct eth_cpu_host *h, struct sk_buff *skb)
 	br = dev_get_by_index_rcu(dev_net(h->lan), ifindex);
 	if (!br || !(br->flags & IFF_UP) || !eth_rx_routed_tuple(skb->data, skb->len, br->dev_addr, &l4))
 		goto pass;
-	t.src.l3num = AF_INET;
-	t.src.u3.ip = htonl(l4.daddr);
-	t.src.u.all = htons(l4.dport);
-	t.dst.u3.ip = htonl(l4.saddr);
-	t.dst.u.all = htons(l4.sport);
-	t.dst.protonum = l4.proto;
-	t.dst.dir = IP_CT_DIR_ORIGINAL;
-	th = nf_conntrack_find_get(dev_net(br), &nf_ct_zone_dflt, &t);
-	if (!th) {
-		h->miss++;
-		goto pass;
-	}
-	offloaded = NF_CT_DIRECTION(th) == IP_CT_DIR_ORIGINAL &&
-		    test_bit(IPS_OFFLOAD_BIT, &nf_ct_tuplehash_to_ctrack(th)->status);
-	nf_ct_put(nf_ct_tuplehash_to_ctrack(th));
-	if (!offloaded) {
-		h->miss++;
-		goto pass;
+	hash = jhash_3words(l4.saddr, l4.daddr, (u32)l4.sport << 16 | l4.dport, h->hash_seed ^ l4.proto);
+	p = &h->proven[hash % ETH_CPU_HOST_PROVEN];
+	if (!eth_l4_tuple_equal(&p->t, &l4) || !time_before(jiffies, p->until)) {
+		if (!eth_cpu_host_offloaded(h, br, &l4)) {
+			h->miss++;
+			goto pass;
+		}
+		p->t = l4;
+		p->until = jiffies + ETH_CPU_HOST_PROVEN_FOR;
 	}
 	skb->dev = br;
 	skb_reset_mac_header(skb);
 	skb->protocol = htons(ETH_P_IP);
 	/* The tuple is in hand: without it the WiFi queue dissects and siphashes every frame again. */
-	skb_set_hash(skb, jhash_3words(l4.saddr, l4.daddr, (u32)l4.sport << 16 | l4.dport, h->hash_seed ^ l4.proto),
-		     PKT_HASH_TYPE_L4);
+	skb_set_hash(skb, hash, PKT_HASH_TYPE_L4);
 	rc = dev_queue_xmit(skb);	/* once: net_xmit_eval() evaluates its argument twice */
 	if (net_xmit_eval(rc))
 		h->drop++;
@@ -217,6 +247,7 @@ static inline int eth_cpu_host_stop(struct eth_cpu_host *h)
 	destroy_workqueue(h->wq);	/* runs the queued events first */
 	h->wq = NULL;
 	WRITE_ONCE(h->br, 0);
+	memset(h->proven, 0, sizeof(h->proven));
 	for (i = 0; i < h->n; i++)
 		if (h->row[i].taken)
 			ret = h->ops->give(h->ctx, &h->row[i]) ?: ret;

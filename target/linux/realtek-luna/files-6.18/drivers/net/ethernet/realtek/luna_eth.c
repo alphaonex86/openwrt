@@ -2323,8 +2323,8 @@ static int luna_ethdump_show(struct seq_file *m, void *v)
 		   ep_rd(ep, R_IMR0), ep_rd(ep, R_ISR1));
 	/* GMAC0 MAC-level MIB counters (16-bit, BE-packed two per ...
 	 * dev/MEASURED-luna_eth.c.md sec 110. */
-	seq_printf(m, "cpu_host br=%d fwd=%u miss=%u drop=%u err=%u\n", READ_ONCE(ep->cpu_host.br),
-		   ep->cpu_host.fwd, ep->cpu_host.miss, ep->cpu_host.drop, ep->cpu_host.err);
+	seq_printf(m, "cpu_host br=%d fwd=%u miss=%u drop=%u err=%u proved=%u\n", READ_ONCE(ep->cpu_host.br),
+		   ep->cpu_host.fwd, ep->cpu_host.miss, ep->cpu_host.drop, ep->cpu_host.err, ep->cpu_host.proved);
 	seq_printf(m, "GMAC_MIB txok=%u rxok=%u txerr=%u rxerr=%u miss=%u\n",
 		   ep_rd(ep, R_TXOKCNT) >> 16, ep_rd(ep, R_TXOKCNT) & 0xffff,
 		   ep_rd(ep, R_TXERR) >> 16, ep_rd(ep, R_TXERR) & 0xffff,

@@ -7,6 +7,7 @@
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
 #include <linux/interrupt.h>
+#include <linux/iopoll.h>
 #include <linux/irqdomain.h>
 #include <linux/build_bug.h>	/* static_assert() for the lane composition */
 #include <linux/kernel.h>
@@ -132,6 +133,7 @@ struct cortina_pcie {
 	struct phy *phy[CORTINA_PCIE_MAX_LANES];
 
 	struct irq_domain *intx_domain;
+	bool link_trained;		/* only a trained link is reset on link-down */
 
 	/* SerDes PHY init table, applied to every lane at LANE_STRIDE offsets */
 	struct cortina_serdes_cfg *cfg;
@@ -763,12 +765,24 @@ static bool cortina_pcie_link_up(struct dw_pcie *pci)
 static int cortina_pcie_start_link(struct dw_pcie *pci)
 {
 	struct cortina_pcie *cp = to_cortina_pcie(pci);
+	bool up;
 
-	if (dw_pcie_link_up(pci))
-		return 0;
-
-	cortina_glbl_writel(cp, CA_CORE_LTSSM_ENABLE, CA_PCIE_CORE_CONFIG);
-	usleep_range(1000, 2000);
+	if (!dw_pcie_link_up(pci)) {
+		cortina_glbl_writel(cp, CA_CORE_LTSSM_ENABLE, CA_PCIE_CORE_CONFIG);
+		/* An untrained link fails host init here: the DWC core would enumerate it anyway. */
+		if (read_poll_timeout(cortina_pcie_link_up, up, up,
+				      PCIE_LINK_WAIT_SLEEP_MS * USEC_PER_MSEC,
+				      PCIE_LINK_WAIT_MAX_RETRIES * PCIE_LINK_WAIT_SLEEP_MS * USEC_PER_MSEC,
+				      false, pci)) {
+			dev_err(pci->dev, "link did not train (LTSSM 0x%x): controller released\n",
+				cortina_pcie_get_ltssm(pci));
+			cortina_glbl_writel(cp, 0, CA_PCIE_CORE_CONFIG);	/* LTSSM off */
+			cortina_glbl_writel(cp, 0, CA_PCIE_GLBL_INT_EN0);	/* line quiet */
+			cortina_glbl_writel(cp, ~0, CA_PCIE_GLBL_INT0);
+			return -ENODEV;
+		}
+	}
+	WRITE_ONCE(cp->link_trained, true);
 
 	return 0;
 }
@@ -1026,7 +1040,8 @@ static irqreturn_t cortina_pcie_irq_handler(int irq, void *arg)
 		}
 	}
 
-	if (val & CA_INT_LINK_DOWN) {
+	/* Training passes through link-down: a reset then stops it and hangs the DBI reads. */
+	if ((val & CA_INT_LINK_DOWN) && READ_ONCE(cp->link_trained)) {
 		dev_err(cp->pci.dev, "Link down (LTSSM 0x%x)\n",
 			cortina_pcie_get_ltssm(&cp->pci));
 		cortina_glbl_writel(cp, CA_CORE_LINK_DOWN_RST, CA_PCIE_CORE_CONFIG);
@@ -1302,7 +1317,10 @@ static int cortina_pcie_probe(struct platform_device *pdev)
 	cp->dbg_pde = proc_create_data(name, 0200, NULL,
 				       &cortina_pcie_dbg_ops, cp);
 
-	return dw_pcie_host_init(&cp->pci.pp);
+	ret = dw_pcie_host_init(&cp->pci.pp);
+	if (ret)
+		proc_remove(cp->dbg_pde);
+	return ret;
 }
 
 static void cortina_pcie_remove(struct platform_device *pdev)

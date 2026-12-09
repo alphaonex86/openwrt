@@ -2,69 +2,19 @@
 #
 # Makefile for the Realtek network device drivers.
 #
-#
-# OpenWrt/realtek-luna -- WHOLE-FILE OVERLAY, migrated out of a patch.
-#
-# This is Linux 6.18.64's own file plus the realtek-luna GPON/ETH wiring
-# that used to live in patches-6.18/103-realtek-luna-gpon.patch.  The patch
-# and this file are mutually exclusive: files- overlays are copied into the
-# kernel tree BEFORE patches are applied (include/quilt.mk:93-107), so with
-# both present patch 103 applies to this file, its context no longer matches
-# and the build FAILS LOUDLY.  That is the intended direction -- but it means
-# patch 103 must be deleted in the SAME commit that adds this file.
-#
-# WHY the migration is a prerequisite and not a cleanup: the shared GPON
-# core (target/linux/gpon-common) is reached by `select GPON_CORE` from the
-# vendor Kconfig, and every later move changes luna's obj-y lines.  Both
-# edits land in files that only existed inside a forbidden patch.
-# Operator hard rule: driver wiring is a browsable source file, never a
-# patches-<ver>/*.patch -- not even for Kconfig/Makefile.
-#
-# ★ NO LONGER byte-identical to what patch 103 produced, and this line says so
-# rather than leaving a stale claim standing.  It WAS identical when it was
-# migrated (verified 2026-08-05 against
-# build_dir/target-mips_mips32_musl/.../linux-6.18.31); the ONE deliberate
-# difference since is the include path added below.  The object list and every
-# CFLAGS_ line are still untouched, so nothing that was compiled before is
-# compiled differently now.
-#
-# THE INCLUDE PATH: this directory's sources include headers authored in the
-# SHARED GPON tree, target/linux/gpon-common/files-6.18/drivers/net/gpon/, which
-# reaches the build through FILES_DIR (see this target's Makefile).  Without the
-# -I below, `#include "gpon_unsup.h"` (and "gpon_ploam.h", and the rest) simply
-# does not resolve from here -- which is exactly what gpon-rtl960x.c:5097
-# recorded as reason 3 for why the PLOAM rewire could not land.
-#
-# WHY AN -I AND NOT A RELATIVE INCLUDE, and why this spelling: the shared tree is
-# a SEPARATE files- overlay merged into the kernel source where upstream's own
-# directories land, so its path relative to THIS file is an artefact of the
-# overlay mechanism, not a property of the source.  $(srctree) says what is
-# actually meant -- "the in-tree GPON core" -- and keeps working if either
-# overlay moves.  It is the SAME line realtek-elnath already carries
-# (files-6.18/drivers/net/ethernet/cortina/Makefile:22), deliberately spelled
-# identically so the two targets cannot drift.
-#
-# ccflags-y (whole directory) rather than one CFLAGS_<obj>.o per file: a
-# per-object list is a list somebody forgets to extend, and the next source that
-# includes a shared header would fail to compile with nothing here to see.  It
-# adds an include path and no code: an object that includes nothing from the
-# shared tree is byte-identical with and without it.
+# realtek-luna: Linux 6.18's file plus the Luna GPON/ETH wiring (a browsable overlay, not a patch).
+# The shared GPON core and hoisted-logic headers resolve through $(srctree) (same spelling as cortina).
 ccflags-y += -I$(srctree)/drivers/net/gpon
-# The hoisted-logic headers (drivers/net/flowcore/*_logic.h): pure functions
-# moved out of this directory's shells into the shared tree; the shells still
-# call them, so their prototypes must resolve from here.
 ccflags-y += -I$(srctree)/drivers/net/flowcore
 
-# OMCI capacities are selected by the common header from CONFIG_LUNA_GPON.
-# The NIC storage owner and the separately built responder must share one ABI.
 
+# OMCI capacities come from CONFIG_LUNA_GPON in the common header: the NIC and the responder share one ABI.
 obj-$(CONFIG_RTL9602C_ETH) += rtl9602c_eth.o luna_gmac_inherit.o
 obj-$(CONFIG_LUNA_GPON) += luna_gpon.o luna_ponmac.o
 obj-$(CONFIG_LUNA_ETH) += luna_eth_switch.o luna_gmac_inherit.o
 obj-$(CONFIG_LUNA_ETH_MIB) += luna_eth_mib.o
 obj-$(CONFIG_LUNA_LOOP) += luna_loop.o
-# The datapath hot path keeps -O2 even under the size-optimized (-Os) kernel:
-# the NIC RX/TX + GEM/PON-MAC forwarding must not lose per-packet performance.
+# The datapath hot path keeps -O2 under the -Os kernel.
 CFLAGS_rtl9602c_eth.o += -O2
 CFLAGS_luna_gpon.o += -O2
 CFLAGS_luna_eth_switch.o += -O2

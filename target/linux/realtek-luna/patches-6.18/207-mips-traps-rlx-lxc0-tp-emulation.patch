@@ -1,0 +1,64 @@
+From: OpenWrt realtek-luna
+Subject: [PATCH] mips: traps: emulate the RLX mflxc0 thread-pointer read
+
+An RLX-built userland reads its thread pointer with mflxc0 $3,$8; emulate it
+under CONFIG_MIPS_LXC0_TP_EMULATE and name any other unemulated instruction
+before its SIGILL.
+---
+--- a/arch/mips/kernel/traps.c
++++ b/arch/mips/kernel/traps.c
+@@ -751,6 +751,26 @@
+ }
+ #endif /* CONFIG_CPU_LOONGSON3_CPUCFG_EMULATION */
+ 
++#ifdef CONFIG_MIPS_LXC0_TP_EMULATE
++/* mflxc0 $3,$8: an RLX-built userland reads its thread pointer from LXC0 $8. */
++#define MFLXC0_V1_TP	0x40634000
++
++static int simulate_lxc0_tp(struct pt_regs *regs, unsigned int opcode)
++{
++	if (opcode != MFLXC0_V1_TP)
++		return -1;
++	regs->regs[3] = current_thread_info()->tp_value;
++	return 0;
++}
++
++static void warn_user_sigill(const char *exc, unsigned int opcode,
++			     unsigned long epc)
++{
++	pr_warn_ratelimited("%s: user instruction 0x%08x at 0x%08lx not emulated, SIGILL to %s[%d]\n",
++			    exc, opcode, epc, current->comm, task_pid_nr(current));
++}
++#endif
++
+ asmlinkage void do_ov(struct pt_regs *regs)
+ {
+ 	enum ctx_state prev_state;
+@@ -1374,6 +1394,10 @@
+ 			status = simulate_rdhwr_mm(regs, opcode);
+ 	}
+ 
++#ifdef CONFIG_MIPS_LXC0_TP_EMULATE
++	if (status < 0)
++		warn_user_sigill("RI", opcode, old_epc);
++#endif
+ 	if (status < 0)
+ 		status = SIGILL;
+ 
+@@ -1576,8 +1600,16 @@
+ 
+ 			if (!cpu_has_llsc && status < 0)
+ 				status = simulate_llsc(regs, opcode);
++#ifdef CONFIG_MIPS_LXC0_TP_EMULATE
++			if (status < 0)
++				status = simulate_lxc0_tp(regs, opcode);
++#endif
+ 		}
+ 
++#ifdef CONFIG_MIPS_LXC0_TP_EMULATE
++		if (status < 0)
++			warn_user_sigill("CpU", opcode, old_epc);
++#endif
+ 		if (status < 0)
+ 			status = SIGILL;
+ 

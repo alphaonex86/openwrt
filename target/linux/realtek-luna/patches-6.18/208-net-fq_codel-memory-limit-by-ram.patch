@@ -1,0 +1,27 @@
+From: OpenWrt realtek-luna
+Subject: [PATCH] net: fq_codel: bound memory_limit by RAM/64
+
+Every TX queue of a multi-queue device gets its own fq_codel (a WiFi AP has
+four): bound each by the RAM so their sum cannot exhaust a 64 MB board.
+---
+--- a/net/sched/sch_fq_codel.c
++++ b/net/sched/sch_fq_codel.c
+@@ -16,6 +16,7 @@
+ #include <linux/skbuff.h>
+ #include <linux/slab.h>
+ #include <linux/vmalloc.h>
++#include <linux/mm.h>
+ #include <net/netlink.h>
+ #include <net/pkt_sched.h>
+ #include <net/pkt_cls.h>
+@@ -527,6 +528,10 @@
+ 	codel_stats_init(&q->cstats);
+ 	q->cparams.ecn = true;
+ 	q->cparams.mtu = mtu;
++	/* Every TX queue of a multi-queue device gets its own fq_codel (a WiFi AP has
++	 * four): bound each by the RAM so their sum cannot exhaust a 64 MB board. */
++	q->memory_limit = min_t(u32, q->memory_limit,
++				(totalram_pages() << PAGE_SHIFT) >> 6);
+ 
+ 	if (opt) {
+ 		err = fq_codel_change(sch, opt, extack);

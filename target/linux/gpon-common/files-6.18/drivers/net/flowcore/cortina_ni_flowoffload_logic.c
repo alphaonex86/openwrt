@@ -50,8 +50,8 @@ u16 cn_l3e_crc16(const u8 *p, size_t len)
 	return bitrev8(crc & 0xff) << 8 | bitrev8(crc >> 8);
 }
 
-/* ★ HW hash recipe - FULLY RECOVERED 2026-07-18 (tier-2 ...
- * dev/MEASURED-cortina_ni_flowoffload_logic.c.md sec 1. */
+/* ★ HW hash recipe - FULLY RECOVERED 2026-07-18 (tier-2 Ghidra decomp of stock
+ * hash_value_calculate(). */
 u32 cn_l3e_proc_parse_ip(const char *s)
 {
 	u8 b[4];
@@ -76,8 +76,7 @@ void cn_l3e_hdri_set(u8 *h, unsigned int off, unsigned int width, u64 val)
 		/* buffer is pre-zeroed, so only 1-bits need writing */
 }
 
-/* ★ SW-tuple -> HW HDR_I packing (divergence-A fix, ...
- * dev/MEASURED-cortina_ni_flowoffload_logic.c.md sec 2. */
+/* ★ SW-tuple -> HW HDR_I packing (divergence-A fix, 2026-07-18). */
 void cn_l3e_build_hdri(const struct cn_l3e_key *k, int profile,
 		       u32 words[CN_L3E_HDRI_WORDS])
 {
@@ -132,8 +131,7 @@ void cn_l3e_key_set_ip6(struct cn_l3e_key *k, const u32 sa[4],
 	k->ip_ver = 1;
 }
 
-/* cn_fib_field() - read one field out of a raw 32-byte FIB ...
- * dev/MEASURED-cortina_ni_flowoffload_logic.c.md sec 3. */
+/* cn_fib_field() - read one field out of a raw 32-byte FIB entry BY BIT NUMBER. */
 u64 cn_fib_field(const void *fib, u32 bit, u32 width)
 {
 	const u8 *b = fib;
@@ -145,8 +143,7 @@ u64 cn_fib_field(const void *fib, u32 bit, u32 width)
 	return v;
 }
 
-/* ★★ THE PPPoE-WAN LEG GATE - a PURE predicate (functional ...
- * dev/MEASURED-cortina_ni_flowoffload_logic.c.md sec 4. */
+/* ★★ THE PPPoE-WAN LEG GATE - a PURE predicate (functional core. */
 enum cn_pppoe_leg_verdict cn_pppoe_leg_check(bool pppoe_mode, bool ds_leg,
 					     u16 rule_sid, u16 armed_sid)
 {
@@ -161,16 +158,16 @@ enum cn_pppoe_leg_verdict cn_pppoe_leg_check(bool pppoe_mode, bool ds_leg,
 	return CN_PPPOE_LEG_OK;
 }
 
-/* ★★ THE DISARM HALF OF GAP-3 - a PURE predicate (functional ...
- * dev/MEASURED-cortina_ni_flowoffload_logic.c.md sec 5. */
+/* ★★ THE DISARM HALF OF GAP-3 - a PURE predicate (functional core: no MMIO, no state), the exact
+ * mirror of the arm. */
 bool cn_pppoe_shadow_stale(bool ds_leg, bool egress_is_lan,
 			   u16 rule_sid, u16 armed_sid)
 {
 	return !ds_leg && !egress_is_lan && armed_sid && !rule_sid;
 }
 
-/* PURE predicate (functional core - no MMIO, no state, no ...
- * dev/MEASURED-cortina_ni_flowoffload_logic.c.md sec 6. */
+/* PURE predicate (functional core - no MMIO, no state, no allocation, host fuzzable): classify ONE
+ * received frame. */
 u32 cn_pppoe_punt_classify(const u8 *f, unsigned int len, u16 exp_sid,
 			   struct cn_pppoe_punt_info *pi)
 {
@@ -219,8 +216,7 @@ u32 cn_pppoe_punt_classify(const u8 *f, unsigned int len, u16 exp_sid,
 	if (pi->ip_ver != 4 || pi->ihl < 20 ||
 	    pi->pppoe_len != (u16)(pi->ip_len + 2)) {
 		v |= CN_PPPOE_PUNT_LEN_BAD;
-		/* ★ SHAPE the malformation instead of leaving it to be guessed
-		 * dev/MEASURED-cortina_ni_flowoffload_logic.c.md sec 7. */
+		/* ★ SHAPE the malformation instead of leaving it to be guessed */
 		if (len >= off + 8 && ip[0] == 0x11 && ip[1] == 0x00 &&
 		    (((u16)ip[6] << 8) | ip[7]) == 0x0021)
 			v |= CN_PPPOE_PUNT_DBLENC;
@@ -250,8 +246,7 @@ u32 cn_pppoe_punt_classify(const u8 *f, unsigned int len, u16 exp_sid,
 	return v;
 }
 
-/* One MSB-first CRC LFSR step, normal form: (d << 1) ^ (msb ? ...
- * dev/MEASURED-cortina_ni_flowoffload_logic.c.md sec 8. */
+/* One MSB-first CRC LFSR step, normal form: (d << 1) ^ (msb ? */
 u32 cn_l3e_poly32_step(u32 d)
 {
 	return (d << 1) ^ ((d & BIT(31)) ? CN_L3E_SWO_POLY32 : 0);
@@ -262,8 +257,8 @@ u16 cn_l3e_poly16_step(u16 d)
 	return ((d << 1) ^ ((d & BIT(15)) ? CN_L3E_SWO_POLY16 : 0)) & 0xffff;
 }
 
-/* The 4-slot TPID table is two 32-bit words, each holding two ...
- * dev/MEASURED-cortina_ni_flowoffload_logic.c.md sec 9. */
+/* The 4-slot TPID table is two 32-bit words, each holding two 16-bit slots: slot 0 = w[0] low half,
+ * slot 1 = w[0] high half, slot 2 = w[1] low, slot 3 = w[1] high. */
 u16 cn_tpid_slot_at(const u32 w[2], unsigned int i)
 {
 	struct pi_packed_slot s = pi_packed_locate(0, i & 1, 16);
@@ -281,8 +276,8 @@ int cn_tpid_find(const u32 w[2], u16 tpid)
 	return -1;
 }
 
-/* ★ The under-encapsulation tail of the WAN-VLAN admission ...
- * dev/MEASURED-cortina_ni_flowoffload_logic.c.md sec 10. */
+/* ★ The under-encapsulation tail of the WAN-VLAN admission policy - the part of the shell's
+ * cn_wan_vlan_programmable() that runs AFTER the forward-path chain walk. */
 enum cn_wan_vlan_verdict cn_wan_vlan_walk_verdict(u16 want_vid, bool walk_ok,
 						  int walk_vid,
 						  bool tpid_8021q, int sid,
@@ -314,8 +309,8 @@ int cn_wan_tag_resolve(bool ds_leg, u16 dev_vid, u16 rule_vid, bool rule_pop,
 	return CN_WAN_TAG_NONE;
 }
 
-/* ===== round 3 (2026-09-02): the packed-slot idioms spelled ...
- * dev/MEASURED-cortina_ni_flowoffload_logic.c.md sec 11. */
+/* ===== round 3 (2026-09-02): the packed-slot idioms spelled per site ==== Same hoist rule as
+ * everything above (no MMIO, no kernel service. */
 u32 cn_tpid_slot_store(u32 word, unsigned int i, u16 tpid)
 {
 	struct pi_packed_slot s = pi_packed_locate(0, i & 1, 16);

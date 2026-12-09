@@ -8,8 +8,7 @@
 
 #include "gpon_regseq.h"
 
-/* Read-modify-write bits [msb:lsb]. Exported because a caller ...
- * dev/MEASURED-gpon_regseq.c.md sec 1. */
+/* Read-modify-write bits [msb:lsb]. */
 void gpon_regseq_fld(const struct gpon_regseq_io *io, u32 addr,
 		     u8 msb, u8 lsb, u32 val)
 {
@@ -47,8 +46,7 @@ static int poll_bit(const struct gpon_regseq_io *io, u32 addr, u8 bit, u32 tries
 	return -ETIMEDOUT;
 }
 
-/* Run one sequence, every address but a delay's moved by @base. -> 0, or -ETIMEDOUT naming nothing: the ...
- * dev/MEASURED-gpon_regseq.c.md sec 2. */
+/* Run one sequence, every address but a delay's moved by @base. */
 static int regseq_run(const struct gpon_regseq_io *io, u32 base, const struct gpon_regseq_op *seq, unsigned int n)
 {
 	unsigned int i, k, it, span;

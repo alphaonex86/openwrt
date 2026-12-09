@@ -11,8 +11,7 @@
 #include "luna_gmac_logic.h"
 #include "rtl9602c_l34_logic.h"
 
-/* NAPT bucket hashes (clean-room: the arithmetic is ...
- * dev/MEASURED-rtl9602c_l34_logic.c.md sec 2. */
+/* NAPT bucket hashes (clean-room: the arithmetic is re-expressed from observed behaviour). */
 u16 l34_hash_out(bool is_tcp, u32 sip, u16 sport, u32 dip, u16 dport)
 {
 	/* low 16 bits of both addresses + both ports, summed then folded 18->10 */
@@ -39,8 +38,8 @@ u16 l34_hash_in(bool is_tcp, u32 dip, u16 dport)
 	return (fold ^ mix) & 0x3ff;
 }
 
-/* ===== entry encoders, SPLIT from rtl9602c_l34.c ...
- * dev/MEASURED-rtl9602c_l34_logic.c.md sec 3. */
+/* ===== entry encoders, SPLIT from rtl9602c_l34.c (2026-09-02) ========== Each is the pure
+ * entry-word build of a mixed shell function */
 void l34_mac48_set(u32 *w, unsigned int lsp, const u8 *mac)
 {
 	l34_field_set(w, lsp, 32,
@@ -129,8 +128,8 @@ void l34_rt_wan_net_encode(u32 *w, u32 net, u8 prefix, u8 nh_idx)
 	l34_field_set(w, L34_RT_VALID_LSP,     L34_RT_VALID_W,     1);
 }
 
-/* The /32 CPU self-route (mask code 31): traffic addressed to ...
- * dev/MEASURED-rtl9602c_l34_logic.c.md sec 4. */
+/* The /32 CPU self-route (mask code 31): traffic addressed to the interface's OWN IP should
+ * terminate locally instead of being ARP-routed by the subnet route. */
 void l34_rt_cpu_encode(u32 *w, u32 own_ip, u8 netif_idx)
 {
 	l34_field_set(w, L34_RT_IP_LSP,      L34_RT_IP_W,      own_ip);
@@ -141,8 +140,7 @@ void l34_rt_cpu_encode(u32 *w, u32 own_ip, u8 netif_idx)
 	l34_field_set(w, L34_RT_VALID_LSP,   L34_RT_VALID_W,   1);
 }
 
-/* Run one ordered interface program, revoking the CLAIM if a ...
- * dev/MEASURED-rtl9602c_l34_logic.c.md sec 5. */
+/* Run one ordered interface program, revoking the CLAIM if a later step fails. */
 int l34_prog_run(const struct l34_prog_step *s, unsigned int n,
 		 l34_tbl_wr_fn wr, void *ctx)
 {
@@ -374,8 +372,8 @@ unsigned int l34_ipmc_wanted(const struct ipmc_sg *sg, unsigned int n_sg,
 	return n;
 }
 
-/* ===== hoisted from rtl9602c_eth.c (same shell TU) ...
- * dev/MEASURED-rtl9602c_l34_logic.c.md sec 6. */
+/* ===== hoisted from rtl9602c_eth.c (same shell TU) ===================== The verbatim rule holds
+ * per function below */
 void rtl9602c_wan_mac_add(u8 *out, const u8 *base, unsigned int add)
 {
 	int i;
@@ -390,8 +388,8 @@ void rtl9602c_wan_mac_add(u8 *out, const u8 *base, unsigned int add)
 	}
 }
 
-/* WAN demux verdict, SPLIT from rtl9602c_eth_rx(): does this ...
- * dev/MEASURED-rtl9602c_l34_logic.c.md sec 8. */
+/* WAN demux verdict, SPLIT from rtl9602c_eth_rx(): does this good frame belong to the WAN netdev
+ * (gpon0) rather than eth0? */
 bool rtl9602c_rx_wan_demux(const struct luna_rx_layout *rxl, u32 opts3,
 			   const u8 *dst, const u8 *wan_mac,
 			   unsigned int pon_port)
@@ -408,8 +406,8 @@ bool rtl9602c_rx_wan_demux(const struct luna_rx_layout *rxl, u32 opts3,
 	return true;
 }
 
-/* rtl9602c_rxdesnum_pack / rtl9602c_rxcdo_pack MOVED to ...
- * dev/MEASURED-rtl9602c_l34_logic.c.md sec 10. */
+/* rtl9602c_rxdesnum_pack / rtl9602c_rxcdo_pack MOVED to luna_gmac_logic.c as
+ * luna_gmac_rxdesnum_pack / luna_gmac_rxcdo_pack (2026-09-02). */
 /* Pattern 0: upstream unicast IPv4 on the routed WAN -> data GEM SID. */
 void l34_cf_wan_encode(u32 rule[2], u32 mask[2], u32 action[3],
 		       u8 netif, u8 sid)

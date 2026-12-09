@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* TIER: FAMILY */
-/* cortina_ni_tx_logic.h -- logic hoisted out of ...
- * dev/MEASURED-cortina_ni_tx_logic.h.md sec 1. */
+/* cortina_ni_tx_logic.h -- logic hoisted out of cortina-ni-tx.c. */
 #ifndef _CORTINA_NI_TX_LOGIC_H
 #define _CORTINA_NI_TX_LOGIC_H
 
@@ -9,16 +8,14 @@
 
 u64 ca_ni_mac_key(const u8 *mac);
 
-/* TX round (2026-09-02): the TX shell's DECISIONS move here ...
- * dev/MEASURED-cortina_ni_tx_logic.h.md sec 2. */
+/* TX round (2026-09-02): the TX shell's DECISIONS move here */
 enum {
 	CA_NI_LAN_TX_FIXED	= 0,	/* every frame -> the fixed port (revert) */
 	CA_NI_LAN_TX_FLOOD	= 1,	/* every frame -> every linked port     */
 	CA_NI_LAN_TX_LEARN	= 2,	/* learned port, flood fallback         */
 };
 
-/* ★ DELIBERATE IDENTICAL REDEFINITION (same rule as ...
- * dev/MEASURED-cortina_ni_tx_logic.h.md sec 3. */
+/* ★ DELIBERATE IDENTICAL REDEFINITION (same rule as cortina_ni_rx_logic.h). */
 #define CA_NI_TX_DEST_LDPID_COUNT	16
 
 /* One FDB bucket for @mac; @mask = table size - 1 (a power of two).  The
@@ -33,8 +30,7 @@ u64 ca_ni_lan_fdb_ent(u64 mac_key, u32 port);
 /* -> the bound port, or -1 when invalid / keyed to another MAC. */
 int ca_ni_lan_fdb_ent_port(u64 ent, u64 mac_key);
 
-/* The CPU->LAN egress-port decision for one frame. Inputs are ...
- * dev/MEASURED-cortina_ni_tx_logic.h.md sec 4. */
+/* The CPU->LAN egress-port decision for one frame. */
 struct ca_ni_lan_tx_pick {
 	u32	ports;		/* egress port bitmap, never empty */
 	bool	hit;		/* learned unicast port used (shell: lan_hit++) */
@@ -62,8 +58,7 @@ u32 cortina_ni_tx_vp_lspid(unsigned int vp);
 /* L2FE ARB PDPID table index: {my_mac[7], dbuf[6], ldpid[5:0]}. */
 u32 cortina_ni_arb_idx(u32 my_mac, u32 dbuf, u32 ldpid);
 
-/* What pdpid the vendor map (aal_port.c global port init) ...
- * dev/MEASURED-cortina_ni_tx_logic.h.md sec 6. */
+/* What pdpid the vendor map (aal_port.c global port init) programs at ARB index. */
 int cortina_ni_arb_pdpid(u32 idx);
 
 /* Direct-TX-to-LAN descriptor word1 (plain frame, no header-A, HP=11,
@@ -76,8 +71,7 @@ u32 cortina_ni_tx_desc1_dest(u32 port);
 u32 cortina_ni_tx_desc1_pon_sof(void);
 u32 cortina_ni_tx_desc1_pon_eof(u32 frame_len);
 
-/* Fill the 16-byte DMA-LSO header block {LSO para0 = 0, LSO ...
- * dev/MEASURED-cortina_ni_tx_logic.h.md sec 5. */
+/* Fill the 16-byte DMA-LSO header block {LSO para0 = 0, LSO para1 =. */
 #define CA_NI_PON_HDR_BLK_LEN	16	/* lso0 + lso1 + HEADER_A */
 void cortina_ni_pon_hdr_blk_fill(u8 *blk, u32 pkt_size, u32 cos, u32 ldpid,
 				 u32 pol_id);

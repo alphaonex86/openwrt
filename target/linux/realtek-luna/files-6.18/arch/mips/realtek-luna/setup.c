@@ -37,8 +37,7 @@
 
 #include "luna.h"
 
-/* SoC watchdog timer (KSEG1), TC block. Forcing a WDT timeout ...
- * dev/MEASURED-setup.c.md sec 1. */
+/* SoC watchdog timer (KSEG1), TC block. */
 #define LUNA_RSTWDT_CTRL		((void __iomem *)CKSEG1ADDR(0x18003268))
 #define LUNA_RSTWDT_EN		BIT(31)		/* watchdog enable          */
 #define LUNA_RSTWDT_CLK_SC_SHIFT	29		/* overflow scale           */
@@ -53,8 +52,7 @@ static void luna_machine_restart(char *command)
 	local_irq_disable();
 	pr_emerg("Restarting via SoC watchdog full-chip reset...\n");
 	luna_pcie_endpoint_reset();
-	/* Full-chip reset, fastest scale (2^25 LX clocks ~ 0.17s), ...
-	 * dev/MEASURED-setup.c.md sec 12. */
+	/* Full-chip reset, fastest scale (2^25 LX clocks ~ 0.17s), phase-1=1, phase-2=0, enabled */
 	__raw_writel(LUNA_RSTWDT_EN |
 		     (0u << LUNA_RSTWDT_CLK_SC_SHIFT) |
 		     (1u << LUNA_RSTWDT_PH1_TO_SHIFT) |
@@ -72,17 +70,18 @@ static void luna_machine_halt(void)
 }
 
 #ifdef CONFIG_MIPS_CM
-/* The on-chip L2 (256 KB, 8-way, 32-byte lines) comes out of ...
- * dev/MEASURED-setup.c.md sec 2. */
+/* The on-chip L2 (256 KB, 8-way, 32-byte lines) comes out of the boot loader with UNINITIALIZED
+ * tags. */
 #define LUNA_L2_SIZE	(256 << 10)	/* 256 KB */
 #define LUNA_L2_LINE	32		/* bytes (Config2 SL reads 0 on this SoC) */
 
-/* THE ON-CHIP L2 IS HIDDEN AT RESET ON THE RTL9603CVD, AND ... -- dev/MEASURED-setup.c.md sec 3. */
+/* THE ON-CHIP L2 IS HIDDEN AT RESET ON THE RTL9603CVD, AND THE VENDOR UN-HIDES IT BEFORE THE KERNEL
+ * EVER PROBES A CACHE. */
 #define LUNA_CONF2_L2_BYPASS	BIT(12)
 #define LUNA_CONF2_SL_SHIFT	4
 #define LUNA_CONF2_SL_MASK	(0xfu << LUNA_CONF2_SL_SHIFT)
 
-/* ★★★ THE L2 GOES LIVE FROM KSEG1, WITH THE L1 EMPTY AND NOT ONE MEMORY ... -- dev/MEASURED-setup.c.md sec 4. */
+/* ★★★ THE L2 GOES LIVE FROM KSEG1, WITH THE L1 EMPTY AND NOT ONE MEMORY */
 static unsigned int luna_conf2_reset __initdata;
 static unsigned int luna_conf2_now __initdata;
 
@@ -138,7 +137,7 @@ static void __init luna_l2_enable(void)
 	luna_conf2_now = read_c0_config2();
 }
 
-/* UserLocal / thread-pointer (TLS) enable. The C library ... -- dev/MEASURED-setup.c.md sec 5. */
+/* UserLocal / thread-pointer (TLS) enable. */
 static void __init luna_enable_userlocal(void)
 {
 	unsigned int cfg3 = read_c0_config3();
@@ -152,8 +151,8 @@ static void __init luna_enable_userlocal(void)
 	if (cfg3 & MIPS_CONF3_ULRI)
 		current_cpu_data.options |= MIPS_CPU_ULRI;
 
-	/* ★ THE L2's OWN WITNESS, emitted here rather than where the ...
-	 * dev/MEASURED-setup.c.md sec 6. */
+	/* ★ THE L2's OWN WITNESS, emitted here rather than where the work was done -- see
+	 * luna_l2_unbypass() for why that window must stay silent. */
 	if (luna_conf2_reset != luna_conf2_now)
 		pr_info("rtl960x: L2 un-bypassed: Config2 %08x -> %08x\n",
 			luna_conf2_reset, luna_conf2_now);
@@ -166,11 +165,10 @@ void __init plat_mem_setup(void)
 #ifdef CONFIG_MIPS_CM
 	luna_l2_enable();		/* hidden at reset on the 9603CVD; garbage tags */
 	luna_mark('L');			/* the L2 window is behind us */
-	/* ★ THE TOP-OF-DRAM PROBE THAT USED TO RUN HERE IS GONE, and ...
-	 * dev/MEASURED-setup.c.md sec 7. */
+	/* ★ THE TOP-OF-DRAM PROBE THAT USED TO RUN HERE IS GONE, and removing it is a FIX, not
+	 * tidying (measured 2026-08-20 on the LANLY G24W). */
 #endif
-	/* The preloader may arm the SoC hardware watchdog; a minimal ...
-	 * dev/MEASURED-setup.c.md sec 13. */
+	/* The preloader may arm the SoC hardware watchdog */
 	__raw_writel(0, LUNA_RSTWDT_CTRL);
 
 	/* MMIO/peripheral window: SPI-NOR + SoC registers. */
@@ -183,14 +181,14 @@ void __init plat_mem_setup(void)
 	_machine_halt    = luna_machine_halt;
 	pm_power_off     = luna_machine_halt;
 
-	/* The board's bootloader passes no device tree, so the image ...
-	 * dev/MEASURED-setup.c.md sec 14. */
+	/* The board's bootloader passes no device tree, so the image carries an appended DTB
+	 * (CONFIG_MIPS_RAW_APPENDED_DTB). */
 	__dt_setup_arch(get_fdt());
 }
 
-/* Unflatten the DT and, on the interAptiv (Coherent ... -- dev/MEASURED-setup.c.md sec 8. */
+/* Unflatten the DT and, on the interAptiv (Coherent Processing System) parts. */
 #ifdef CONFIG_SMP
-/* UNIPROCESSOR SMP OPERATIONS FOR A PART WITH NO COHERENCE ... -- dev/MEASURED-setup.c.md sec 9. */
+/* UNIPROCESSOR SMP OPERATIONS FOR A PART WITH NO COHERENCE MANAGER. */
 static void luna_up_send_ipi_single(int cpu, unsigned int action)
 {
 	/* Nothing to signal: there is no other CPU running. */
@@ -283,8 +281,7 @@ void __init device_tree_init(void)
 	 * HWREna[29] gets programmed and the C library's TLS read does not SIGILL. */
 	luna_enable_userlocal();
 
-	/* Let Linux MANAGE the on-chip L2 so streaming DMA stays ...
-	 * dev/MEASURED-setup.c.md sec 10. */
+	/* Let Linux MANAGE the on-chip L2 so streaming DMA stays coherent without bounce buffers. */
 	if (mips_cm_present()) {
 		unsigned long l2cfg = read_gcr_l2_config();
 
@@ -299,8 +296,7 @@ void __init device_tree_init(void)
 #endif
 
 #ifdef CONFIG_SMP
-	/* ★★★ THE WHOLE SMP REGISTRATION IS CONDITIONAL, and it was ...
-	 * dev/MEASURED-setup.c.md sec 11. */
+	/* ★★★ THE WHOLE SMP REGISTRATION IS CONDITIONAL, and it was not until 2026-08-28. */
 	if (!register_cps_smp_ops())
 		return;
 #ifdef CONFIG_MIPS_MT_SMP
@@ -311,8 +307,7 @@ void __init device_tree_init(void)
 		return;
 	}
 #endif
-	/* No CM, so CPS declined. `register_up_smp_ops()` is a no-op ...
-	 * dev/MEASURED-setup.c.md sec 15. */
+	/* No CM, so CPS declined. */
 	if (register_up_smp_ops())
 		register_smp_ops(&luna_up_smp_ops);
 #endif /* CONFIG_SMP */

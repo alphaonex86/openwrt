@@ -1,15 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* TIER: FAMILY */
-/* cortina_gpon_logic.h -- logic hoisted out of cortina-gpon.c
- * dev/MEASURED-cortina_gpon_logic.h.md sec 1. */
+/* cortina_gpon_logic.h -- logic hoisted out of cortina-gpon.c */
 #ifndef _CORTINA_GPON_LOGIC_H
 #define _CORTINA_GPON_LOGIC_H
 
 #include <linux/types.h>
 #include <linux/bits.h>
 
-/* Chip FACTS the hoisted logic computes over -- moved from ...
- * dev/MEASURED-cortina_gpon_logic.h.md sec 2. */
+/* Chip FACTS the hoisted logic computes over -- moved from cortina-gpon.c so each is defined ONCE
+ * (the shell reads them back through this header, which it already includes). */
 #define CG_STATE_RANGING	3
 #define CG_STATE_OPERATION	4
 #define CG_STATE_POPUP		5

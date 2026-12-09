@@ -16,15 +16,15 @@ u32 cg_sn_word(const u8 *p)
 	return ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | p[3];
 }
 
-/* ★★★ THE SERIAL-NUMBER CODEC MOVED TO THE COMMON CORE ...
- * dev/MEASURED-cortina_gpon_logic.c.md sec 1. */
+/* ★★★ THE SERIAL-NUMBER CODEC MOVED TO THE COMMON CORE (2026-08-27), operator: *"se deberia migrar
+ * ya todo los funciones del X400AXF a la familia ... */
 int cg_sn_parse(const char *s, u8 out[8])
 {
 	return gpon_sn_parse(s, out) ? -EINVAL : 0;
 }
 
-/* The exact inverse of cg_sn_word() above: unpack a 32-bit ...
- * dev/MEASURED-cortina_gpon_logic.c.md sec 2. */
+/* The exact inverse of cg_sn_word() above: unpack a 32-bit register value into its 4 wire-order
+ * ASCII bytes + NUL (the vendor-id register). */
 void cg_vendor_unpack(u32 v, char out[5])
 {
 	out[0] = (v >> 24) & 0xff;
@@ -34,8 +34,8 @@ void cg_vendor_unpack(u32 v, char out[5])
 	out[4] = '\0';
 }
 
-/* One PDC map entry's DATA words, moved verbatim from ...
- * dev/MEASURED-cortina_gpon_logic.c.md sec 3. */
+/* One PDC map entry's DATA words, moved verbatim from cg_pdc_init(): idx < omcc_gems (the
+ * OMCC-reserved internal GEMs */
 void cg_pdc_map_entry(u32 idx, u32 omcc_gems, u32 *d0, u32 *d1)
 {
 	if (idx < omcc_gems) {
@@ -50,8 +50,7 @@ void cg_pdc_map_entry(u32 idx, u32 omcc_gems, u32 *d0, u32 *d1)
 	}
 }
 
-/* The PUC pvtbl entry's DATA0/1/2 words for one T-CONT, moved ...
- * dev/MEASURED-cortina_gpon_logic.c.md sec 4. */
+/* The PUC pvtbl entry's DATA0/1/2 words for one T-CONT, moved verbatim from cg_puc_pvtbl_program(). */
 void cg_puc_pvtbl_words(u32 tcont, bool ena, u32 *d0, u32 *d1, u32 *d2)
 {
 	u32 voq[CG_PUC_QUEUE_PER_TCONT];
@@ -67,8 +66,7 @@ void cg_puc_pvtbl_words(u32 tcont, bool ena, u32 *d0, u32 *d1, u32 *d2)
 	*d2 = ((voq[7] >> 1) & 0xff) | BIT(12);	/* schmode=0, entryvld=1 */
 }
 
-/* O5 exit = link down (vendor condition; the same G.984.3 ...
- * dev/MEASURED-cortina_gpon_logic.c.md sec 5. */
+/* O5 exit = link down (vendor condition */
 bool cg_link_down_transition(u8 last, u8 state)
 {
 	return (last == CG_STATE_OPERATION && state != CG_STATE_OPERATION &&

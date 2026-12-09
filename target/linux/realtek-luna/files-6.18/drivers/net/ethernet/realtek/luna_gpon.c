@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* TIER: FAMILY -- the Luna GPON MAC shell: registers, DMA, ...
- * dev/MEASURED-luna_gpon.c.md sec 1. */
+/* TIER: FAMILY -- the Luna GPON MAC shell: registers, DMA, interrupts and board glue for EVERY Luna
+ * die. */
 
 #include <linux/delay.h>
 #include <linux/leds.h>
@@ -30,7 +30,6 @@
 #include <linux/init.h>
 #include <linux/io.h>
 #include <linux/gfp.h>		/* __get_free_pages / GFP_KERNEL for the US PBO DRAM pool */
-#include <linux/mm.h>
 #include <linux/mm.h>		/* virt_to_phys */
 #include <linux/kernel.h>
 #include <linux/limits.h>	/* S32_MIN: the "no optical reading" sentinel */
@@ -91,8 +90,7 @@ static __printf(1, 2) void luna_log_raw(const char *fmt, ...)
 #define luna_log(fmt, ...)	luna_log_raw("luna-gpon: " fmt, ##__VA_ARGS__)
 #define GPON_UNSUP_LOG		luna_log_raw
 
-/* Anything this driver receives and cannot place leaves ...
- * dev/MEASURED-luna_gpon.c.md sec 2. */
+/* Anything this driver receives and cannot place leaves through ONE spelling. */
 #define GPON_UNSUP_SUBSYS	"luna-gpon"
 #include "gpon_unsup.h"		/* shared: the UNSUP report + its rate limit */
 
@@ -144,8 +142,7 @@ static_assert(GEM_US_PORT_MAP_STRIDE == 4u,
 /* The live one, from the selected chip's table. `swc` is assigned before any GPON
  * register is touched, and every use of this macro sits after that. */
 #define GPON_OMCC_FLOW		((unsigned int)swc->omcc_flow)
-/* The OMCC's PHYSICAL queue id, and it is PER CHIP: 64 / 127 ...
- * dev/MEASURED-luna_gpon.c.md sec 3. */
+/* The OMCC's PHYSICAL queue id, and it is PER CHIP: 64 / 127 / 120. */
 #define GPON_OMCC_PHYS_QID	((unsigned int)swc->omcc_phys_qid)
 #define GPON_OMCC_TCONT		16	/* the OMCC's T-CONT index; same on both dies */
 #define GPON_DATA_TCONT		8	/* the WAN data GEM's own T-CONT; see GPON_DATA_ALLOC */
@@ -155,13 +152,12 @@ static_assert(GEM_US_PORT_MAP_STRIDE == 4u,
 #define LUNA_SVC_VIDS		12	/* VIDs the services publish to the WAN TX path */
 #define LUNA_DATA_SETTLE_TICKS	50	/* ~0.5 s of polls: the binding holds still before it is installed */
 
-/* PLOAM message path (G.984.3 management channel driving the ...
- * dev/MEASURED-luna_gpon.c.md sec 4. */
+/* PLOAM message path (G.984.3 management channel driving the ONU through O3..O5). */
 #define GPON_GTC_US_ONU_ID_SHIFT 8		/* [15:8] OLT-assigned ONU-ID  */
 
-/* SoC hardware I2C master (SWCORE register file). The ... -- dev/MEASURED-luna_gpon.c.md sec 5. */
+/* SoC hardware I2C master (SWCORE register file). */
 
-/* SoC GPIO controller (its own register page at phys ... -- dev/MEASURED-luna_gpon.c.md sec 6. */
+/* SoC GPIO controller (its own register page at phys 0x18003300, outside the switch-core window). */
 #define PI_US_SRAM_NO		127u		/* 128 pages - 1               */
 #define PI_DS_SRAM_NO		31u		/* 32 pages - 1                */
 #define PI_US_SRAM_RUNOUT	126u		/* SRAM_NO - 1                 */
@@ -183,8 +179,7 @@ static void __iomem *ponip_base;
  * FSM re-reads the parsed serial for each Serial_Number_ONU. */
 static void gpon_parse_sn(const char *s);	/* defined below; re-parses onu_sn */
 static bool gpon_sn_differs(const char *s);	/* defined below; parsed-byte compare */
-/* NO COMPILED-IN SERIAL. This defaulted to "XPON39013867", ...
- * dev/MEASURED-luna_gpon.c.md sec 271. */
+/* NO COMPILED-IN SERIAL. */
 static char *onu_sn = "";
 static DEFINE_MUTEX(bosa_lock);
 static bool luna_driver_ready, luna_activation_ready, luna_stopping;
@@ -215,8 +210,9 @@ static bool gpon_sn_changed;		/* SN (re)provisioned -> FSM must re-range */
  * since an OLT reads the identity only at a fresh MIB (field X111W on Entel, 2026-11-18). */
 static bool luna_omci_id_dirty;
 
-/* Forward declaration: the core FSM object is defined with ...
- * dev/MEASURED-luna_gpon.c.md sec 272. */
+/* Forward declaration: the core FSM object is defined with the rest of the shell far below, but the
+ * onu_sn setter above must hand it the new serial and can fire at insmod, before the GPON probe has
+ * run. */
 static struct gpon_ploam luna_ploam;
 static u8 gpon_sn_bytes[8];		/* defined here for the same reason */
 
@@ -454,47 +450,39 @@ struct luna_led_regs {
 	u8  indices;
 };
 
-/* The SWCORE offsets that move between family members. The ...
- * dev/MEASURED-luna_gpon.c.md sec 7. */
+/* The SWCORE offsets that move between family members. */
 struct gpon_swc_map {
 	const char *chip;
-	/* ★ THE OMCI FLOW/SID INDEX IS A PER-CHIP FACT, AND IT IS NOT ...
-	 * dev/MEASURED-luna_gpon.c.md sec 8. */
+	/* THE OMCI FLOW/SID INDEX IS A PER-CHIP FACT, AND IT IS NOT THE SAME NUMBER ON THE TWO
+	 * LUNA DIES (measured + RE'd 2026-09-08). */
 	u8  omcc_flow;		/* GPON_OMCI_FLOW_ID -- per-chip, never shared */
-	/* ★ PON_SCH_QMAP's ENTRY WIDTH, and it is a WIDTH, not an ...
-	 * dev/MEASURED-luna_gpon.c.md sec 9. */
+	/* PON_SCH_QMAP's ENTRY WIDTH, and it is a WIDTH, not an address. */
 	u8  sch_qmap_bits;	/* PON_SCH_QMAP array-offset (bits per T-CONT entry) */
-	/* ★ PON_SID_RPV_TH's ENTRY COUNT, and it is an ARRAY BOUND, ...
-	 * dev/MEASURED-luna_gpon.c.md sec 10. */
+	/* PON_SID_RPV_TH's ENTRY COUNT, and it is an ARRAY BOUND, not a SID count. */
 	u16 sid_rpv_entries;	/* PON_SID_RPV_TH declared entries, per register map */
-	/* ★ THE US CLASSIFY INDEX SPACE, WHICH IS A DIFFERENT NUMBER ...
-	 * dev/MEASURED-luna_gpon.c.md sec 11. */
+	/* THE US CLASSIFY INDEX SPACE, WHICH IS A DIFFERENT NUMBER AGAIN -- "a count, a maximum,
+	 * a stride and an index space are four different things". */
 	u16 classify_sid_num;	/* US classify SIDs to invalidate, per register map */
-	/* ★ A POINTER, NOT A SECOND COPY. This file needs two ...
-	 * dev/MEASURED-luna_gpon.c.md sec 12. */
+	/* A POINTER, NOT A SECOND COPY. */
 	const struct luna_sw_map *sw;
 	/* The OMCC's PHYSICAL queue id -- 64 / 127 / 120, see GPON_OMCC_PHYS_QID. */
 	u8  omcc_phys_qid;
-	/* ★★★ THE QUEUE THE INVALIDATION PRE-PASS PARKS EVERY OTHER ...
-	 * dev/MEASURED-luna_gpon.c.md sec 13. */
+	/* THE QUEUE THE INVALIDATION PRE-PASS PARKS EVERY OTHER SID ON. */
 	u8  scratch_phys_qid;
-	/* ★★★ THE T-CONT -> PHYSICAL QUEUE FORMULA, PER CHIP -- ...
-	 * dev/MEASURED-luna_gpon.c.md sec 14. */
+	/* THE T-CONT -> PHYSICAL QUEUE FORMULA, PER CHIP -- because the dies do not share it,
+	 * and a 9602C literal served all three. */
 	u8  tcont_queue_max;
 	u8  tcont_group;
 	bool alloc_idx_swap;	/* RTL9603CVD logical T-CONT 4/7 and 5/11 permutation */
-	/* ★★★ ACCEPT_MAX_LEN_CTRL IS NOT THE SAME FIELD ON THESE ...
-	 * dev/MEASURED-luna_gpon.c.md sec 15. */
+	/* ACCEPT_MAX_LEN_CTRL IS NOT THE SAME FIELD ON THESE DIES. */
 	u8  amax_msb;
 	u16 amax_val;
-	/* ★★★ HOW FAR THE LOOP GOES, PER DIE AND PER EVIDENCE ...
-	 * dev/MEASURED-luna_gpon.c.md sec 16. */
+	/* HOW FAR THE LOOP GOES, PER DIE AND PER EVIDENCE (2026-09-09). */
 	u8  amax_last_port;
-	/* ★★★ AND THE PON PORT TAKES IT TOO -- on the dies where it ...
-	 * dev/MEASURED-luna_gpon.c.md sec 17. */
+	/* AND THE PON PORT TAKES IT TOO -- on the dies where it is a LENGTH, this register IS
+	 * the PON link up/down. */
 	u16 amax_pon_val;
-	/* ★ THE DOWNSTREAM PBO's PAGE POOL, per chip. 0 = SRAM-only, ...
-	 * dev/MEASURED-luna_gpon.c.md sec 18. */
+	/* THE DOWNSTREAM PBO's PAGE POOL, per chip. */
 	u8  ds_dram_order;	/* pool order; 0 = keep the SRAM-only DS path       */
 	u32 ds_dsc_cfg;		/* PON_DSC_CFG_DS   word, from that chip's stock     */
 	u32 ds_dscrunout;	/* DSCRUNOUT_DS     word                            */
@@ -509,23 +497,21 @@ struct gpon_swc_map {
 	u32 fib_ext_reg21;	/* FIB_EXT_REG21 [13] analog-ready             */
 	u32 wsds_dig_18;	/* WSDS_DIG_18 [15:12] optic-LOS force + BEN_OE */
 	u32 sds_gpon42;		/* SDS_ANA_GPON_REG42; 0 = the chip has none   */
-	/* The indirect I2C master, whose whole block sits +4 on the ...
-	 * dev/MEASURED-luna_gpon.c.md sec 19. */
+	/* The indirect I2C master, whose whole block sits +4 on the RTL9607C. */
 	u32 i2c_ind_wd;		/* I2C_IND_WD  [31:0] write data               */
 	u32 i2c_ind_adr;	/* I2C_IND_ADR [31:0] target reg offset        */
 	u32 i2c_ind_cmd;	/* I2C_IND_CMD [0]CMD_EN [1]RW_EN [2]BUSY [3]NACK */
 	u32 i2c_ind_rd;		/* I2C_IND_RD  [31:0] read data                */
-	/* The SerDes window base. MEASURED from the three register maps ...
-	 * dev/MEASURED-luna_gpon.c.md sec 273. */
+	/* The SerDes window base. */
 	u32 sds_win;		/* base of the SDS_ANA_* / WSDS_DIG_* window   */
 	const struct luna_pi_move *pi_moves;	/* PON-IP relocations, NULL = none */
 	/* SDS_CFG is NOT in that window and does NOT follow it: it is 0x1d0 /
 	 * 0x200 / 0x270 on the three chips, so it gets its own field. */
 	u32 sds_cfg;		/* SDS_CFG [4:0] SDS_MODE                      */
-	/* Base of the six contiguous OMCI packet counters. ⚠ AND IT ...
-	 * dev/MEASURED-luna_gpon.c.md sec 20. */
+	/* Base of the six contiguous OMCI packet counters. */
 	u32 omci_cnt;		/* OMCI_DROP_PKT_CNT, the first of six         */
-	/* ── the IRREGULAR movers ... -- dev/MEASURED-luna_gpon.c.md sec 21. */
+	/* ── the IRREGULAR movers ────────────────────────────────────────── Each of these moves by
+	 * its OWN delta between the three chips. */
 	u32 sc_ind_wd;               /* SC_IND_WD */
 	u32 wrap_gphy_misc;          /* WRAP_GPHY_MISC */
 	u32 thermal_ctrl_0;          /* THERMAL_CTRL_0 */
@@ -580,8 +566,8 @@ static const struct luna_led_regs luna_led_9603cvd = {
 static const struct gpon_swc_map gpon_swc_9602c = {
 	.chip = "RTL9602C",
 	.led = &luna_led_9602c,
-	/* ★ REGISTERED, NOT LEFT TO THE COMPILER (2026-09-14, ...
-	 * dev/MEASURED-luna_gpon.c.md sec 274. */
+	/* REGISTERED, NOT LEFT TO THE COMPILER (2026-09-14, operator's rule: where a value must
+	 * be registered, a compile-time default may not validate). */
 	.alloc_idx_swap = false,	/* the logical T-CONT permutation is the RTL9603CVD's alone */
 	/* The DS DRAM-pool words both 9602C-family stocks run (X111W and X100DG,
 	 * read 2026-09-30); written only for a board whose DT reserves a DS pool. */
@@ -595,8 +581,7 @@ static const struct gpon_swc_map gpon_swc_9602c = {
 	.classify_sid_num = 65,	/* CLASSIFY_SID_MAX 65 == PON_SID2QID's 65 entries */
 	.sw = &rtl9602c_sw_map,
 	.omcc_phys_qid = 64,	/* TCONT_QUEUE_MAX(32)*(16/8)+0 */
-	/* ⚠ THE SAME QUEUE AS THE OMCC, AND DELIBERATELY UNCHANGED. ...
-	 * dev/MEASURED-luna_gpon.c.md sec 22. */
+	/* ⚠ THE SAME QUEUE AS THE OMCC, AND DELIBERATELY UNCHANGED. */
 	.scratch_phys_qid = 64,
 	.tcont_queue_max = 32, .tcont_group = 8,	/* data T-CONT 8 -> qid 32 */
 	/* four ports (PON=2, CPU=3): 0..3 already covers every one of them,
@@ -657,8 +642,8 @@ static const struct gpon_swc_map gpon_swc_9603cvd = {
 	 * DAL refuses because that IS the OMCI queue. */
 	.scratch_phys_qid = 126,
 	.tcont_queue_max = 8, .tcont_group = 1,	/* data T-CONT 8 -> qid 64 */
-	/* ★★★ [T1] MEASURED ON STOCK SILICON, all six ports, G24W ...
-	 * dev/MEASURED-luna_gpon.c.md sec 23. */
+	/* [T1] MEASURED ON STOCK SILICON, all six ports, G24W 2026-09-09 (`diag register get
+	 * all`, 0x1100C + port*4). */
 	.amax_msb = 13, .amax_val = 16368, .amax_pon_val = 2031,  /* a LENGTH */
 	.amax_last_port = 5,	/* six ports, and stock writes all six */
 	.io_mode_en = 0x23014, .io_i2c_en_bus0 = 11, .io_oem_en = 16,
@@ -703,8 +688,8 @@ static const struct gpon_swc_map gpon_swc_9603cvd = {
 static const struct gpon_swc_map gpon_swc_9607c = {
 	.chip = "RTL9607C",
 	.led = NULL,	/* no lamp table for this die yet */
-	/* ★ REGISTERED, NOT LEFT TO THE COMPILER (2026-09-14, ...
-	 * dev/MEASURED-luna_gpon.c.md sec 275. */
+	/* REGISTERED, NOT LEFT TO THE COMPILER (2026-09-14, operator's rule: where a value must
+	 * be registered, a compile-time default may not validate). */
 	.alloc_idx_swap = false,	/* the logical T-CONT permutation is the RTL9603CVD's alone */
 	.ds_dsc_cfg = 0, .ds_dscrunout = 0,	/* DRAM-order DS words: .ds_dram_order is 0 here, so they are never written */
 	.ds_fc_config = 0,		/* likewise -- gated on ds_dram_order at the write site */
@@ -772,8 +757,7 @@ static const struct gpon_swc_map gpon_swc_9607c = {
  * behaves exactly as this driver did before the table existed. */
 static const struct gpon_swc_map *swc = &gpon_swc_9602c;
 
-/* The physical queue a T-CONT drains its logical queue 0 on. ...
- * dev/MEASURED-luna_gpon.c.md sec 24. */
+/* The physical queue a T-CONT drains its logical queue 0 on. */
 static u8 luna_tcont_phys_qid(u8 tcont)
 {
 	if (tcont == GPON_OMCC_TCONT)
@@ -810,8 +794,7 @@ static u8 luna_tcont_cam_index(u8 tcont)
 	}
 }
 
-/* ★ THE UPSTREAM-OPTICS OPERATING VALUES ARE A PER-CHIP ...
- * dev/MEASURED-luna_gpon.c.md sec 25. */
+/* THE UPSTREAM-OPTICS OPERATING VALUES ARE A PER-CHIP TABLE, NOT LITERALS. */
 struct luna_gtc_tune {
 	const char *chip;
 	u32 us_laser;
@@ -860,8 +843,7 @@ static const struct luna_gtc_tune *gtune = &luna_gtc_tune_9602c;
  * address the header already carries, so each line stays greppable against it. */
 #define SDS(a9602c)		(swc->sds_win + ((a9602c) - 0x22000u))
 
-/* The PON-IP block moves between the Luna chips, and NOT by a ...
- * dev/MEASURED-luna_gpon.c.md sec 26. */
+/* The PON-IP block moves between the Luna chips, and NOT by a window. */
 const struct luna_pi_move luna_pi_moves_9603cvd[] = {
 	{ 0x020e4, 0x020f8 },	/* PI_DRN_CMD */
 	{ 0x0a0b4, 0x0a0cc },	/* PI_DSCRUNOUT_DS */
@@ -927,7 +909,7 @@ static u32 pi_x(u32 a9602c)
 
 #define PI_X(a9602c)		pi_x(a9602c)
 
-/* ★ THE 9602C ADDRESS IS WRITTEN ONCE, IN THE HEADER ... -- dev/MEASURED-luna_gpon.c.md sec 27. */
+/* THE 9602C ADDRESS IS WRITTEN ONCE, IN THE HEADER (2026-09-04). */
 enum {
 	PI_A_DSCRUNOUT_DS = PI_DSCRUNOUT_DS,
 	PI_A_DSCRUNOUT_US = PI_DSCRUNOUT_US,
@@ -1110,8 +1092,7 @@ enum {
 #define WSDS_DIG_1D            SDS(0x220a4)
 #undef  SDS_CFG
 #define SDS_CFG			(swc->sds_cfg)
-/* The six OMCI packet counters, contiguous from the per-chip ...
- * dev/MEASURED-luna_gpon.c.md sec 276. */
+/* The six OMCI packet counters, contiguous from the per-chip base. */
 #define OMCI_DROP_PKT_CNT	(swc->omci_cnt + 0x00)
 #define OMCI_TX_PKT_CNT		(swc->omci_cnt + 0x04)
 #define OMCI_RX_PKT_CNT		(swc->omci_cnt + 0x08)
@@ -1146,12 +1127,11 @@ enum {
 #define OAM_CTRL_0              (swc->oam_ctrl_0)
 #define CFG_UNHIOL              (swc->cfg_unhiol)
 #define PISO_EXT                (swc->piso_ext)
-/* Open the DS GEM unicast/broadcast pass gate ... -- dev/MEASURED-luna_gpon.c.md sec 28. */
+/* Open the DS GEM unicast/broadcast pass gate (GEM_DS_MC_CFG). */
 static bool gem_gate_open;
 module_param(gem_gate_open, bool, 0444);
 MODULE_PARM_DESC(gem_gate_open, "open DS GEM pass gate (needs the PON-IP->host OMCI drain; default off = stable online)");
-/* Install the WAN data-GEM datapath. CONFIRMED (stability ...
- * dev/MEASURED-luna_gpon.c.md sec 29. */
+/* Install the WAN data-GEM datapath. */
 static bool data_gem_en = true;
 module_param(data_gem_en, bool, 0644);
 MODULE_PARM_DESC(data_gem_en, "install the WAN data GEM datapath during config (default on)");
@@ -1197,8 +1177,8 @@ static uint o5_ploam_keepalive_ticks;	/* default OFF (match stock: zero unsolici
 module_param(o5_ploam_keepalive_ticks, uint, 0644);
 MODULE_PARM_DESC(o5_ploam_keepalive_ticks, "emit No_message US-PLOAM every N 10ms ticks at O5 (0=off, default 0 -- stock emits no unsolicited US-PLOAM at O5)");
 
-/* o5_provision_watchdog_ticks: a "Laser out" boot reaches O5 ...
- * dev/MEASURED-luna_gpon.c.md sec 30. */
+/* o5_provision_watchdog_ticks: a "Laser out" boot reaches O5 LOCALLY while the OLT cannot frame our
+ * US burst. */
 static uint o5_provision_watchdog_ticks;	/* default 0 = off (proven ineffective, see above) */
 module_param(o5_provision_watchdog_ticks, uint, 0644);
 MODULE_PARM_DESC(o5_provision_watchdog_ticks, "re-range if at O5 this many ticks with gpon0 RX=0 (0=off default; PROVEN INEFFECTIVE: re-range does not re-roll the cold-start serializer lock)");
@@ -1209,8 +1189,7 @@ static uint o5_ungranted_ticks = 1000;
 module_param(o5_ungranted_ticks, uint, 0644);
 MODULE_PARM_DESC(o5_ungranted_ticks, "re-activate after this many 10 ms ticks at O5 with no grant to our ONU-ID, doubling per miss up to 32x (0=off, default 1000)");
 
-/* los_rerange_ticks: autonomous downstream-LOS recovery. With ...
- * dev/MEASURED-luna_gpon.c.md sec 31. */
+/* los_rerange_ticks: autonomous downstream-LOS recovery. */
 static uint los_rerange_ticks = 30;		/* ~300ms of (optic_los & !sds_sdet): catches a real
 						 * 2-4s fiber pull, ~3x stock's 100ms TO2; a sub-second
 						 * pad-steal can neither reach it nor (lacking
@@ -1226,14 +1205,13 @@ static uint o4_ranging_timeout_ticks = GPON_DWELL_TO1_TICKS;
 module_param(o4_ranging_timeout_ticks, uint, 0644);
 MODULE_PARM_DESC(o4_ranging_timeout_ticks, "G.984.3 TO1: back to O1 when no Ranging_Time follows the ONU-ID within this many ~10ms ticks (0=off, default 1000 = stock's 10 s)");
 
-/* The O1/O2/O3 dwell report -- the half the activation ...
- * dev/MEASURED-luna_gpon.c.md sec 32. */
+/* The O1/O2/O3 dwell report -- the half the activation diagnostic was missing. */
 static uint early_dwell_report_ticks = 500;	/* ~5 s at the ~10ms tick */
 module_param(early_dwell_report_ticks, uint, 0644);
 MODULE_PARM_DESC(early_dwell_report_ticks, "report the PLOAM dwell at O1/O2/O3 every this many ~10ms ticks, with the GTC's serial-number and ranging request counters (0=silent, default 500 ~5s). Reports only; it never changes the FSM");
 
-/* Fiber-pull / re-range diagnostic (event-driven, NO per-tick ...
- * dev/MEASURED-luna_gpon.c.md sec 33. */
+/* Fiber-pull / re-range diagnostic (event-driven, NO per-tick logging -- the feed_rekick flood
+ * lesson). */
 static u32 gpon_rerange_cnt;
 static u32 gpon_last_outage_ms;
 static unsigned long gpon_rerange_start_j;
@@ -1316,8 +1294,8 @@ static u8 gpon_last_ds_type;
 static bool force_laser;
 module_param(force_laser, bool, 0444);
 MODULE_PARM_DESC(force_laser, "force US laser CW on (US_CFG FS_LON) — SerDes-TX emission diagnostic");
-/* rev-A bring-up US-TX SerDes CMU/PLL + TX-LA-LDO writes ...
- * dev/MEASURED-luna_gpon.c.md sec 35. */
+/* rev-A bring-up US-TX SerDes CMU/PLL + TX-LA-LDO writes (part of the stock rev-A GPON mode-set
+ * analog config) that our gpon_serdes_init OMITS. */
 static unsigned int serdes_modev1_tx;	/* default 0: TESTED (COM_REG02/03/08/24/25 applied+readback-confirmed) =
 					 * NO effect on US-TX burst (OLT still "Laser out", rxsid=0) and slightly
 					 * degraded DS (CMU shared) -> the omitted ModeV1 TX SerDes regs are NOT the
@@ -1331,13 +1309,11 @@ MODULE_PARM_DESC(serdes_modev1_tx, "1=apply the rev-A bring-up US-TX SerDes CMU/
 static unsigned int serdes_tx_xtra;
 module_param(serdes_tx_xtra, uint, 0644);
 MODULE_PARM_DESC(serdes_tx_xtra, "1=set legacy SerDes-TX D2A/clk-edge bits (stock=0; default 0=match stock)");
-/* serdes_cdr_reset: replicate the stock SerDes CDR-reset ...
- * dev/MEASURED-luna_gpon.c.md sec 36. */
+/* serdes_cdr_reset: replicate the stock SerDes CDR-reset behavior (SDS_ANA_COM_REG08. */
 static bool serdes_cdr_reset = true;
 module_param(serdes_cdr_reset, bool, 0644);
 MODULE_PARM_DESC(serdes_cdr_reset, "pulse SDS_ANA_COM_REG12 (0x225b0) bit15 10ms (stock serdesCdr_reset RX_SD_POR_SEL) (stock ponmac step; default on)");
-/* usnic_initrdy_poll: stock-aligned US-NIC readiness gate. ...
- * dev/MEASURED-luna_gpon.c.md sec 37. */
+/* usnic_initrdy_poll: stock-aligned US-NIC readiness gate. */
 static bool usnic_initrdy_poll = true;
 module_param(usnic_initrdy_poll, bool, 0644);
 MODULE_PARM_DESC(usnic_initrdy_poll, "wait PON_IPSTS_US.PONIC_INITRDY (0x1bf020f4 bit0)==1 before US GMII latch (default on; bounded 200ms, read-only)");
@@ -1347,12 +1323,13 @@ MODULE_PARM_DESC(usnic_initrdy_poll, "wait PON_IPSTS_US.PONIC_INITRDY (0x1bf020f
 static bool usnic_initrdy_repulse;
 module_param(usnic_initrdy_repulse, bool, 0644);
 MODULE_PARM_DESC(usnic_initrdy_repulse, "on PONIC_INITRDY timeout, re-pulse CDR (COM_REG12 bit15) + re-poll once (default 0)");
-/* cdr_stuck_recover: replica of the stock runtime ... -- dev/MEASURED-luna_gpon.c.md sec 38. */
+/* cdr_stuck_recover: replica of the stock runtime link-state-check DS-CDR-wedge recovery this
+ * driver was MISSING. */
 static bool cdr_stuck_recover = true;
 module_param(cdr_stuck_recover, bool, 0644);
 MODULE_PARM_DESC(cdr_stuck_recover, "recover a wedged DS CDR (GTC_DS_STS==0xca0eca0f) by toggling SP_SDS_EN_RX, like stock (default on)");
 
-/* Periodic DS multiframe/BWmap ESD-recover (stock ... -- dev/MEASURED-luna_gpon.c.md sec 39. */
+/* Periodic DS multiframe/BWmap ESD-recover (stock gpon_esdRecover). */
 #define GTC_DS_STS_LOF		BIT(1)		/* loss-of-frame; clear = framer byte-locked */
 #define GPON_ESD_INTERVAL_MS	5000		/* stock gpon_esdRecover_interval */
 #define GPON_ESD_THRESHOLD	20		/* stock gpon_esdRecover_threshold */
@@ -1360,20 +1337,20 @@ static bool gpon_esd_recover = true;
 module_param(gpon_esd_recover, bool, 0644);
 MODULE_PARM_DESC(gpon_esd_recover, "periodic RX-CDR re-lock when the DS PLEND/LOM parse fails while byte-locked (stock gpon_esdRecover; fixes the ~1/4 grant-deaf churn; default on)");
 #define GPON_CDR_STUCK_MAX	8	/* FAST re-acquire attempts before backing off */
-/* RATE-BOUNDED, NEVER COUNT-CAPPED -- the standing rule, and ...
- * dev/MEASURED-luna_gpon.c.md sec 40. */
+/* RATE-BOUNDED, NEVER COUNT-CAPPED -- the standing rule, and the shape cortina-gpon.c already uses. */
 #define GPON_CDR_STUCK_SLOW_TICKS	6000	/* ~60 s at the 10 ms poll */
 static unsigned int gpon_cdr_stuck_tries;	/* consecutive attempts THIS episode */
 static unsigned int gpon_cdr_stuck_count;	/* diag: total wedges detected */
 static unsigned int gpon_cdr_stuck_fixed;	/* diag: wedges cleared by the toggle */
 static u32 gpon_gtc_ds_sts_last;		/* diag: last raw GTC DS status seen */
-/* serdes_stock_seq: 1 = the EXACT stock rev-A bring-up ORDER ...
- * dev/MEASURED-luna_gpon.c.md sec 41. */
+/* serdes_stock_seq: 1 = the EXACT stock rev-A bring-up ORDER (reset first then config, single reset
+ * bit, D2A/sample-clock bits SET. */
 static bool serdes_stock_seq;	/* default 0 = our gpon_serdes_init (stock order tested = no improvement) */
 module_param(serdes_stock_seq, bool, 0644);
 MODULE_PARM_DESC(serdes_stock_seq, "1=stock rev-A SerDes bring-up order (gpon_serdes_init_stock); 0=our gpon_serdes_init");
 
-/* family_lib: bring the SerDes up via the clean-room ... -- dev/MEASURED-luna_gpon.c.md sec 277. */
+/* family_lib: bring the SerDes up via the clean-room luna_ponmac family library (LUNA_CHIP_9602C
+ * path) instead of the inline gpon_serdes_init(). */
 static bool family_lib = true;	/* default ON: the clean-room luna_ponmac family lib is the
 				 * 9602C SerDes boot bring-up. HW-validated (O5 10/10 over two 5-boot
 				 * runs, LAN ok, WAN leases at the analog rate) = equivalent to the
@@ -1381,22 +1358,25 @@ static bool family_lib = true;	/* default ON: the clean-room luna_ponmac family 
 				 * translation of gpon_serdes_init). luna_gpon.family_lib=0 = legacy inline. */
 module_param(family_lib, bool, 0644);
 MODULE_PARM_DESC(family_lib, "1=bring up SerDes via luna_ponmac family lib (9602C path, default); 0=inline gpon_serdes_init");
-/* serdes_postmode_perturb: the family-lib path performs TWO ...
- * dev/MEASURED-luna_gpon.c.md sec 42. */
+/* serdes_postmode_perturb: the family-lib path performs TWO US-TX serializer edges AFTER GPON mode
+ * is committed that stock rev-A does NOT (DIG_1D[16] reset-B re-sync + a post-mode serdesCdr_reset
+ * pulse). */
 static bool serdes_postmode_perturb;	/* default false: skip post-mode perturbations (stock rev-A) */
 module_param(serdes_postmode_perturb, bool, 0644);
 MODULE_PARM_DESC(serdes_postmode_perturb, "1=do post-GPON-mode DIG_1D resync + serdesCdr_reset (legacy); 0=skip (stock rev-A, default)");
-/* serdes_sds_cfgrst: the family-lib SerDes reset pulse used ...
- * dev/MEASURED-luna_gpon.c.md sec 43. */
+/* serdes_sds_cfgrst: the family-lib SerDes reset pulse used to assert BOTH CMD_SDS_CFG_RST_PS
+ * (bit7) and CMD_SDS_RST_PS (bit0) */
 static bool serdes_sds_cfgrst;	/* default false = stock bit0-only SDS reset */
 module_param(serdes_sds_cfgrst, bool, 0644);
 MODULE_PARM_DESC(serdes_sds_cfgrst, "1=legacy: also pulse CMD_SDS_CFG_RST_PS bit7 in the SDS reset; 0=stock bit0-only (default, the cold-start fix)");
-/* serdes_stock_analog: drive SDS_ANA_COM REG01 ... -- dev/MEASURED-luna_gpon.c.md sec 44. */
+/* serdes_stock_analog: drive SDS_ANA_COM REG01 (0x22584)=0x73a4 + REG11 (0x225ac) RX_FILT_CONFIG=0
+ * to EXACTLY match the live-stock post-reset values. */
 static bool serdes_stock_analog = true;
 module_param(serdes_stock_analog, bool, 0644);
 MODULE_PARM_DESC(serdes_stock_analog, "1=match live-stock SDS REG01=0x73a4 + REG11 RX_FILT=0 post-reset (default, the cold-start fix); 0=legacy");
-/* serdes_analog_postreset: program the FULL analog CMU/CDR ...
- * dev/MEASURED-luna_gpon.c.md sec 45. */
+/* serdes_analog_postreset: program the FULL analog CMU/CDR golden table (COM_REG02/03/ 08/24/25
+ * charge-pump/LDO/tank + GPON_REG46 CDR) AFTER the SDS reset (stock rev-A order) instead of before
+ * it. */
 static bool serdes_analog_postreset = true;
 module_param(serdes_analog_postreset, bool, 0644);
 MODULE_PARM_DESC(serdes_analog_postreset, "1=program full analog CMU/CDR table AFTER the SDS reset (stock rev-A, default, the cold-start determinism fix); 0=legacy pre-reset");
@@ -1406,31 +1386,29 @@ MODULE_PARM_DESC(serdes_analog_postreset, "1=program full analog CMU/CDR table A
 static unsigned int serdes_cmu_settle_ms;
 module_param(serdes_cmu_settle_ms, uint, 0644);
 MODULE_PARM_DESC(serdes_cmu_settle_ms, "ms TX-CMU-lock settle between 125M ref force and reset-B release (0=legacy default)");
-/* serdes_txpll_relock: at the O1/O2->O3 edge, re-lock the TX ...
- * dev/MEASURED-luna_gpon.c.md sec 46. */
+/* serdes_txpll_relock: at the O1/O2->O3 edge, re-lock the TX CMU PLL by toggling the CMU enable
+ * 1->0->1, then re-sync the SerDes word FIFO pointer. */
 static bool serdes_txpll_relock = true;
 module_param(serdes_txpll_relock, bool, 0644);
 MODULE_PARM_DESC(serdes_txpll_relock, "1=re-lock the TX CMU PLL (toggle CMU enable + FIFO re-sync) at O3 entry before the first US burst — fixes the ~50% cold-start lock-to-wrong-rate (default on); 0=skip");
-/* The periodic US-TX interface reset-B pulse while un-ranged ...
- * dev/MEASURED-luna_gpon.c.md sec 47. */
+/* The periodic US-TX interface reset-B pulse while un-ranged (poll loop, every 200 ticks). */
 static bool unranged_reseat = true;
 module_param(unranged_reseat, bool, 0644);
 MODULE_PARM_DESC(unranged_reseat, "pulse the US-TX SerDes interface reset-B every ~200 ticks while un-ranged (default 1 = as shipped; 0 = the O4-wall A/B)");
-/* optical_poll: the ANI-G levels from the live chain, every 60 s and on O5 entry (2026-10-29) ...
- * dev/MEASURED-luna_gpon.c.md sec 278. */
+/* optical_poll: the ANI-G levels from the live chain, every 60 s and on O5 entry (2026-10-29) */
 static bool optical_poll = true;
 module_param(optical_poll, bool, 0644);
 MODULE_PARM_DESC(optical_poll, "1=ANI-G optical levels from the live chain every 60 s and on O5 entry (default); 0=the boot constants stay");
-/* bosa_i2c_restore_pad: optional cleanup — return bus-0's SoC ...
- * dev/MEASURED-luna_gpon.c.md sec 48. */
+/* bosa_i2c_restore_pad: optional cleanup — return bus-0's SoC pad to the optical-SD function
+ * (SOC_IO_MODE_EN[13]=0) after each BOSA I2C transaction. */
 static bool bosa_i2c_restore_pad;
 /* The I2C bus the BOSA hangs on, from DT (/pon-optics realtek,i2c-bus): 1 on
  * the X100DG, whose stock loads its BOSA driver with I2C_PORT=1. */
 static unsigned int bosa_i2c_bus;
 module_param(bosa_i2c_restore_pad, bool, 0644);
 MODULE_PARM_DESC(bosa_i2c_restore_pad, "restore SOC_IO_MODE_EN[13]=0 (optical-SD pad) after each BOSA I2C transaction (default 0; optic_los works without it)");
-/* lan_keep_open: LAN management must be reachable INDEPENDENT ...
- * dev/MEASURED-luna_gpon.c.md sec 49. */
+/* lan_keep_open: LAN management must be reachable INDEPENDENT of the WAN/GPON state — it must NEVER
+ * be gated on O5. */
 static bool lan_keep_open = true;
 module_param(lan_keep_open, bool, 0644);
 MODULE_PARM_DESC(lan_keep_open, "keep LAN open from boot independent of GPON/WAN state (default 1); 0=legacy O5-gated");
@@ -1441,18 +1419,16 @@ MODULE_PARM_DESC(lan_keep_open, "keep LAN open from boot independent of GPON/WAN
 static bool serdes_clkgate_rstb;
 module_param(serdes_clkgate_rstb, bool, 0644);
 MODULE_PARM_DESC(serdes_clkgate_rstb, "1=clock-gated (STOP_CLK) SerDes reset-B release, un-gate last (cold-start metastability fix candidate); 0=legacy free-running");
-/* serdes_skip_rstb_dance: Live debug confirmed WSDS_DIG_1D is ...
- * dev/MEASURED-luna_gpon.c.md sec 51. */
+/* serdes_skip_rstb_dance: Live debug confirmed WSDS_DIG_1D is ALREADY 0x1c000 (interface reset-B
+ * released) at mode-set entry AND that the SDS reset (CMD_SDS_RST_PS bit0) does NOT clear it. */
 static bool serdes_skip_rstb_dance;
 module_param(serdes_skip_rstb_dance, bool, 0644);
 MODULE_PARM_DESC(serdes_skip_rstb_dance, "1=skip the c2_sds_rstb DIG_1D reset-B dance (already-released; gratuitous phase-latching pulse); 0=legacy dance");
-/* serdes_minimal_analog: our golden analog table does ~145 ...
- * dev/MEASURED-luna_gpon.c.md sec 52. */
+/* serdes_minimal_analog: our golden analog table does ~145 SerDes writes */
 static bool serdes_minimal_analog;
 module_param(serdes_minimal_analog, bool, 0644);
 MODULE_PARM_DESC(serdes_minimal_analog, "1=skip the golden-table writes stock omits (dup GPON banks + FIB bodies, ~134 writes) to match stock's minimal SerDes bring-up; 0=full golden table");
-/* bosa_before_serdes: CROSS-SUBSYSTEM ORDER fix candidate ...
- * dev/MEASURED-luna_gpon.c.md sec 53. */
+/* bosa_before_serdes: CROSS-SUBSYSTEM ORDER fix candidate (cold-start ~50% determinism). */
 static bool bosa_before_serdes;
 module_param(bosa_before_serdes, bool, 0644);
 MODULE_PARM_DESC(bosa_before_serdes, "1=power+settle the BOSA RX before the SerDes bring-up (stock order); 0=legacy SerDes-first");
@@ -1461,8 +1437,7 @@ MODULE_PARM_DESC(bosa_before_serdes, "1=power+settle the BOSA RX before the SerD
 static uint bosa_settle_ms = 50;
 module_param(bosa_settle_ms, uint, 0644);
 MODULE_PARM_DESC(bosa_settle_ms, "ms to settle the BOSA analog before the SerDes bring-up when bosa_before_serdes=1 (default 50)");
-/* sc_ldo_init: stock runs an LDO-init step (early in boot) ...
- * dev/MEASURED-luna_gpon.c.md sec 54. */
+/* sc_ldo_init: stock runs an LDO-init step (early in boot) that we OMIT. */
 static bool sc_ldo_init = true;
 module_param(sc_ldo_init, bool, 0644);
 MODULE_PARM_DESC(sc_ldo_init, "run stock rtk_ldo_init (SC-indirect 0xfdca analog LDO + THERMAL_CTRL_0); default on");
@@ -1481,8 +1456,8 @@ static const struct luna_ops rtl9602c_r960_ops = {
 	.rd = r960_phys_rd,
 	.wr = r960_phys_wr,
 };
-/* DIAGNOSTIC: skip BOSA TX power-on + APC ignition (keep RX ...
- * dev/MEASURED-luna_gpon.c.md sec 55. */
+/* DIAGNOSTIC: skip BOSA TX power-on + APC ignition (keep RX golden / bosa_rx_enable) to isolate
+ * whether laser emission is what destabilises the downstream framer lock. */
 static bool gpio_pad_9603cvd;
 module_param(gpio_pad_9603cvd, bool, 0444);
 MODULE_PARM_DESC(gpio_pad_9603cvd,
@@ -1491,8 +1466,7 @@ MODULE_PARM_DESC(gpio_pad_9603cvd,
 static bool laser_off;		/* default false; set via luna_gpon.laser_off=1 for the isolation test */
 module_param(laser_off, bool, 0444);
 MODULE_PARM_DESC(laser_off, "skip laser TX-enable+APC (DS-RX-vs-laser isolation: laser-on deafens DS RX)");
-/* TEMP default true (LAN+WiFi ACCESS build): hold the ONU FSM ...
- * dev/MEASURED-luna_gpon.c.md sec 279. */
+/* TEMP default true (LAN+WiFi ACCESS build). */
 static bool gpon_hold;	/* default false: range to O5 normally (so the O5 selftest fires) */
 module_param(gpon_hold, bool, 0444);
 MODULE_PARM_DESC(gpon_hold, "hold the GPON FSM at O1 (no ranging) -> stable br-lan/WiFi for LAN+WiFi access (GPON/WAN disabled)");
@@ -1519,19 +1493,16 @@ static DEFINE_SPINLOCK(luna_fsm_lock);
 static int luna_gpon_irq;		/* 0: the device tree wires none */
 static u8 gpon_fsm_state = 1;		/* O1 */
 
-/* Deferred US-TX CDR-reset (re-range path). gpon_fsm_handle() ...
- * dev/MEASURED-luna_gpon.c.md sec 58. */
+/* Deferred US-TX CDR-reset (re-range path). */
 static struct work_struct gpon_cdr_reset_work;
 
-/* Last upstream-burst-overhead parameters the OLT dictated. ...
- * dev/MEASURED-luna_gpon.c.md sec 59. */
+/* Last upstream-burst-overhead parameters the OLT dictated. */
 static const u8 gpon_boh_guard;
 static const u8 gpon_boh_ptn = 0xaa;			/* Type-3 preamble pattern */
 static const u8 gpon_boh_delim[3] = { 0xab, 0x59, 0x83 };
 static const u8 gpon_boh_t3pre;				/* Type-3 pre-ranged length */
 static const u8 gpon_boh_t3ranged;			/* Type-3 ranged length */
-/* THE TICK PERIOD IS DEFINED ONCE, AND THE TWO HALVES ARE NOT ...
- * dev/MEASURED-luna_gpon.c.md sec 60. */
+/* THE TICK PERIOD IS DEFINED ONCE, AND THE TWO HALVES ARE NOT THE SAME NUMBER. */
 static uint gpon_fsm_tick_req_ms = 10;
 module_param(gpon_fsm_tick_req_ms, uint, 0644);
 MODULE_PARM_DESC(gpon_fsm_tick_req_ms,
@@ -1591,8 +1562,8 @@ static u16 gpon_omcc_alloc;	/* OMCC Alloc-ID override; 0 (default) = bind the LI
 module_param(gpon_omcc_alloc, ushort, 0644);
 MODULE_PARM_DESC(gpon_omcc_alloc, "OMCC Alloc-ID override (0=auto, 1=ONU-ID+1 for OLTs that grant T-CONT 1 not 0)");
 static u16 gpon_data_alloc;		/* the OLT's data Alloc-ID, on T-CONT 8 */
-/* data_tcont: route the WAN data GEM's upstream to the DATA ...
- * dev/MEASURED-luna_gpon.c.md sec 61. */
+/* data_tcont: route the WAN data GEM's upstream to the DATA T-CONT's queue instead of riding the
+ * OMCC T-CONT's grants. */
 static bool data_tcont = true;	/* default ON: data US rides the DATA T-CONT 8's grants */
 module_param(data_tcont, bool, 0644);
 MODULE_PARM_DESC(data_tcont, "route the WAN data GEM US to the data T-CONT 8 queue 32 (default ON: measured 0.2 -> 106 Mbps upstream on HSGQ-G008; =0 rides the OMCC T-CONT 16 for an OLT that grants one Alloc-ID for both)");
@@ -1616,11 +1587,11 @@ static u32 gpon_bwm_acpt_since(u32 *last)
 	return delta;
 }
 
-/* RTL9607C SWCORE proxy: the I2C-indirect registers ... -- dev/MEASURED-luna_gpon.c.md sec 62. */
+/* RTL9607C SWCORE proxy: the I2C-indirect registers (0xB0-0xD8) are a decode hole on the 9607C,
+ * reachable only via the switch-internal SMI master through PHY 10. */
 #define   SW_MDX_M_EN		BIT(10)
 
-/* ★ THE PROXY BODIES ARE THE FAMILY'S, in luna_gpon_regs.h. ...
- * dev/MEASURED-luna_gpon.c.md sec 63. */
+/* THE PROXY BODIES ARE THE FAMILY'S, in luna_gpon_regs.h. */
 
 
 static inline u32 sw_proxy_rd(u32 swc_off)
@@ -1656,8 +1627,7 @@ static void sw_wr(u32 off, u32 v)
 static inline u32 pi_rd(u32 off) { return ioread32(ponip_base + off); }
 static inline void pi_wr(u32 off, u32 v) { iowrite32(v, ponip_base + off); }
 
-/* The three register blocks as flowcore `struct hwio`, so the ...
- * dev/MEASURED-luna_gpon.c.md sec 64. */
+/* The three register blocks as flowcore `struct hwio`. */
 static u32  sw_hwio_rd(void *ctx, u32 off)		{ return sw_rd(off); }
 static void sw_hwio_wr(void *ctx, u32 off, u32 v)	{ sw_wr(off, v); }
 static const struct hwio sw_io = { .rd = sw_hwio_rd, .wr = sw_hwio_wr };
@@ -1677,15 +1647,15 @@ static void gpon_cam_delay_us(unsigned int us)
 	udelay(us);
 }
 
-/* gpon_ind_poll()/gpon_ind_go() (flowcore/regtable.h) take ...
- * dev/MEASURED-luna_gpon.c.md sec 65. */
+/* gpon_ind_poll()/gpon_ind_go() (flowcore/regtable.h) take their per-iteration wait as a
+ * void(*)(void): the core has no clock, so the PACE is the SHELL's. */
 static void pi_pause_1us(void)
 {
 	udelay(1);
 }
 
-/* PONIP_DBG_CTRL_US strobe -- ONE spelling of a sequence this ...
- * dev/MEASURED-luna_gpon.c.md sec 66. */
+/* PONIP_DBG_CTRL_US strobe -- ONE spelling of a sequence this file had TWICE (the OMCC page probe
+ * and the data-flow page probe, 21 lines apart, differing only in the SID). */
 static int pi_sid_page_cnt(u32 sid, u32 *cnt)
 {
 	int rc = gpon_ind_go(&pi_io, reg_make(0x255c),
@@ -1715,8 +1685,7 @@ static void pi_field(u32 off, unsigned int msb, unsigned int lsb, u32 val)
 static void pi_packed_set(u32 base, unsigned int idx, unsigned int bits, u32 val);
 static u32 pi_packed_get(u32 base, unsigned int idx, unsigned int bits);
 
-/* Front-panel PON/LOS LEDs. The stock unit lights the green ...
- * dev/MEASURED-luna_gpon.c.md sec 67. */
+/* Front-panel PON/LOS LEDs. */
 static bool gpon_leds = true;
 module_param(gpon_leds, bool, 0644);
 MODULE_PARM_DESC(gpon_leds, "drive the front-panel PON/LOS LEDs from GPON state (default on)");
@@ -1957,8 +1926,7 @@ static void gpon_field(u32 off, unsigned int msb, unsigned int lsb, u32 val)
 	hwio_rmw(&gpon_io, off, msb, lsb, val);
 }
 
-/* DEV live register poke (uses the driver's own ioremap — no ...
- * dev/MEASURED-luna_gpon.c.md sec 280. */
+/* DEV live register poke (uses the driver's own ioremap — no /dev/mem, immune to STRICT_DEVMEM). */
 static int bosa_read_reg(u16 reg);	/* fwd decl: poke_set 'b'/'B' use these (defined below) */
 static int bosa_write_reg(u16 reg, u8 val);
 static char poke_buf[8];
@@ -2029,8 +1997,7 @@ static const struct kernel_param_ops poke_ops = { .set = poke_set };
 module_param_cb(poke, &poke_ops, poke_buf, 0644);
 MODULE_PARM_DESC(poke, "DEV: <g|G|p|P> <hexoff> [hexval] live GTC/PON-IP reg read/write");
 
-/* RTL8290B BOSA state captured at probe for /proc display (-1 ...
- * dev/MEASURED-luna_gpon.c.md sec 69. */
+/* RTL8290B BOSA state captured at probe for /proc display (-1 = not read). */
 static bool bosa_not_8290b;		/* set by bosa_probe() on a positive mismatch */
 /* from DT: the optical module runs its own laser driver and APC, so arming
  * needs no host calibration (neither RTL8290B nor GN25L95) */
@@ -2041,8 +2008,7 @@ static int bosa_w41 __ro_after_init = -1;
 static int bosa_ctrl2 __ro_after_init = -1;
 static int bosa_status2 __ro_after_init = -1;
 
-/* Does this board HAVE an RTL8290B register interface to ...
- * dev/MEASURED-luna_gpon.c.md sec 70. */
+/* Does this board HAVE an RTL8290B register interface to read? */
 static bool bosa_regs_live(void)
 {
 	return IS_ENABLED(CONFIG_GPON_OPTIC_RTL8290B) && bosa_id_num == 0x8290 && !bosa_not_8290b;
@@ -2054,11 +2020,10 @@ static bool bosa_reads_a2h(void)
 	return bosa_gn_identified || bosa_ux_identified || bosa_not_8290b || optics_self_managed;
 }
 
-/* Read one 8-bit register from an I2C slave via the SoC ...
- * dev/MEASURED-luna_gpon.c.md sec 71. */
+/* Read one 8-bit register from an I2C slave via the SoC hardware I2C master on bus 0. */
 #define I2C_XACT_SETTLE_US	600u
-/* ⚠ THE NACK IS LATCHED ACROSS THE WHOLE TRANSACTION, not ...
- * dev/MEASURED-luna_gpon.c.md sec 72. */
+/* ⚠ THE NACK IS LATCHED ACROSS THE WHOLE TRANSACTION, not read off the last sample -- because the
+ * VENDOR'S OWN routine latches it, and that is the only thing established here. */
 static int i2c_wait_done(u32 ind_cmd, u32 *cmd_out)
 {
 	bool nacked = false;
@@ -2122,8 +2087,8 @@ static int bosa_i2c_read8(u8 slave, u8 reg)
 	return ret;
 }
 
-/* RTL9607C optical-module probe (M3 diagnostic): read the ...
- * dev/MEASURED-luna_gpon.c.md sec 73. */
+/* RTL9607C optical-module probe (M3 diagnostic): read the SFF-8472 module over I2C (through the SMI
+ * proxy) to answer "is downstream light reaching the module?". */
 static void ddm_probe_9607c(void)
 {
 	u32 direct, proxy;
@@ -2169,8 +2134,7 @@ static void ddm_probe_9607c(void)
 /* Read one byte from (bus, slave, reg); *cmd_out = raw I2C_IND_CMD (NACK bit3). */
 static int i2c_rd_bus(int bus, u8 slave, u8 reg, u32 *cmd_out)
 {
-	/* Per-bus stride off the chip's OWN indirect block. Every ...
-	 * dev/MEASURED-luna_gpon.c.md sec 74. */
+	/* Per-bus stride off the chip's OWN indirect block. */
 	u32 cfg_off = I2C_CONFIG0 + bus * I2C_BUS_STRIDE;
 	u32 ind_adr = I2C_IND_ADR + bus * I2C_BUS_STRIDE;
 	u32 ind_cmd = I2C_IND_CMD + bus * I2C_BUS_STRIDE;
@@ -2199,8 +2163,8 @@ static int i2c_rd_bus(int bus, u8 slave, u8 reg, u32 *cmd_out)
 /* Scan both i2c buses for the common optical-module slaves. */
 static void i2c_scan_9607c(void)
 {
-	/* 0x50 and 0x51 are the SFF-8472 standard addresses: page 0 / ...
-	 * dev/MEASURED-luna_gpon.c.md sec 75. */
+	/* 0x50 and 0x51 are the SFF-8472 standard addresses: page 0 / slave 0x50 is the A0
+	 * identification page and page 1 / slave 0x51 the A2 diagnostics page. */
 	static const u8 slaves[] = {
 		0x50,	/* SFF-8472 A0 identification page */
 		0x51,	/* SFF-8472 A2 diagnostics page (DDM) */
@@ -2209,7 +2173,7 @@ static void i2c_scan_9607c(void)
 	int bus;
 	unsigned int k;
 
-	/* ★ WAS `k < 3`, a hand-written bound beside a three-entry array. It could
+	/* WAS `k < 3`, a hand-written bound beside a three-entry array. It could
 	 * only ever drift one way: add a slave and the scan silently keeps probing
 	 * three. ARRAY_SIZE cannot. (k is unsigned because ARRAY_SIZE is size_t.) */
 	for (bus = 0; bus < 2; bus++)
@@ -2224,15 +2188,14 @@ static void i2c_scan_9607c(void)
 		}
 }
 
-/* Probe the external RTL8290B "Europa" BOSA over I2C by ...
- * dev/MEASURED-luna_gpon.c.md sec 76. */
+/* Probe the external RTL8290B "Europa" BOSA over I2C by reading its chip ID (NUM=0x8290,
+ * VID=0x0001). */
 static int bosa_read_reg(u16 reg)
 {
 	return bosa_i2c_read8(bosa_slave_for(reg), reg & 0xff);
 }
 
-/* Read a big-endian 16-bit value from two consecutive BOSA ...
- * dev/MEASURED-luna_gpon.c.md sec 77. */
+/* Read a big-endian 16-bit value from two consecutive BOSA registers. */
 static int bosa_read16(u16 reg_hi)
 {
 	int h = bosa_read_reg(reg_hi);
@@ -2263,7 +2226,7 @@ static int bosa_read16_median(u16 reg_hi)
 	return (int)bosa_median_u32(v, n);
 }
 
-/* ANI-G (ME 263) live optical levels -- dev/MEASURED-luna_gpon.c.md sec 78. */
+/* ANI-G (ME 263) live optical levels */
 static s16 anig_rx_level = (s16)0xeedc;		/* #10 Optical signal level (DS RX) */
 static s16 anig_tx_level = (s16)0x04d7;		/* #14 Transmit optical level (TX)  */
 
@@ -2321,8 +2284,7 @@ static void bosa_a2h_show(struct seq_file *s)
 static struct delayed_work gpon_optical_work;
 static void gpon_optical_work_fn(struct work_struct *w);
 
-/* Write one 8-bit register to an I2C slave via the SoC HW I2C ...
- * dev/MEASURED-luna_gpon.c.md sec 79. */
+/* Write one 8-bit register to an I2C slave via the SoC HW I2C master (bus 0). */
 static int bosa_i2c_write_raw(u8 slave, u8 reg, u8 val)
 {
 	u32 cfg, bus_off = bosa_i2c_bus * I2C_BUS_STRIDE;
@@ -2357,8 +2319,7 @@ static int bosa_i2c_write_raw(u8 slave, u8 reg, u8 val)
 
 static int bosa_i2c_write8(u8 slave, u8 reg, u8 val)
 {
-	/* Refuse to write RTL8290B registers into a module that is ...
-	 * dev/MEASURED-luna_gpon.c.md sec 80. */
+	/* Refuse to write RTL8290B registers into a module that is not one. */
 	if (bosa_not_8290b || bosa_id_num != 0x8290) {
 		pr_warn_once("luna-gpon: BOSA writes REFUSED -- no POSITIVE RTL8290B identification (chip id=0x%04x, want 0x8290%s); reg 0x%02x@0x%02x not written. A part-name string in the module's EEPROM is not evidence that its register interface exists.\n",
 			     bosa_id_num,
@@ -2515,12 +2476,11 @@ static u8 bosa_get_field(u16 reg, u8 mask)
 	return (r & mask) >> __ffs(mask);
 }
 
-/* RTL8290B optical DDM: raw ADC -> calibrated dBm / temp / ...
- * dev/MEASURED-luna_gpon.c.md sec 81. */
+/* RTL8290B optical DDM: raw ADC -> calibrated dBm / temp / Vcc / bias. */
 #define BOSA_RX_CDBM_NA		S32_MIN
 
-/* Per-board optical calibration (struct bosa_optical_cal: ...
- * dev/MEASURED-luna_gpon.c.md sec 281. */
+/* Per-board optical calibration (struct bosa_optical_cal: declared in luna_gpon_logic.h, where the
+ * RX/TX/temperature conversion logic that consumes it now lives). */
 static struct bosa_optical_cal bosa_cal = {
 	.rx_vthr = 521509, .rx_r1 = 33000, .rx_r2 = 6200,
 	.rx_poly_b = 8374, .rx_poly_c = 265, .temp_off = 20,
@@ -2583,8 +2543,7 @@ static u32 bosa_sdadc_read(u8 mux)
 	return v;
 }
 
-/* Ratiometric RSSI voltage (micro-volts), re-expressed from ...
- * dev/MEASURED-luna_gpon.c.md sec 82. */
+/* Ratiometric RSSI voltage (micro-volts), re-expressed from rtl8290b_rssiVoltage_get. */
 static u32 bosa_rssi_uv(void)
 {
 	u32 rssi   = bosa_sdadc_read(0xC2);	/* single in-range gain (0xC2) */
@@ -2600,8 +2559,7 @@ static u32 bosa_rssi_uv(void)
 	return (u32)div64_u64((u64)da * 10000, span);
 }
 
-/* Faithful RX power code (0.1uW): the shell samples the ...
- * dev/MEASURED-luna_gpon.c.md sec 282. */
+/* Faithful RX power code (0.1uW): the shell samples the SD-ADC and the two reference taps */
 static u32 bosa_rx_code(void)
 {
 	u32 rssi   = bosa_sdadc_read(0xC2);	/* single in-range gain */
@@ -2625,8 +2583,7 @@ static u32 bosa_rx_code_median(void)
 	return bosa_median_u32(v, 3);
 }
 
-/* Public on-demand RX optical power in centi-dBm (for /proc + ...
- * dev/MEASURED-luna_gpon.c.md sec 83. */
+/* Public on-demand RX optical power in centi-dBm (for /proc + ubus + ANI-G). */
 static s32 bosa_rx_power_sff8472_cdbm(void)
 {
 	int hi = bosa_i2c_read8(0x51, 104);
@@ -2664,8 +2621,7 @@ static s32 bosa_temp_dc(void)
 {
 	int a[14], b[14], i;
 
-	/* 14 back-to-back samples of the free-running Kelvin ADC ...
-	 * dev/MEASURED-luna_gpon.c.md sec 84. */
+	/* 14 back-to-back samples of the free-running Kelvin ADC (stock rtl8290b_temperature_get) */
 	for (i = 0; i < 14; i++) {
 		a[i] = bosa_read_reg(0x302);
 		b[i] = bosa_read_reg(0x303);
@@ -2684,7 +2640,8 @@ static u32 bosa_bias_ua(void)
 	return bosa_bias_ua_calc(h, l);
 }
 
-/* ===== Live TX optical power (europa_drv ... -- dev/MEASURED-luna_gpon.c.md sec 85. */
+/* ===== Live TX optical power (europa_drv update_ddmi_tx_power chain) ===== The laser
+ * monitor-photodiode (MPD) on SD-ADC channel 2. */
 
 static s32 bosa_vmpd_dark = INT_MIN;	/* MPD dark reference (mV); INT_MIN = not calibrated */
 static u32 bosa_tx_dbg_code;		/* last MPD raw code + taps (optic_txchain diag) */
@@ -2737,8 +2694,7 @@ static void bosa_vmpd_dark_calibrate(void)
 	bosa_set_bit(0x24A, 1, 1);
 	if (n)
 		bosa_vmpd_dark = sum / n;
-	/* ★ NO SAMPLES, NO NUMBER. With n == 0 this printed ...
-	 * dev/MEASURED-luna_gpon.c.md sec 283. */
+	/* NO SAMPLES, NO NUMBER. */
 	if (n == 0)
 		pr_warn("luna-gpon: BOSA MPD dark cal NOT MEASURED (0/20 samples) -- no value is reported\n");
 	else
@@ -2866,8 +2822,7 @@ static bool gpon_optical_cache_poll(void)
 	return v->have & both;
 }
 
-/* Power up the RTL8290B optical receiver so its signal-detect ...
- * dev/MEASURED-luna_gpon.c.md sec 86. */
+/* Power up the RTL8290B optical receiver so its signal-detect asserts. */
 static const struct { u16 reg; u8 val; } bosa_rx_golden[] __initconst = {
 	{ 0x204, 0x8e },	/* W4  booster/SS clock         */
 	{ 0x223, 0x08 },	/* W35 RX DAC low               */
@@ -2885,8 +2840,7 @@ static const struct { u16 reg; u8 val; } bosa_rx_golden[] __initconst = {
 	{ 0x26a, 0x10 },	/* RX_DE_TH LOS de-assert       */
 };
 
-/* The receiver bring-up as a SEQUENCE, not as a resting ...
- * dev/MEASURED-luna_gpon.c.md sec 87. */
+/* The receiver bring-up as a SEQUENCE, not as a resting snapshot. */
 static bool bosa_rx_seq;
 module_param(bosa_rx_seq, bool, 0644);
 MODULE_PARM_DESC(bosa_rx_seq,
@@ -2938,7 +2892,7 @@ static void __init bosa_rx_init_seq(void)
 	bosa_set_bit(0x257, 0, 0);
 	bosa_set_bit(0x27b, 4, 1);
 
-	/* ★ THE TAIL IS WHOLE REGISTERS AND IT SUPERSEDES BITS SET ABOVE.
+	/* THE TAIL IS WHOLE REGISTERS AND IT SUPERSEDES BITS SET ABOVE.
 	 * 0x224 carries rxlosClkMode and rxlosResetb, so writing 0xbc here is
 	 * what actually decides them -- a port that replicated only the field
 	 * list would leave this register holding something else entirely. */
@@ -2968,8 +2922,7 @@ static void __init bosa_rx_enable(void)
 	bosa_ctrl2   = bosa_read_reg(BOSA_REG_CONTROL2);
 	bosa_status2 = bosa_read_reg(BOSA_REG_STATUS2);
 	sdet = !!(sw_rd(SDS_FIB_STATUS) & SDS_FIB_SDS_SDET);
-	/* ★ "APPLIED" MUST MEAN APPLIED. On a module with no RTL8290B ...
-	 * dev/MEASURED-luna_gpon.c.md sec 88. */
+	/* "APPLIED" MUST MEAN APPLIED. */
 	if (bosa_not_8290b || bosa_id_num != 0x8290) {
 		pr_warn("luna-gpon: BOSA RX config NOT APPLIED -- writes refused, no positive RTL8290B id (chip id=0x%04x); the values below are READ-BACKS of a module that is not one\n",
 			bosa_id_num);
@@ -2982,7 +2935,7 @@ static void __init bosa_rx_enable(void)
 		bosa_read_reg(0x264) & 0xff, bosa_read_reg(0x227) & 0xff, sdet);
 }
 
-/* Upstream-laser (TX) operating point -- the values a ... -- dev/MEASURED-luna_gpon.c.md sec 89. */
+/* Upstream-laser (TX) operating point -- the values a registered unit runs on this BOSA. */
 static const struct { u16 reg; u8 val; } bosa_tx_golden[] = {
 	{ BOSA_W(46), 0xb0 },	/* TX bias power + APC clocks  */
 	{ BOSA_W(54), 0x19 },	/* laser BIAS DAC high          */
@@ -2996,11 +2949,9 @@ static const struct { u16 reg; u8 val; } bosa_tx_golden[] = {
 	{ BOSA_W(48), 0x0e },	/* TX_ENMODE (enable, last)    */
 };
 
-/* BOSA full register image -- the values a registered unit ...
- * dev/MEASURED-luna_gpon.c.md sec 90. */
+/* BOSA full register image -- the values a registered unit runs. */
 static const struct { u16 reg; u8 val; } bosa_init_golden[] = {
-	/* page 0 (I2C slave 0x50): SFF-8472 A0 identification-page ...
-	 * dev/MEASURED-luna_gpon.c.md sec 91. */
+	/* page 0 (I2C slave 0x50): SFF-8472 A0 identification-page */
 	{BOSA_A0(0),0x02}, {BOSA_A0(1),0x04}, {BOSA_A0(2),0x0b}, {BOSA_A0(3),0xff},
 	{BOSA_A0(4),0xff}, {BOSA_A0(5),0xff}, {BOSA_A0(6),0xff}, {BOSA_A0(7),0xff},
 	{BOSA_A0(8),0xff}, {BOSA_A0(9),0xff}, {BOSA_A0(10),0xff}, {BOSA_A0(11),0x03},
@@ -3092,8 +3043,7 @@ static const struct { u16 reg; u8 val; } bosa_init_golden[] = {
 	{BOSA_A0(250),0x70},	/* lone non-0xff byte, as captured */
 	{BOSA_A0(251),0xff}, {BOSA_A0(252),0xff}, {BOSA_A0(253),0xff}, {BOSA_A0(254),0xff},
 	{BOSA_A0(255),0xff},
-	/* page 1 (I2C slave 0x51): SFF-8472 A2 diagnostics-page image
-	 * dev/MEASURED-luna_gpon.c.md sec 92. */
+	/* page 1 (I2C slave 0x51): SFF-8472 A2 diagnostics-page image */
 	{BOSA_A2(0),0x7f}, {BOSA_A2(1),0xff}, {BOSA_A2(2),0xff}, {BOSA_A2(3),0xff},
 	{BOSA_A2(4),0x7f}, {BOSA_A2(5),0xff}, {BOSA_A2(6),0xff}, {BOSA_A2(7),0xff},
 	{BOSA_A2(8),0x8e}, {BOSA_A2(9),0x94}, {BOSA_A2(10),0x6d}, {BOSA_A2(11),0x60},
@@ -3166,8 +3116,7 @@ static const struct { u16 reg; u8 val; } bosa_init_golden[] = {
 	{BOSA_A2(244),0x3c}, {BOSA_A2(245),0xbd}, {BOSA_A2(246),0xb5}, {BOSA_A2(247),0x01},
 	{BOSA_A2(248),0x37}, {BOSA_A2(249),0x11}, {BOSA_A2(250),0x04}, {BOSA_A2(251),0x7b},
 	{BOSA_A2(252),0x9d}, {BOSA_A2(253),0x01}, {BOSA_A2(254),0x99}, {BOSA_A2(255),0x3a},
-	/* page 2 (I2C slave 0x54): analog/APC "W" registers ---- Wn = ...
-	 * dev/MEASURED-luna_gpon.c.md sec 93. */
+	/* page 2 (I2C slave 0x54): analog/APC "W" registers ---- Wn = */
 	{BOSA_W(0),0x02}, {BOSA_W(1),0x89}, {BOSA_W(2),0xa1}, {BOSA_W(3),0xfe},
 	{BOSA_REG_W4,0x8e},	/* EN_L booster */
 	{BOSA_W(5),0xb2}, {BOSA_W(6),0x9b}, {BOSA_W(7),0x90}, {BOSA_W(8),0x00},
@@ -3335,8 +3284,7 @@ static unsigned int bosa_tx_enable(void)
 	unsigned int failed = 0;
 	int i;
 
-	/* Load the A4 register image (0x200-BOSA_W(80)) + base/control ...
-	 * dev/MEASURED-luna_gpon.c.md sec 94. */
+	/* Load the A4 register image (0x200-BOSA_W(80)) + base/control */
 	for (i = 0; i < ARRAY_SIZE(bosa_init_golden); i++)
 		failed += bosa_write_reg(bosa_init_golden[i].reg, bosa_init_golden[i].val) != 0;
 	mdelay(2);
@@ -3361,7 +3309,7 @@ static unsigned int bosa_tx_enable(void)
 /* Set once the cold ignition has run, so the periodic fault-service (driven from
  * the GPON FSM timer) only touches the laser after DIGITAL_POWER_ON. */
 static int bosa_laser_up;
-static int luna_laser_restrobe_owed;	/* each O3 entry: dev/MEASURED-luna_gpon.c.md sec 337 */
+static int luna_laser_restrobe_owed;	/* each O3 entry */
 
 /* Re-issue the 0x23d strobe over the DAC codes the shadow registers hold now,
  * the shape that recovered a post-O5-deactivation "Laser out" (sec 337). Caller
@@ -3530,8 +3478,9 @@ static u32 bosa_maint_last = BOSA_MAINT_NONE;	/* last (0x383,0x389,R30) printed 
 static u32 bosa_maint_since;		/* fault count when that state began */
 static u32 bosa_stat_ticks;		/* heartbeat counter for the live status log */
 
-/* Laser fault re-arm -- the BOSA "light re-arm" path for a ...
- * dev/MEASURED-luna_gpon.c.md sec 95. */
+/* Laser fault re-arm -- the BOSA "light re-arm" path for a recoverable fault: TX power control and
+ * laser-diode VDD on in CONTROL2, then pulse CONTROL3 bit1 (UNDER_RX_OVER_POWER_RELEASE) 1 -> 500
+ * us -> 0 */
 static void bosa_fault_rearm(void)
 {
 	bosa_set_bit(BOSA_REG_CONTROL2, 2, 1);		/* CONTROL2 TX_POW_CTL: re-enable TX drv */
@@ -3542,8 +3491,8 @@ static void bosa_fault_rearm(void)
 	bosa_set_field(BOSA_REG_CONTROL2, 0x80, 0x00);	/* clear soft TX-disable (bit7) -> emit */
 }
 
-/* One laser-maintenance pass: poll the BOSA INT/fault status ...
- * dev/MEASURED-luna_gpon.c.md sec 96. */
+/* One laser-maintenance pass: poll the BOSA INT/fault status every ~50 ms and re-arm on a
+ * recoverable fault. */
 static void bosa_laser_maint(void)
 {
 	int s2 = bosa_read_reg(0x383);
@@ -3608,16 +3557,16 @@ static void __init bosa_probe(void)
 	int hb  = bosa_read_reg(BOSA_REG_NUM);
 	int lb  = bosa_read_reg(BOSA_REG_NUM + 1);
 	int vid = bosa_read_reg(BOSA_REG_VID);
-	/* ★★★ A SILENT RTL8290B REGISTER MAP IS NOT A SILENT BUS, AND ...
-	 * dev/MEASURED-luna_gpon.c.md sec 108. */
+	/* A SILENT RTL8290B REGISTER MAP IS NOT A SILENT BUS, AND THIS USED TO RETURN HERE
+	 * (repaired 2026-09-12). */
 	bool id_answered = (hb >= 0 && lb >= 0 && vid >= 0);
 
 	if (id_answered) {
 		bosa_id_num = (hb << 8) | lb;
 		bosa_id_vid = vid;
 
-		/* Read the RX-path registers (read-only): RX power-down, ...
-		 * dev/MEASURED-luna_gpon.c.md sec 109. */
+		/* Read the RX-path registers (read-only): RX power-down, SD-pin tristate, and the
+		 * live RX loss-of-signal status. */
 		bosa_w41     = bosa_read_reg(BOSA_REG_W41);
 		bosa_ctrl2   = bosa_read_reg(BOSA_REG_CONTROL2);
 		bosa_status2 = bosa_read_reg(BOSA_REG_STATUS2);
@@ -3626,8 +3575,7 @@ static void __init bosa_probe(void)
 			hb, lb, vid, -EIO);
 	}
 
-	/* An "UNEXPECTED" id used to be logged and then ignored. Ask ...
-	 * dev/MEASURED-luna_gpon.c.md sec 110. */
+	/* An "UNEXPECTED" id used to be logged and then ignored. */
 	if (bosa_id_num != 0x8290) {
 		int ident = bosa_i2c_read8(0x50, 0);
 		int extid = bosa_i2c_read8(0x50, 1);
@@ -3644,8 +3592,8 @@ static void __init bosa_probe(void)
 		for (k = 0; k < 16; k++)
 			raw[k] = bosa_i2c_read8(0x50, 40 + k);
 		bosa_sff_text(part, raw, 16);
-		/* Three-outcome identity decision, hoisted: the module's own ...
-		 * dev/MEASURED-luna_gpon.c.md sec 111. */
+		/* Three-outcome identity decision, hoisted: the module's own NAME outranks the mere
+		 * presence of an SFF-8472 page (the inversion that cost the G24W days. */
 		if (ident < 0 && !id_answered) {
 			pr_warn("luna-gpon: BOSA identity probes FAILED: RTL8290B map silent AND SFF-8472 A0 at slave 0x50 silent (ident=%d). ⚠ A2 (slave 0x51) WAS NOT ASKED, and that is where a Semtech GN2xL9x answers -- so this is NOT evidence the I2C bus is down and must not be read as such.\n",
 				ident);
@@ -3671,7 +3619,7 @@ static void __init bosa_probe(void)
 	}
 
 id_done:
-	/* ★ AN UNREAD REGISTER IS NOT A REGISTER READING 0xff. When the map never
+	/* AN UNREAD REGISTER IS NOT A REGISTER READING 0xff. When the map never
 	 * answered, `bosa_w41`/`ctrl2`/`status2` still hold their -1 sentinels, and
 	 * masking those with 0xff would print rxpwdn=1 los_tri=1 rx_los=1 -- three
 	 * confident bits about an RX path nobody sampled. Say COULD NOT ASK. */
@@ -3689,8 +3637,7 @@ id_done:
 		pr_err("luna-gpon: an RTL8290B answers, but its support is not built (CONFIG_GPON_OPTIC_RTL8290B): nothing written, laser stays off\n");
 }
 
-/* One per-rate/lane analog bank of the table below: 22 ...
- * dev/MEASURED-luna_gpon.c.md sec 112. */
+/* One per-rate/lane analog bank of the table below: 22 registers at 4-byte stride from `base`. */
 #define SDS_ANA_RATE_BANK(base, v24, v28, v2c, v30, v38, v3c, v40, v48, v4c, v50)	\
 	{ (base) + 0x00, 0x00000f00 }, { (base) + 0x04, 0x0000b8c6 },	\
 	{ (base) + 0x08, 0x0000a112 }, { (base) + 0x0c, 0x00004280 },	\
@@ -3704,8 +3651,8 @@ id_done:
 	{ (base) + 0x48, (v48) }, { (base) + 0x4c, (v4c) },	\
 	{ (base) + 0x50, (v50) }, { (base) + 0x54, 0x0000f000 }
 
-/* One FIB (fiber optical front-end) bank: the same 17 { off, ...
- * dev/MEASURED-luna_gpon.c.md sec 113. */
+/* One FIB (fiber optical front-end) bank: the same 17 { off, val } pairs at 4-byte-register
+ * granularity from `base`. */
 #define SDS_FIB_BANK(base)							\
 	{ (base) + 0x00, 0x00001940 }, { (base) + 0x04, 0x00006109 },	\
 	{ (base) + 0x08, 0x0000e001 }, { (base) + 0x0c, 0x00003290 },	\
@@ -3717,8 +3664,7 @@ id_done:
 	{ (base) + 0x70, 0x000033fa }, { (base) + 0x74, 0x0000e46a },	\
 	{ (base) + 0x78, 0x0000071e }
 
-/* Full SerDes analog + WSDS configuration -- the operating ...
- * dev/MEASURED-luna_gpon.c.md sec 114. */
+/* Full SerDes analog + WSDS configuration -- the operating point an ONU runs at O5. */
 static const struct { u32 off; u32 val; } sds_analog_golden[] __initconst = {
 	/* WSDS analog front + digital RX-path config */
 	{ 0x22000, 0x00000805 }, { 0x22008, 0x0000ffff }, { 0x2201c, 0x0000ffff },
@@ -3790,28 +3736,25 @@ static const u32 fib_reg0_banks[] __initconst = {
 	0x22c00, 0x22c80, 0x22d00, 0x22d80,
 };
 
-/* Bring up the PON SerDes so the GPON MAC core gets its line ...
- * dev/MEASURED-luna_gpon.c.md sec 115. */
+/* Bring up the PON SerDes so the GPON MAC core gets its line clock and the receiver recovers the
+ * downstream bitstream. */
 static int gpon_serdes_init(void)	/* not __init: re-run on re-range from gpon_cdr_reset_worker */
 {
 	int i;
 
-	/* 1. Park CFG_SDS_MODE at the illegal/off value (0x1f) while ...
-	 * dev/MEASURED-luna_gpon.c.md sec 286. */
+	/* 1. */
 	sw_field(SDS_CFG, 4, 0, SDS_MODE_OFF);
 	sw_wr(WSDS_DIG_01, 0);				/* clear force-SDS dummy   */
 	sw_field(WSDS_DIG_00, 0, 0, 0);			/* STOP_CLK = 0            */
 
-	/* 2. Program the FULL analog block to the operational values ...
-	 * dev/MEASURED-luna_gpon.c.md sec 116. */
+	/* 2. */
 	for (i = 0; i < ARRAY_SIZE(sds_analog_golden); i++)
 		sw_wr(SDS(sds_analog_golden[i].off), sds_analog_golden[i].val);
 	for (i = 0; i < ARRAY_SIZE(fib_reg0_banks); i++)
 		sw_wr(SDS(fib_reg0_banks[i]),
 		      sw_rd(SDS(fib_reg0_banks[i])) & ~FIB_REG0_PDOWN);
 
-	/* 3. Pulse the SDS reset to latch the analog config. Stock ...
-	 * dev/MEASURED-luna_gpon.c.md sec 287. */
+	/* 3. */
 	if (serdes_sds_cfgrst)
 		sw_field(SW_SOFTWARE_RST, 7, 7, 1);	/* legacy CMD_SDS_CFG_RST_PS */
 	sw_field(SW_SOFTWARE_RST, 0, 0, 1);		/* CMD_SDS_RST_PS          */
@@ -3828,8 +3771,8 @@ static int gpon_serdes_init(void)	/* not __init: re-run on re-range from gpon_cd
 	sw_field(WSDS_DIG_1D, 15, 15, 1);		/* RX interface reset-B 1  */
 	sw_field(WSDS_DIG_1D, 16, 16, 1);		/* TX interface reset-B 1  */
 	mdelay(10);
-	/* ★ AND THIS RE-CLEAR TOO -- it is the one that UNDOES what ...
-	 * dev/MEASURED-luna_gpon.c.md sec 288. */
+	/* AND THIS RE-CLEAR TOO -- it is the one that UNDOES what the SDS reset just re-asserted,
+	 * so leaving it raw kept the optical front-end powered DOWN even after step 2 was fixed. */
 	for (i = 0; i < ARRAY_SIZE(fib_reg0_banks); i++)
 		sw_wr(SDS(fib_reg0_banks[i]),
 		      sw_rd(SDS(fib_reg0_banks[i])) & ~FIB_REG0_PDOWN);
@@ -3838,13 +3781,11 @@ static int gpon_serdes_init(void)	/* not __init: re-run on re-range from gpon_cd
 	 *    end drives it (a working unit reaches O5 with FRC_OPTIC_LOS=0). */
 	sw_field(WSDS_DIG_18, 12, 12, 1);		/* BEN_OE = 1              */
 	sw_field(WSDS_DIG_18, 15, 15, 0);		/* OPTIC_LOS_SEL_EPON = 0  */
-	/* Do NOT force optic_los. At O5 WSDS_DIG_18 = 0x1000 (no ...
-	 * dev/MEASURED-luna_gpon.c.md sec 289. */
+	/* Do NOT force optic_los. */
 	sw_field(WSDS_DIG_18, 14, 14, 0);		/* CFG_FRC_OPTIC_LOS = 0   */
 	sw_field(WSDS_DIG_18, 13, 13, 0);		/* CFG_FRCV_OPTIC_LOS = 0  */
 
-	/* 6. Arm the RX in the required order: enable the RX-CDR ...
-	 * dev/MEASURED-luna_gpon.c.md sec 290. */
+	/* 6. */
 	sw_field(SDS_ANA_COM_REG12, 14, 14, 0x1);	/* RX_SEL_CDR_AFEN = 1     */
 	mdelay(10);
 	sw_field(SDS_ANA_MISC_REG01, 7, 5, 0x1);	/* SPDSEL_VAL = GPON rate  */
@@ -3859,12 +3800,11 @@ static int gpon_serdes_init(void)	/* not __init: re-run on re-range from gpon_cd
 							 * 0; 0x2 mis-times the burst TX-disable
 							 * -> "Laser out". */
 	sw_field(WSDS_DIG_03, 3, 0, 0x0);		/* CFG_D2ANLOG_SEL = 0 (TX data path) */
-	/* FORCE_BEN (SDS 0x220e4) BEN_FORCE_MODE[0]=0: let the GTC ...
-	 * dev/MEASURED-luna_gpon.c.md sec 291. */
+	/* FORCE_BEN (SDS 0x220e4) BEN_FORCE_MODE[0]=0: let the GTC framer drive the burst-enable
+	 * (laser gate). */
 	sw_field(SDS(0x220e4), 0, 0, 0x0);
 
-	/* 6a-ModeV1. US-TX SerDes CMU/PLL and TX-LA-LDO -- the rev-A ...
-	 * dev/MEASURED-luna_gpon.c.md sec 117. */
+	/* 6a-ModeV1. */
 	if (serdes_modev1_tx) {
 		sw_wr(SDS(0x22588), 0x6df8);		/* SDS_ANA_COM_REG02 TX CMU/PLL */
 		sw_wr(SDS_ANA_COM_REG03, 0x8941);	/* SDS_ANA_COM_REG03 TX CMU (0x2258c) */
@@ -3876,19 +3816,16 @@ static int gpon_serdes_init(void)	/* not __init: re-run on re-range from gpon_cd
 			sw_rd(SDS_ANA_COM_REG08) & 0xffff, sw_rd(SDS(0x225e0)) & 0xffff, sw_rd(SDS(0x225e4)) & 0xffff);
 	}
 
-	/* 6b. TX DATA PATH -- route the digital US-framer data into ...
-	 * dev/MEASURED-luna_gpon.c.md sec 118. */
+	/* 6b. */
 	sw_field(SDS(0x220a8), 5, 4, serdes_tx_xtra ? 0x3 : 0x0);	/* WSDS_DIG_1E D2A interconnect (stock=0) */
 	sw_field(SDS(0x2281c), 14, 14, serdes_tx_xtra ? 0x1 : 0x0);	/* SDS_REG7 SP_CFG_NEG_CLKWR_A2D (stock=0) */
 	sw_field(SDS(0x22a30), 8, 8, serdes_tx_xtra ? 0x1 : 0x0);	/* SDS_EXT_REG12 SEP_CFG_NEG_CLKRD_D2A (stock=0) */
 
-	/* TX drive level: REG_TX_AMP=0x5, REG_TX_EMP=0x1, the rev-A ...
-	 * dev/MEASURED-luna_gpon.c.md sec 119. */
+	/* TX drive level: REG_TX_AMP=0x5, REG_TX_EMP=0x1, the rev-A drive this board requires. */
 	sw_field(SDS(0x225d8), 5, 3, 0x5);			/* SDS_ANA_COM_REG22 REG_TX_AMP = 0x5 */
 	sw_field(SDS(0x225d8), 2, 0, 0x1);			/* SDS_ANA_COM_REG22 REG_TX_EMP = 0x1 */
 
-	/* 7a. Force signal-detect on. RST_DONE is gated by ...
-	 * dev/MEASURED-luna_gpon.c.md sec 120. */
+	/* 7a. */
 	sw_field(SDS_ANA_MISC_REG02, 13, 13, 0x1);	/* signal-detect value=1   */
 	sw_field(SDS_ANA_MISC_REG02, 12, 12, 0x1);	/* force signal-detect     */
 	mdelay(10);
@@ -3898,23 +3835,21 @@ static int gpon_serdes_init(void)	/* not __init: re-run on re-range from gpon_cd
 	sw_field(SDS_CFG, 4, 0, SDS_MODE_GPON);
 	mdelay(50);
 
-	/* TX-interface reset-B re-sync: with the D2A mux + sample ...
-	 * dev/MEASURED-luna_gpon.c.md sec 121. */
+	/* TX-interface reset-B re-sync: with the D2A mux + sample clocks already set before
+	 * mode-entry (step 6b). */
 	sw_field(WSDS_DIG_1D, 16, 16, 0);
 	mdelay(2);
 	sw_field(WSDS_DIG_1D, 16, 16, 1);
 	mdelay(10);
 
-	/* SerDes CDR-lock pulse -- the stock CDR-reset our init ...
-	 * dev/MEASURED-luna_gpon.c.md sec 122. */
+	/* SerDes CDR-lock pulse -- the stock CDR-reset our init OMITTED. */
 	if (serdes_cdr_reset) {
 		u32 cdr = sw_rd(SDS_ANA_COM_REG12);
 
 		sw_wr(SDS_ANA_COM_REG12, cdr ^ BIT(15));
 		mdelay(10);
 		sw_wr(SDS_ANA_COM_REG12, cdr);
-		/* ★★ PRINT THE ADDRESS THAT WAS WRITTEN, NOT THE ONE THE 9602C
-		 * dev/MEASURED-luna_gpon.c.md sec 123. */
+		/* PRINT THE ADDRESS THAT WAS WRITTEN, NOT THE ONE THE 9602C */
 		pr_info("luna-gpon: serdesCdr_reset pulse (COM_REG12 @ 0x%05x bit15), restored=0x%08x\n",
 			SDS_ANA_COM_REG12, cdr);
 	}
@@ -3933,8 +3868,8 @@ static int gpon_serdes_init(void)	/* not __init: re-run on re-range from gpon_cd
 	return -ETIMEDOUT;
 }
 
-/* Stock rev-A GPON SerDes bring-up ORDER as observed from the ...
- * dev/MEASURED-luna_gpon.c.md sec 124. */
+/* Stock rev-A GPON SerDes bring-up ORDER as observed from the stock device, with OUR golden analog
+ * overlay applied in that order. */
 static int __init gpon_serdes_init_stock(void)
 {
 	/* offsets absent from our #define block - all confirmed via the chip register map */
@@ -3968,16 +3903,14 @@ static int __init gpon_serdes_init_stock(void)
 	sw_field(WSDS_DIG_03, 6, 4, 0x0);		/* CFG_TXDIS_SEL_DLY = 0   */
 	sw_field(WSDS_DIG_03, 3, 0, 0x0);		/* CFG_D2ANLOG_SEL   = 0   */
 
-	/* OUR golden analog overlay + fiber power-on, applied AFTER ...
-	 * dev/MEASURED-luna_gpon.c.md sec 125. */
+	/* OUR golden analog overlay + fiber power-on, applied AFTER */
 	for (i = 0; i < ARRAY_SIZE(sds_analog_golden); i++)
 		sw_wr(SDS(sds_analog_golden[i].off), sds_analog_golden[i].val);
 	for (i = 0; i < ARRAY_SIZE(fib_reg0_banks); i++)
 		sw_wr(SDS(fib_reg0_banks[i]),
 		      sw_rd(SDS(fib_reg0_banks[i])) & ~FIB_REG0_PDOWN);	/* fiber on */
 
-	/* stock step 6: the inlined rev-A bring-up analog config. --- ...
-	 * dev/MEASURED-luna_gpon.c.md sec 292. */
+	/* stock step 6: the inlined rev-A bring-up analog config. */
 	sw_wr(SDS_ANA_COM_REG02o, 0x6df8);	/* COM_REG02 (CMU/LDO/ISTANK) */
 	sw_wr(SDS_ANA_COM_REG03, 0x8941);	/* COM_REG03 (0x2258c)        */
 	sw_wr(SDS_ANA_COM_REG08, 0x0713);	/* COM_REG08 (0x225a0)        */
@@ -4050,8 +3983,7 @@ static int __init gpon_wait_rst_done(void)
 }
 
 #if IS_ENABLED(CONFIG_RTL9602C_ETH)	/* the RTL9602C Ethernet driver is the only caller */
-/* Faithful port of the stock all-module GPON datapath ...
- * dev/MEASURED-luna_gpon.c.md sec 126. */
+/* Faithful port of the stock all-module GPON datapath bring-up, in stock MODULE ORDER. */
 static unsigned int full_datapath_init = 1;
 module_param(full_datapath_init, uint, 0644);
 MODULE_PARM_DESC(full_datapath_init, "1=run the full datapath init on the quiescent switch (default), 0=legacy minimal init");
@@ -4059,15 +3991,14 @@ static unsigned int table_engine_ok;	/* 0: the operational VLAN setup (our Ether
 module_param(table_engine_ok, uint, 0644);
 MODULE_PARM_DESC(table_engine_ok, "1=also run the L2 LUT clear + VLAN-enable table-engine steps (risky), 0=field-writes only");
 #endif
-/* "harmful write" hypothesis: stock NEVER writes the US-NIC ...
- * dev/MEASURED-luna_gpon.c.md sec 127. */
+/* "harmful write" hypothesis: stock NEVER writes the US-NIC region (0x1bf04xxx) or these PON-IP
+ * speculative regs from the CPU */
 static unsigned int usnic_strip;	/* 0 = KEEP the US-NIC writes: live-stock same-board diff shows stock HAS
 					 * MOCIR 0x2170/0x2174=0x1ffff etc. set, so stripping them DIVERGED from
 					 * stock (the "stock never writes these" hypothesis was wrong; live = truth). */
 module_param(usnic_strip, uint, 0644);
 MODULE_PARM_DESC(usnic_strip, "1=skip the speculative non-stock US-NIC writes (strip test), 0=keep them (match stock)");
-/* Faithful port of the stock PON-MAC GPON mode-set branch as ...
- * dev/MEASURED-luna_gpon.c.md sec 293. */
+/* Faithful port of the stock PON-MAC GPON mode-set branch as ONE ordered block at O5. */
 static unsigned int ponmac_modeset = 1;	/* MUST be 1: the classify block and GMII
 					 * re-latch at O5 are what make the GEM-US engine latch
 					 * the GEM_US_PORT_MAP write. Without it the engine latches
@@ -4076,22 +4007,21 @@ static unsigned int ponmac_modeset = 1;	/* MUST be 1: the classify block and GMI
 module_param(ponmac_modeset, uint, 0644);
 MODULE_PARM_DESC(ponmac_modeset, "1=stock-ordered GPON mode_set classify block + GMII re-latch at O5");
 
-/* finding 3 (2026-06-13): stock fires the US-NIC GMII_RX_EN ...
- * dev/MEASURED-luna_gpon.c.md sec 128. */
+/* finding 3 (2026-06-13): stock fires the US-NIC GMII_RX_EN latch edge ONCE, at O5, AFTER the
+ * COMPLETE OMCC provisioning (classify triple + the US scheduler flow2queue binding). */
 static unsigned int relatch_us = 1;
 module_param(relatch_us, uint, 0644);
 MODULE_PARM_DESC(relatch_us, "1=re-pulse US-NIC GMII_RX_EN edge after the scheduler binding (finding 3)");
 static unsigned int serdes_recommit;	/* 0 = OFF: a full SDS re-commit (CMD_SDS_RST_PS) at O5 DROPS the locked DS framer (omcirx->0, DS dead) — DISPROVEN destructive. */
 module_param(serdes_recommit, uint, 0644);
 MODULE_PARM_DESC(serdes_recommit, "1=also re-commit SerDes inside the O5 mode_set block (risky; gate separately)");
-/* PON_GEN_PIR_DROP (bit18 of PON_SCH_CTRL 0x2194). Default 0 ...
- * dev/MEASURED-luna_gpon.c.md sec 129. */
+/* PON_GEN_PIR_DROP (bit18 of PON_SCH_CTRL 0x2194). */
 static unsigned int pir_drop;
 module_param(pir_drop, uint, 0644);
 MODULE_PARM_DESC(pir_drop, "PON_GEN_PIR_DROP bit18@0x2194: 0=rev-A erratum clear (default, drains T-CONT16), 1=set");
 
-/* sch_ctrl_stock: write PON_SCH_CTRL to the EXACT value ...
- * dev/MEASURED-luna_gpon.c.md sec 130. */
+/* sch_ctrl_stock: write PON_SCH_CTRL to the EXACT value measured on LIVE STOCK (0x00066000) instead
+ * of only field-poking bit18 -- PON_GEN_PIR_DROP=1, METER_OP=1, PON_WFQ_BURSTSIZE=0x6000. */
 static bool sch_ctrl_stock = true;
 module_param(sch_ctrl_stock, bool, 0644);
 MODULE_PARM_DESC(sch_ctrl_stock, "1=write PON_SCH_CTRL 0x2194=0x66000 verbatim from live stock (PIR_DROP+METER_OP+WFQ_BURSTSIZE); 0=legacy bit18-only (default on)");
@@ -4102,26 +4032,25 @@ MODULE_PARM_DESC(sch_ctrl_stock, "1=write PON_SCH_CTRL 0x2194=0x66000 verbatim f
 static bool dbru_blksize = true;
 module_param(dbru_blksize, bool, 0644);
 MODULE_PARM_DESC(dbru_blksize, "1=write DPRU_RPT_PRD 0x2568=0x3002 (DBA_BLKSIZE=48, DBRu report divisor; default on)");
-/* Re-issue SIDVALID after the T-CONT queue-add arm -- the ...
- * dev/MEASURED-luna_gpon.c.md sec 131. */
+/* Re-issue SIDVALID after the T-CONT queue-add arm -- the post-arm re-write this driver had
+ * omitted. */
 static bool sidvalid_last = true;
 module_param(sidvalid_last, bool, 0644);
 MODULE_PARM_DESC(sidvalid_last, "1=re-issue SIDVALID[64] after the T-CONT-16 arm (stock queue_add tail does this; we had omitted it) (default on)");
-/* Bind the OMCC Alloc-ID to a SECOND T-CONT as well. ... -- dev/MEASURED-luna_gpon.c.md sec 294. */
+/* Bind the OMCC Alloc-ID to a SECOND T-CONT as well. */
 static bool omcc_alt_bind;
 module_param(omcc_alt_bind, bool, 0644);
 MODULE_PARM_DESC(omcc_alt_bind, "1=also bind the OMCC alloc to T-CONT 1 (non-stock double-bind that makes the DBRu report the empty T-CONT; default off = stock one-T-CONT-per-alloc)");
-/* Re-assert AUTO_PROC_SSTART (US_PROC_MODE 0x5200 bit0) at ...
- * dev/MEASURED-luna_gpon.c.md sec 132. */
+/* Re-assert AUTO_PROC_SSTART (US_PROC_MODE 0x5200 bit0) at O5. */
 static bool o5_sstart = true;
 module_param(o5_sstart, bool, 0644);
 MODULE_PARM_DESC(o5_sstart, "1=re-assert AUTO_PROC_SSTART (0x5200 bit0) at O5 so the HW starts the US burst on each grant (default on)");
-/* Re-arm the GEM-US US-feed run-state with the FULL WSDS ...
- * dev/MEASURED-luna_gpon.c.md sec 295. */
+/* Re-arm the GEM-US US-feed run-state with the FULL WSDS GPON-datapath reset-B edge (WSDS_DIG_00
+ * 0x22030 bit10) right after the O3 TX-PLL relock — the one edge the O5-light re-arm omits. */
 static bool o3_feed_reset;
 module_param(o3_feed_reset, bool, 0644);
 MODULE_PARM_DESC(o3_feed_reset, "1=pulse WSDS GPON datapath reset-B + light feed re-arm after the O3 TX-PLL relock to un-park the GEM-US framer (default off; risks DS lock)");
-/* Per-tick US-feed re-arm at O5. DEFAULT OFF since ... -- dev/MEASURED-luna_gpon.c.md sec 133. */
+/* Per-tick US-feed re-arm at O5. */
 static bool feed_rekick;
 module_param(feed_rekick, bool, 0644);
 MODULE_PARM_DESC(feed_rekick, "1=per-tick US-feed FIFO re-arm at O5 (DEFAULT OFF: the per-tick GMII edge truncates in-flight US bursts + kills sustained WAN data; opt-in diagnostic only)");
@@ -4133,8 +4062,7 @@ static bool force_idle;
 module_param(force_idle, bool, 0644);
 MODULE_PARM_DESC(force_idle, "1=set FS_GEM_IDLE (0x6020 bit31) to force idle-GEM on grants -- bisection diagnostic (default off, stock=0)");
 
-/* us_intr_svc: service (read-to-clear) the upstream GPON ...
- * dev/MEASURED-luna_gpon.c.md sec 134. */
+/* us_intr_svc: service (read-to-clear) the upstream GPON interrupt DELTA latches each O5 tick. */
 static bool us_intr_svc;
 module_param(us_intr_svc, bool, 0644);
 MODULE_PARM_DESC(us_intr_svc, "1=read-to-clear the US GPON interrupt deltas (0x5000/0x5008/0x6000/0x6008) each O5 tick (default off)");
@@ -4149,8 +4077,7 @@ MODULE_PARM_DESC(us_intr_svc, "1=read-to-clear the US GPON interrupt deltas (0x5
 
 static bool tbl_ok = true;
 
-/* The SWCORE table engine's pace for gpon_ind_poll(). 1 us ...
- * dev/MEASURED-luna_gpon.c.md sec 135. */
+/* The SWCORE table engine's pace for gpon_ind_poll(). */
 static void tbl_pause(void)
 {
 	static unsigned int spins;
@@ -4162,8 +4089,7 @@ static void tbl_pause(void)
 
 static void tbl_wait(void)
 {
-	/* The budget is 2 ms, not 16 ms, and it cost this board every ...
-	 * dev/MEASURED-luna_gpon.c.md sec 136. */
+	/* The budget is 2 ms, not 16 ms, and it cost this board every boot (measured 2026-08-27). */
 	if (gpon_ind_poll(&sw_io, reg_make(TBL_STS_OFF), TBL_BUSY_BIT,
 			  TBL_WAIT_TRIES, tbl_pause) < 0)
 		tbl_ok = false;		/* engine wedged / wrong encoding: stop */
@@ -4195,8 +4121,8 @@ void rtl9602c_datapath_tables_init(void)
 	void __iomem *sw_en = SOC_SW_ENABLE;
 	int port, idx;
 
-	/* This is EXPORTED and the caller is another driver, so it ...
-	 * dev/MEASURED-luna_gpon.c.md sec 137. */
+	/* This is EXPORTED and the caller is another driver, so it must not assume this one probed
+	 * (measured 2026-08-27). */
 	if (!swcore_base) {
 		pr_warn_once("luna-gpon: datapath_tables_init called before this driver probed (swcore_base is NULL) -- skipped; the switch fabric is NOT initialised\n");
 		return;
@@ -4227,8 +4153,7 @@ void rtl9602c_datapath_tables_init(void)
 	sw_field(WRAP_GPHY_MISC, 0, 0, 1);			/* PATCH_PHY_DONE        */
 	sw_field(CFG_UNHIOL, 0, 0, 1);			/* CFG_UNHIOL IPG_COMP   */
 	sw_field(SW_P_MISC_PORT(swc->sw, swc->sw->cpu_port), 2, 2, 1);	/* P_MISC[CPU] RX_SPC */
-	/* The ACCEPT_MAX_LEN half is closed, and only on the die that ...
-	 * dev/MEASURED-luna_gpon.c.md sec 138. */
+	/* The ACCEPT_MAX_LEN half is closed, and only on the die that was READ (2026-09-09). */
 	for (port = 0; port <= swc->amax_last_port; port++)
 		sw_field(ACCEPT_MAX_LEN_CTRL + port * 4, swc->amax_msb, 0,
 			 (swc->amax_pon_val && port == swc->sw->pon_port)
@@ -4239,10 +4164,9 @@ void rtl9602c_datapath_tables_init(void)
 		sw_field(ACCEPT_MAX_LEN_CTRL + swc->sw->pon_port * 4,
 			 swc->amax_msb, 0, swc->amax_pon_val);
 
-	/* 2) l2_init: per-port action defaults (FORWARD). NOTE: a ...
-	 * dev/MEASURED-luna_gpon.c.md sec 296. */
+	/* 2) l2_init: per-port action defaults (FORWARD). */
 	sw_field(SW_LUT_CFG, 22, 22, 1);			/* LUT LINKDOWN_AGEOUT   */
-	/* ★★★ THE BINARY CAM, WHICH WE WERE LEAVING DISABLED BY INHERITANCE.
+	/* THE BINARY CAM, WHICH WE WERE LEAVING DISABLED BY INHERITANCE.
 	 * sw_field() is a read-modify-write that names ONE bit, so every bit this
 	 * init never mentions keeps whatever reset or U-Boot left -- and BCAM_DIS
 	 * arrives SET. Stock clears it: a same-day differential on this board reads
@@ -4314,11 +4238,9 @@ void rtl9602c_datapath_tables_init(void)
 	sw_field(OAM_CTRL_0, 2, 0, 0);
 	sw_field(QOS_UNI_TRAP_PRI_CTRL, 0, 0, 0);
 
-	/* 7) classification setup: CF_CFG = the EXACT ...
-	 * dev/MEASURED-luna_gpon.c.md sec 139. */
+	/* 7) classification setup: CF_CFG = the EXACT live-working-stock value 0x1d009. */
 	sw_wr(CF_CFG, 0x0001d009u);
-	/* Port isolation + BUM-flood masks to the live-stock values ...
-	 * dev/MEASURED-luna_gpon.c.md sec 140. */
+	/* Port isolation + BUM-flood masks to the live-stock values (we had 0x3fffff / 0x0b */
 	sw_wr(SW_PISO_PORT + 0 * SW_PISO_PORT_STRIDE, 0x000ff9ffu);
 	sw_wr(SW_PISO_PORT + 1 * SW_PISO_PORT_STRIDE, 0x000ff9ffu);
 	sw_wr(SW_PISO_PORT + 2 * SW_PISO_PORT_STRIDE, 0x000ff9ffu);
@@ -4328,8 +4250,8 @@ void rtl9602c_datapath_tables_init(void)
 	/* 8) ponmac_init: PON-IP scheduler + OMCI egress steering */
 	sw_field(DYNGASP_CTRL, 3, 3, 1);			/* DYNGASP_CMP_INV, bit 3 on all three dies */
 	if (serdes_stock_analog) {
-		/* Match live-stock post-reset SDS_ANA: REG01 (0x22584)=0x73a4 ...
-		 * dev/MEASURED-luna_gpon.c.md sec 141. */
+		/* Match live-stock post-reset SDS_ANA: REG01 (0x22584)=0x73a4 (BEN_TTL_OUT bit14=1,
+		 * BENLA_LDOVREF[0]=0) + REG11 (0x225ac) RX_FILT_CONFIG=0. */
 		sw_field(SDS(0x22584), 14, 14, 1);		/* REG01 REG_BEN_TTL_OUT = 1 (stock 0x73a4) */
 		sw_field(SDS(0x22584),  0,  0, 0);		/* REG01 BENLA_LDOVREF[0] = 0 (stock) */
 		sw_field(SDS(0x225ac),  7,  0, 0);		/* REG11 RX_FILT_CONFIG = 0 (stock)   */
@@ -4349,8 +4271,7 @@ void rtl9602c_datapath_tables_init(void)
 		pi_field(PI_PON_QID_CIR_RATE + idx * PI_QID_RATE_STRIDE, 31, 0, 0);	/* QID_CIR_RATE = 0      */
 	}
 	sw_field(PON_TRAP_CFG, 2, 0, 7);			/* PON_TRAP_CFG OMCI_MPCP_PRIORITY=7 -> steer OMCI egress to PON queue 7 */
-	/* PIR_DROP (0x2194 bit18) is cleared for rev-A above ...
-	 * dev/MEASURED-luna_gpon.c.md sec 297. */
+	/* PIR_DROP (0x2194 bit18) is cleared for rev-A above (pir_drop param, default 0). */
 	sw_field(SW_P_MISC_PORT(swc->sw, swc->sw->pon_port), 2, 2, 1);	/* P_MISC[PON] RX_SPC */
 	sw_field(SW_P_MISC_PORT(swc->sw, swc->sw->cpu_port), 2, 2, 1);	/* P_MISC[CPU] RX_SPC */
 
@@ -4359,8 +4280,7 @@ void rtl9602c_datapath_tables_init(void)
 EXPORT_SYMBOL(rtl9602c_datapath_tables_init);
 #endif
 
-/* Configure the PON packet datapath (PON-IP) for GPON before ...
- * dev/MEASURED-luna_gpon.c.md sec 142. */
+/* Configure the PON packet datapath (PON-IP) for GPON before the MAC reset. */
 /* The US and DS packet pools may be RESERVED by the board (DT memory-region,
  * US then DS) instead of allocated: the 32 MB X100DG's stock keeps both at the
  * two holes of its memory map (MSTBASE_US 0x01eff000, MSTBASE_DS 0x016ff000,
@@ -4411,8 +4331,7 @@ void gpon_pbo_init(void)
 		pi_field(PI_PONIP_CTL_US, 0, 0, 0);		/* CFG_PBUF_EN = 0        */
 		pi_field(PI_PONIP_CTL_DS, 0, 0, 0);
 
-		/* 2. Descriptor accounting (128B pages). US uses a DRAM ...
-		 * dev/MEASURED-luna_gpon.c.md sec 144. */
+		/* 2. */
 		{
 			static unsigned long us_pool;
 
@@ -4449,7 +4368,7 @@ void gpon_pbo_init(void)
 				pi_wr(PI_DSCRUNOUT_DS, swc->ds_dscrunout);
 				ds_dram_geometry = true;
 			} else {
-				/* ★ NO POOL ⇒ KEEP THE SMALL SRAM GEOMETRY. Writing the
+				/* NO POOL ⇒ KEEP THE SMALL SRAM GEOMETRY. Writing the
 				 * DRAM-scale page counts with no pool behind them would
 				 * point the PBO at physical address 0. */
 				pr_warn("luna-gpon: DS PBO DRAM pool alloc failed; DS stays SRAM-only and DS OMCI may be dropped\n");
@@ -4461,8 +4380,7 @@ void gpon_pbo_init(void)
 		}
 	}
 
-	/* PBO backpressure thresholds (SRAM-only, 128B pages). ...
-	 * dev/MEASURED-luna_gpon.c.md sec 145. */
+	/* PBO backpressure thresholds (SRAM-only, 128B pages). */
 	pi_field(PI_PON_SID_STOP_TH, 12, 0, 0x1f30);
 	pi_field(PI_PON_SID_GLB_TH, 28, 16, 0x1ee0);
 	pi_field(PI_PON_SID_GLB_TH, 12, 0, 0x1e40);
@@ -4511,8 +4429,7 @@ void gpon_pbo_init(void)
 	pi_field(PI_IO_CMD_1_DS, 1, 0, ds_page_size);
 	pi_field(PI_IO_CMD_1_DS, 27, 27, 1);		/* PRECISE_DMA_EN — DS precise/aligned DMA transfers; the O5 DS IO_CMD_1 value is 0x08000000. Without it the DS RX DMA never lands a frame, so filled stays 0. */
 
-	/* 5. PONNIC datapath: almost-full RX backpressure + TX ...
-	 * dev/MEASURED-luna_gpon.c.md sec 146. */
+	/* 5. */
 	pi_field(PI_PROBE_SELECT_US, 7, 5, 2);		/* R_DBG_FUNC_SEL=010b => reg 0x40 */
 	pi_field(PI_CFG_US, 26, 26, 1);			/* E_EN_RFF_AFULL         */
 	pi_field(PI_CFG_US, 17, 17, 1);			/* EN_TX_STOP             */
@@ -4527,8 +4444,7 @@ void gpon_pbo_init(void)
 	 * fires (and the GMAC only accepts the on-wire cpu-tag) when this SID = 64. Reset
 	 * default is 0x40 but the pbo MAC reset can clear it; set it explicitly. */
 	pi_field(PI_CFG_DS, 6, 0, GPON_OMCC_FLOW);	/* RX_SID = this chip's OMCC SID */
-	/* CFG_US[6:0] = RX_SID for the US-NIC, symmetric to the DS ...
-	 * dev/MEASURED-luna_gpon.c.md sec 147. */
+	/* CFG_US[6:0] = RX_SID for the US-NIC, symmetric to the DS stamp above. */
 	pi_field(PI_CFG_US, 6, 0, GPON_OMCC_FLOW);	/* US-NIC RX_SID = this chip's OMCC SID */
 
 	/* 6. PONNIC TX framing (IFG, preamble, padding) + RX accept-CRC-error. */
@@ -4541,32 +4457,27 @@ void gpon_pbo_init(void)
 	pi_field(PI_TX_CFG_DS, 0, 0, 1);
 	pi_field(PI_RX_CFG_DS, 5, 5, 1);
 
-	/* 7. Enable upstream and downstream packet buffers. (The O5 ...
-	 * dev/MEASURED-luna_gpon.c.md sec 148. */
+	/* 7. */
 	if (!keep_pool) {
 		pi_field(PI_PONIP_CTL_US, 0, 0, READ_ONCE(luna_activation_ready));
 		pi_field(PI_PONIP_CTL_DS, 0, 0, 1);
 	}
 	pi_field(PI_PONIP_CTL_DS, 7, 7, 1);		/* CFG_TX_PAUSE low bit -> O5 value 0x81 (DS buffer release; safe now thresholds bound the buffer) */
 
-	/* 8. Enable the full downstream PONNIC DMA drain (LAST — ...
-	 * dev/MEASURED-luna_gpon.c.md sec 149. */
+	/* 8. */
 	pi_wr(PI_MEDIA_STS_DS, 0x106e8400u);
 	pi_wr(PI_IO_CMD_0_DS, 0x90081070u);
 
-	/* PON-IP DS-NIC drain config. A live stock ONU online and ...
-	 * dev/MEASURED-luna_gpon.c.md sec 150. */
+	/* PON-IP DS-NIC drain config. */
 	pi_wr(PI_PROBE_SELECT_DS, 0x00000040u);
 	pi_wr(PI_DS_NIC_CFG_D404, 0x11100348u);
 	pi_wr(PI_CONFIG_CLK_DS, 0x00000040u);
 
-	/* 9. US-NIC GMII enable — the VERY LAST write, after the ...
-	 * dev/MEASURED-luna_gpon.c.md sec 151. */
+	/* 9. */
 	if (!usnic_strip)
 		pi_wr(PI_MEDIA_STS_US, 0x106e8400u);	/* stock NEVER writes 0x1bf04058 */
 
-	/* Pre-arm the OMCC classification BEFORE the GMII_RX_EN latch ...
-	 * dev/MEASURED-luna_gpon.c.md sec 152. */
+	/* Pre-arm the OMCC classification BEFORE the GMII_RX_EN latch edge below. */
 	{
 		unsigned int f = GPON_OMCC_FLOW;
 		unsigned int q2_lsb = (f % 4u) * 7u;	/* SID2QID: 7 bits, 4/word  */
@@ -4576,28 +4487,28 @@ void gpon_pbo_init(void)
 			 q2_lsb + 6u, q2_lsb, GPON_OMCC_PHYS_QID & 0x7f);
 		pi_field(PI_PON_SIDVALID + (f / 32u) * 4u, v_bit, v_bit, 1);
 	}
-	/* PON_OMCI_CFG[6:0] = OMCC SID 64 — the THIRD member of the ...
-	 * dev/MEASURED-luna_gpon.c.md sec 153. */
+	/* PON_OMCI_CFG[6:0] = OMCC SID 64 — the THIRD member of the US-NIC ingress classification
+	 * triple (SID2QID + SIDVALID + OMCI_CFG). */
 	pi_field(PI_PON_OMCI_CFG, 6, 0, GPON_OMCC_FLOW);	/* [6:0] = this chip's OMCC SID */
 
 	/* Data remains inhibited after a global NIC/PBO reset. The accepted OMCI
 	 * owner retires any old queue and applies its selected qid on the timer. */
 	pi_field(PI_PON_SIDVALID, GPON_DATA_FLOW, GPON_DATA_FLOW, 0);
 
-	/* MOCIR force-mode (stock QoS init): PON-IP 0x2170 ...
-	 * dev/MEASURED-luna_gpon.c.md sec 298. */
+	/* MOCIR force-mode (stock QoS init): PON-IP 0x2170 MOCIR_FRC_MD=0x1FFFF, 0x2174
+	 * MOCIR_FRC_VAL=0x1FFFF. */
 	if (!usnic_strip) {
 		pi_wr(PI_MOCIR_FRC_MD, 0x0001ffffu);	/* MOCIR_FRC_MD  = 0x1FFFF (all flows forced)   */
 		pi_wr(PI_MOCIR_FRC_VAL, 0x0001ffffu);	/* MOCIR_FRC_VAL = 0x1FFFF (forced CIR = max)   */
 	}
 
-	/* Stock PON-MAC US-NIC datapath credit/threshold cluster, ...
-	 * dev/MEASURED-luna_gpon.c.md sec 154. */
+	/* Stock PON-MAC US-NIC datapath credit/threshold cluster, pinned to the EXACT runtime
+	 * values read from the live stock ONU at O5. */
 	if (!usnic_strip) {
 		pi_wr(PI_PON_BW_THRES, 0x00050005u);	/* PON US-NIC IP-status/BW threshold (reg924, 5+5)  */
 		pi_wr(PI_PON_US_FIFO_CTL, 0x00000013u);	/* US-NIC datapath cfg                              */
-		/* PONIP_DBG_CTRL_US MUST be 0x00086000 to match live stock: ...
-		 * dev/MEASURED-luna_gpon.c.md sec 155. */
+		/* PONIP_DBG_CTRL_US MUST be 0x00086000 to match live stock: bit19 DBG_IGNORE_TAG =
+		 * 1 -- strip the CPU tag from US frames BEFORE the PBO encapsulates them into GEM. */
 		pi_wr(PI_PONIP_DBG_CTRL_US, 0x00086000u);	/* stock value (DBG_IGNORE_TAG=1) */
 		if (dbru_blksize)
 			pi_wr(PI_GPON_DPRU_RPT_PRD, 0x00003002u);	/* DPRU_RPT_PRD: DBA_BLKSIZE=48 plus report period 2,
@@ -4690,8 +4601,8 @@ MODULE_PARM_DESC(o5_feed_rearm,
 static u32 gpon_us_feed_rearm_cnt;	/* count of US-feed re-arms (pre-FSM + O5), shown in /proc/gpon */
 static u32 gpon_us_intr_svc_cnt;	/* count of US-intr delta reads that found a latched event (us_intr_svc) */
 
-/* Faithful re-express of the working firmware's GPON datapath ...
- * dev/MEASURED-luna_gpon.c.md sec 156. */
+/* Faithful re-express of the working firmware's GPON datapath soft-reset, run as the LAST step of
+ * device initialisation: a soft-reset EDGE on WSDS_DIG_00 bit10, then a full PBO / US-feed re-arm. */
 static void gpon_us_feed_rearm(void)
 {
 	if (!READ_ONCE(luna_activation_ready))
@@ -4704,8 +4615,9 @@ static void gpon_us_feed_rearm(void)
 		gpon_us_feed_rearm_cnt);
 }
 
-/* Softirq-safe US-feed FIFO re-arm: the pi_* feed writes of ...
- * dev/MEASURED-luna_gpon.c.md sec 157. */
+/* Softirq-safe US-feed FIFO re-arm: the pi_* feed writes of gpon_pbo_init WITHOUT the pool alloc /
+ * PONIC_INITRDY poll / WSDS soft-reset — so it is safe in the FSM timer AND keeps the DS lock at
+ * O5. */
 static void gpon_us_feed_rearm_light(void)
 {
 	if (!READ_ONCE(luna_activation_ready))
@@ -4725,8 +4637,7 @@ static void gpon_us_feed_rearm_light(void)
 			gpon_us_feed_rearm_cnt);
 }
 
-/* The O3 post-relock feed un-park, in ONE place. The TX-CMU ...
- * dev/MEASURED-luna_gpon.c.md sec 158. */
+/* The O3 post-relock feed un-park, in ONE place. */
 static void gpon_o3_feed_unpark(void)
 {
 	sw_field(WSDS_DIG_00, 10, 10, 0);
@@ -4883,13 +4794,13 @@ static int swdump_proc_show(struct seq_file *s, void *v)
 {
 	static const u32 sw[][2] = {		/* offsets into swcore_base (phys 0x1b000000) */
 		{0x00000, 0x000fc},
-		/* ★ 0x00100..0x002fc: the three per-port ABILITY arrays ...
-		 * dev/MEASURED-luna_gpon.c.md sec 159. */
+		/* 0x00100..0x002fc: the three per-port ABILITY arrays (FORCE_P_ABLTY 0x198 |
+		 * P_ABLTY 0x1b8 | ABLTY_FORCE_MODE 0x1dc), SDS_CFG (0x200 on the RTL9603CVD) and
+		 * SDS_FIB_STATUS (0x214). */
 		{0x00100, 0x002fc},
 		{0x1c000, 0x1c0fc}, {0x20800, 0x2083c},
 		{0x20c00, 0x20c3c}, {0x23000, 0x230fc}, {0x27000, 0x2703c},
-		/* The registers this driver writes and COULD NOT READ BACK. ...
-		 * dev/MEASURED-luna_gpon.c.md sec 160. */
+		/* The registers this driver writes and COULD NOT READ BACK. */
 		{0x11000, 0x1104c},	/* ACCEPT_MAX_LEN_CTRL, every die + its ports  */
 		{0x110e0, 0x111fc},	/* PON_TRAP_CFG: 0x110ec / 0x111f8 / 0x11144   */
 		{0x12000, 0x1200c},	/* TBL_CTRL_OFF / TBL_WRDATA_OFF               */
@@ -4898,8 +4809,8 @@ static int swdump_proc_show(struct seq_file *s, void *v)
 		{0x1e000, 0x1e05c},	/* LED_MODE_SEL .. LED_PARA_EN + LED_DATA_CFG  */
 		{0x23100, 0x2311c},	/* CFG_UNHIOL on the 9607C                     */
 		{0x2d890, 0x2d8bc},	/* SW_SCH_WFQ_TKN_CTRL, SW_LINE_RATE_2500M     */
-		/* SW_P_MISC_PORT is base 0x20004 + port * macpp_stride and ...
-		 * dev/MEASURED-luna_gpon.c.md sec 161. */
+		/* SW_P_MISC_PORT is base 0x20004 + port * macpp_stride and BOTH halves are per
+		 * chip. */
 		{0x13000, 0x1300c},	/* VLAN_PORT_ACCEPT_FRAME_TYPE/INGRESS/CTRL   */
 		{0x17000, 0x1700c},	/* SW_LUT_CFG, SW_LUT_AGEOUT_CTRL             */
 		{0x20400, 0x20430},	/* P_MISC[4] -- the RTL9603CVD's PON          */
@@ -4907,18 +4818,17 @@ static int swdump_proc_show(struct seq_file *s, void *v)
 		{0x20900, 0x20930},	/* P_MISC[9] -- the RTL9607C's CPU            */
 		{0x25000, 0x2500c},	/* SW_METER_TB_CTRL                           */
 		{0x2a000, 0x2a024},	/* SW_VLAN_EGRESS_TAG + 4*port, ports 0..9    */
-		/* The RTL9603CVD PON SerDes page: 0x022xxx on the RTL9602C, ...
-		 * dev/MEASURED-luna_gpon.c.md sec 162. */
+		/* The RTL9603CVD PON SerDes page: 0x022xxx on the RTL9602C, 0x040xxx here
+		 * (+0x1e000), which is the offset error that kept the GTC in reset. */
 	};
-	/* The GPON MAC / GTC block, through its OWN accessor. A range ...
-	 * dev/MEASURED-luna_gpon.c.md sec 163. */
+	/* The GPON MAC / GTC block, through its OWN accessor. */
 	static const u32 gt[][2] = {		/* offsets into gpon_base (phys 0x1b700000) */
 		{GPON_GTC_DS_PLOAM_MSG, 0x010c4}, {GPON_GTC_DS_MISC_CNTR_BIP_ERR_BLK, 0x011c8},
 		{GPON_GTC_DS_TRAFFIC_CFG, 0x015fc}, {GPON_BWMAP_DATA, 0x027fc},
 		{0x04280, 0x042a8}, {GPON_GTC_US_BOH_DATA, 0x050ac},
 		{GPON_GTC_US_PLOAM_DATA, 0x05100}, {GPON_GEM_US_PORT_MAP, 0x065fc},
-		/* swdump_readback_guard.py scanned only sw_field/sw_wr while ...
-		 * dev/MEASURED-luna_gpon.c.md sec 164. */
+		/* swdump_readback_guard.py scanned only sw_field/sw_wr while its COVERAGE table
+		 * already included this gt[] block, so its headline "WRITTEN BLIND. */
 		{GPON_RESET, 0x00014}, {GPON_GTC_DS_INTR_MASK, 0x01080}, {GPON_GTC_DS_TDM_PTI, 0x01208},
 		{GPON_BWMAP_CTRL, GPON_BWMAP_CTRL}, {0x03010, 0x03024}, {GPON_GEM_DS_MISC_IND, 0x04098},
 		{GPON_GTC_US_ONU_ID, 0x05054}, {GPON_GTC_US_PLOAM_IND, GPON_GTC_US_PLOAM_IND}, {0x05140, 0x05140},
@@ -4927,8 +4837,8 @@ static int swdump_proc_show(struct seq_file *s, void *v)
 	};
 	static const u32 gm[][2] = {		/* absolute phys (separate ioremap) */
 		{0x18012000, 0x180120fc}, {0x18013400, 0x180134fc},
-		/* The PCIe host controller, so its link state can be COMPARED ...
-		 * dev/MEASURED-luna_gpon.c.md sec 165. */
+		/* The PCIe host controller, so its link state can be COMPARED with stock instead of
+		 * interpreted. */
 		/* ⚠⚠ THIS SPAN STOPPED ONE PAGE SHORT OF THE ENGINE, and the page
 		 * it did cover is the EMPTY one.  MEASURED 2026-09-16 on two
 		 * independent stock captures of the RTL9603CVD: the NAPT control
@@ -4947,8 +4857,7 @@ static int swdump_proc_show(struct seq_file *s, void *v)
 		{0x18b01000, 0x18b0101c},	/* HOSTEXT: 0x008 = LTSSM enable	*/
 		{0x18000040, 0x1800005c},	/* SOC_PINMUX at 0x4c		*/
 	};
-	/* The extra spans are PER DIE, and this set is the ...
-	 * dev/MEASURED-luna_gpon.c.md sec 166. */
+	/* The extra spans are PER DIE, and this set is the RTL9603CVD's. */
 	static const u32 xsw9603[][2] = {	/* extra SWCORE spans, RTL9603CVD only */
 		{0x10000, 0x1000c},	/*   4  MODEL_NAME_INFO/CHIP_INFO */
 		{0x11058, 0x110c0},	/*  27  OUTPUT_DROP_CFG/OUTPUT_DROP_EN */
@@ -5101,8 +5010,7 @@ static int swdump_proc_show(struct seq_file *s, void *v)
 		nxgt = (int)ARRAY_SIZE(xgt9603);
 	}
 
-	/* The dump declares its own COVERAGE first. Words are ...
-	 * dev/MEASURED-luna_gpon.c.md sec 167. */
+	/* The dump declares its own COVERAGE first. */
 	for (r = 0; r < (int)ARRAY_SIZE(sw); r++)
 		seq_printf(s, "#cover 0x%08x 0x%08x\n",
 			   0x1b000000u + sw[r][0], 0x1b000000u + sw[r][1]);
@@ -5121,8 +5029,7 @@ static int swdump_proc_show(struct seq_file *s, void *v)
 	seq_printf(s, "#cover 0x%08x 0x%08x\n",
 		   0x1b000000u + SDS(0x22000), 0x1b000000u + SDS(0x22ffc));
 
-	/* The SerDes page is per chip, so its range must be DERIVED. ...
-	 * dev/MEASURED-luna_gpon.c.md sec 168. */
+	/* The SerDes page is per chip, so its range must be DERIVED. */
 	for (off = SDS(0x22000); off <= SDS(0x22ffc); off += 4)
 		seq_printf(s, "0x%08x %08x\n", 0x1b000000u + off, sw_rd(off));
 
@@ -5219,7 +5126,7 @@ static int luna_alloc_cam_write(u32 tcont, u16 alloc)
 	return luna_cam_xact(LUNA_CAM_ALLOC, GPON_GTC_CAM_OP_WRITE, tcont, &alloc, NULL);
 }
 
-/* Per-flow downstream GEM Ethernet RX packet count ... -- dev/MEASURED-luna_gpon.c.md sec 169. */
+/* Per-flow downstream GEM Ethernet RX packet count (clear-on-read). */
 static u32 gpon_gem_ds_rx_cnt(u8 flow)
 {
 	u32 cnt;
@@ -5233,7 +5140,7 @@ static u32 gpon_gem_ds_rx_cnt(u8 flow)
 	return rc < 0 ? 0xffffffffu : cnt;
 }
 
-/* Per-flow downstream GEM FORWARDED-to-PON-IP count ... -- dev/MEASURED-luna_gpon.c.md sec 299. */
+/* Per-flow downstream GEM FORWARDED-to-PON-IP count (clear-on-read), same indirect protocol. */
 static u32 gpon_gem_ds_fwd_cnt(u8 flow)
 {
 	u32 cnt;
@@ -5247,8 +5154,8 @@ static u32 gpon_gem_ds_fwd_cnt(u8 flow)
 	return rc < 0 ? 0xffffffffu : cnt;
 }
 
-/* Read back the DS GEM-port CAM entry for `flow`: does the ...
- * dev/MEASURED-luna_gpon.c.md sec 170. */
+/* Read back the DS GEM-port CAM entry for `flow`: does the CAM actually hold the OMCC gem at
+ * runtime? */
 static int gpon_ds_cam_read(u8 flow)
 {
 	u16 gem;
@@ -5260,8 +5167,7 @@ static int gpon_ds_cam_read(u8 flow)
 	return (hit ? BIT(16) : 0) | gem;
 }
 
-/* Invalidate non-management DS GEM-port CAM entries (CLEAN op ...
- * dev/MEASURED-luna_gpon.c.md sec 171. */
+/* Invalidate non-management DS GEM-port CAM entries (CLEAN op = OP_MODE 3). */
 static int gpon_ds_cam_clean(unsigned int f)
 {
 	int rc = luna_cam_xact(LUNA_CAM_PORT, GPON_GTC_CAM_OP_CLEAN, f, NULL, NULL);
@@ -5308,8 +5214,8 @@ static int gpon_ds_mc_filter_clear(void)
  * the RLX) between the request and its Acknowledge. */
 static bool luna_ds_cam_scrubbed;
 
-/* GTC US MISC PM counter (GPON_GTC_US_MISC_CNTR_IDX 0x5140 ...
- * dev/MEASURED-luna_gpon.c.md sec 172. */
+/* GTC US MISC PM counter (GPON_GTC_US_MISC_CNTR_IDX 0x5140 [2:0] / STAT 0x5148): write the raw type
+ * index, read the 32-bit count. */
 static u32 gpon_us_misc_cnt(u8 idx)
 {
 	unsigned long flags;
@@ -5322,7 +5228,8 @@ static u32 gpon_us_misc_cnt(u8 idx)
 	return value;
 }
 
-/* GEM DS MISC PM counter (clear-on-read) -- GLOBAL, ... -- dev/MEASURED-luna_gpon.c.md sec 173. */
+/* GEM DS MISC PM counter (clear-on-read) -- GLOBAL, CAM-independent de-encap stage counters:
+ * 0=MC_RX 1=UC_RX 2=MC_FWD 3=MC_LEAK 4=ETH_CRC_ERR 5=OVER_INTERLEAV 6=OMCI_RX. */
 static u32 gpon_gem_ds_misc_cnt(u8 idx)
 {
 	unsigned long flags;
@@ -5341,8 +5248,8 @@ static u32 gpon_gem_ds_misc_cnt(u8 idx)
 	return value;
 }
 
-/* Read back the GTC alloc CAM entry for a T-CONT (READ op, ...
- * dev/MEASURED-luna_gpon.c.md sec 174. */
+/* Read back the GTC alloc CAM entry for a T-CONT (READ op, same indirect protocol as the DS GEM
+ * CAM): does T-CONT 16 actually hold alloc 0x400 + HIT? */
 static int gpon_alloc_cam_read(u8 tcont)
 {
 	u16 alloc;
@@ -5393,8 +5300,7 @@ static int gpon_alloc_cam_clear_others(u8 keep)
 	return 0;
 }
 
-/* DS-pipeline stage A: per-flow de-encapsulated GEM frame ...
- * dev/MEASURED-luna_gpon.c.md sec 175. */
+/* DS-pipeline stage A: per-flow de-encapsulated GEM frame count (clear-on-read). */
 static u32 gpon_gem_flow_cnt(u32 idx, int rsel)
 {
 	u32 cnt;
@@ -5449,14 +5355,13 @@ static int gpon_proc_show_locked(struct seq_file *s, void *v)
 		seq_printf(s, "%s | us_full_drops %u\n", types, luna_us_ploam_full_drops);
 	}
 #endif
-	/* fiber: one-glance fibre-pull / optical recovery verdict. ...
-	 * dev/MEASURED-luna_gpon.c.md sec 300. */
+	/* fiber: one-glance fibre-pull / optical recovery verdict. */
 	{
 		u32 los = gpon_rd(GPON_GTC_DS_LOS_CFG_STS);
 		s32 rx_cdbm = bosa_rx_power_cdbm();	/* calibrated ratiometric RX (was a linear 0x311 fit) */
 		char rx_s[16], sdet_s[8];
 
-		/* ★ NEITHER FIELD MAY PRINT A NUMBER IT DID NOT MEASURE. rx was a
+		/* NEITHER FIELD MAY PRINT A NUMBER IT DID NOT MEASURE. rx was a
 		 * hard floor constant (-29.85 dBm) on every failed I2C read, and
 		 * sdet was a read of whatever the 9602C's SDS_FIB_STATUS offset
 		 * happens to be on this chip. Three states each: value / n/a. */
@@ -5538,8 +5443,7 @@ static int gpon_proc_show_locked(struct seq_file *s, void *v)
 	{
 		u32 los = gpon_rd(GPON_GTC_DS_LOS_CFG_STS);
 
-		/* ★ cdr_los IS ONLY A STATUS WHILE ITS MONITOR IS ON. The ...
-		 * dev/MEASURED-luna_gpon.c.md sec 301. */
+		/* cdr_los IS ONLY A STATUS WHILE ITS MONITOR IS ON. */
 		seq_printf(s, "los_cfg_sts: 0x%08x (optic_los=%d cdr_los=%s en=%d polar=%d)\n",
 			   los, !!(los & GPON_OPTIC_LOS_SIG),
 			   (los & GPON_CDR_LOS_EN)
@@ -5549,8 +5453,7 @@ static int gpon_proc_show_locked(struct seq_file *s, void *v)
 			   !!(los & GPON_OPTIC_LOS_POLAR));
 	}
 
-	/* PLOAM channel view, read-only. With no downstream PLOAM and ...
-	 * dev/MEASURED-luna_gpon.c.md sec 302. */
+	/* PLOAM channel view, read-only. */
 	{
 		u32 ds_ind  = gpon_rd(GPON_GTC_DS_PLOAM_IND);
 		u32 us_ind  = gpon_rd(GPON_GTC_US_PLOAM_IND);
@@ -5581,8 +5484,8 @@ static int gpon_proc_show_locked(struct seq_file *s, void *v)
 	seq_printf(s, "gtc_cfg: ds_cfg=0x%08x intr_mask=0x%08x sf_cnt=0x%08x tod_sf_ctrl=0x%08x pps_ctrl=0x%08x\n",
 		   gpon_rd(GPON_GTC_DS_CFG), gpon_rd(GPON_GTC_DS_INTR_MASK), gpon_rd(GPON_GTC_DS_SUPERFRAME_CNT),
 		   gpon_rd(GPON_GTC_DS_TOD_SUPERFRAME_CTRL), gpon_rd(GPON_GTC_DS_PPS_CTRL));
-	/* DS_MISC counters (GTC-relative, register-map base ...
-	 * dev/MEASURED-luna_gpon.c.md sec 303. */
+	/* DS_MISC counters (GTC-relative, register-map base 0x7011xx): do we even SEE/accept the
+	 * OLT's BWmap grants + DS PLOAMs? */
 	{
 		/* `active=` used to print this word raw: it is two 16-bit counters,
 		 * the SN requests and the RANGING requests the GTC received (register map
@@ -5595,8 +5498,7 @@ static int gpon_proc_show_locked(struct seq_file *s, void *v)
 			   gpon_rd(GPON_GTC_DS_MISC_CNTR_BWM_FAIL), gpon_rd(GPON_GTC_DS_MISC_CNTR_BWM_INV),
 			   GPON_GTC_DS_ACTIVE_SN_REQ(act), GPON_GTC_DS_ACTIVE_RNG_REQ(act));
 	}
-	/* ★ THE FLOW IS THE CHIP'S, AND THE LABEL PRINTS IT ...
-	 * dev/MEASURED-luna_gpon.c.md sec 304. */
+	/* THE FLOW IS THE CHIP'S, AND THE LABEL PRINTS IT (2026-09-08). */
 	seq_printf(s, "gem_ds_rx: omcc(f%u)=%u f0=%u f1=%u f2(mcast)=%u  (>0 => OLT is sending DS GEM/OMCI)\n",
 		   GPON_OMCC_FLOW, gpon_gem_ds_rx_cnt(GPON_OMCC_FLOW),
 		   gpon_gem_ds_rx_cnt(0),
@@ -5638,15 +5540,15 @@ static int gpon_proc_show_locked(struct seq_file *s, void *v)
 			   gpon_gem_ds_fwd_cnt(0),
 			   pi_rd(PI_MEDIA_STS_DS), (pi_rd(PI_MEDIA_STS_DS) >> 18) & 1,
 			   (pi_rd(PI_IO_CMD_0_DS) >> 5) & 1);
-		/* Read-back the DS-engine enables (a later reset may have ...
-		 * dev/MEASURED-luna_gpon.c.md sec 176. */
+		/* Read-back the DS-engine enables (a later reset may have cleared them): ctl_ds
+		 * expect 0x81 (CFG_PBUF_EN bit0 + bit7), io0_ds expect 0x90081070 (GMII_RX_EN bit5
+		 * + GMII_TX_EN bit4 must be set). */
 		seq_printf(s, "ds_en: ctl_ds(0xa0ac)=0x%08x io0_ds(0xd434)=0x%08x io1_ds(0xd438)=0x%08x\n",
 			   pi_rd(PI_PONIP_CTL_DS), pi_rd(PI_IO_CMD_0_DS), pi_rd(PI_IO_CMD_1_DS));
 		seq_printf(s, "ds_nic: cfg_ds(0xc04c)=0x%08x[RX_SID=%u] rxcfg_ds(0xc044)=0x%08x media_ds(0xc058)=0x%08x rxfdp_ds(0xd3f0)=0x%08x\n",
 			   pi_rd(PI_CFG_DS), pi_rd(PI_CFG_DS) & 0x7f, pi_rd(PI_RX_CFG_DS),
 			   pi_rd(PI_MEDIA_STS_DS), pi_rd(PI_RXFDP1_DS));
-		/* US-NIC. ★ EVERY ADDRESS PRINTED HERE IS THE ONE ACTUALLY ...
-		 * dev/MEASURED-luna_gpon.c.md sec 177. */
+		/* US-NIC. */
 		seq_printf(s, "us_nic: cfg_us(0x%05x)=0x%08x[RX_SID=%u] ctl_us(0x%05x)=0x%08x io0_us(0x%05x)=0x%08x io1_us(0x%05x)=0x%08x rxfdp_us(0x%05x)=0x%08x cnt_mask_us[omcc](0x%05x)=0x%08x\n",
 			   PI_CFG_US, pi_rd(PI_CFG_US), pi_rd(PI_CFG_US) & 0x7f,
 			   PI_PONIP_CTL_US, pi_rd(PI_PONIP_CTL_US),
@@ -5655,8 +5557,8 @@ static int gpon_proc_show_locked(struct seq_file *s, void *v)
 			   PI_RXFDP1_US, pi_rd(PI_RXFDP1_US),
 			   PI_CNT_MASK_US_WORD(0, GPON_OMCC_FLOW),
 			   pi_rd(PI_CNT_MASK_US_WORD(0, GPON_OMCC_FLOW)));
-		/* US-NIC per-group RX SID counters: good>0 confirms a ...
-		 * dev/MEASURED-luna_gpon.c.md sec 178. */
+		/* US-NIC per-group RX SID counters: good>0 confirms a CPU-injected US OMCI frame
+		 * reached the US-NIC and matched THIS CHIP's OMCC SID, bad>0 is a SID mismatch. */
 		seq_printf(s, "us_rxsid[grp0..4]: good=%u/%u/%u/%u/%u bad=%u  (enrolled group is 0)\n",
 			   pi_rd(PI_RX_SID_GOOD_CNT_US),
 			   pi_rd(PI_RX_SID_GOOD_CNT_US + 1 * PI_SID_CNT_GROUP_STRIDE),
@@ -5664,14 +5566,14 @@ static int gpon_proc_show_locked(struct seq_file *s, void *v)
 			   pi_rd(PI_RX_SID_GOOD_CNT_US + 3 * PI_SID_CNT_GROUP_STRIDE),
 			   pi_rd(PI_RX_SID_GOOD_CNT_US + 4 * PI_SID_CNT_GROUP_STRIDE),
 			   pi_rd(PI_RX_SID_BAD_CNT_US));
-		/* ★ THE SPLIT THIS BOARD'S OPEN FAULT NEEDS: switch->PON-IP ingress
+		/* THE SPLIT THIS BOARD'S OPEN FAULT NEEDS: switch->PON-IP ingress
 		 * (rx) beside PON->OLT egress (tx), for the same enrolled SID.  See
 		 * PI_TX_SID_CNT_US for how to read the pair. */
 		seq_printf(s, "us_sidcnt[grp0]: rx=%u tx=%u  (SID %u enrolled in CNT_MASK_US group 0)\n",
 			   (u32)pi_rd(PI_RX_SID_CNT_US), (u32)pi_rd(PI_TX_SID_CNT_US),
 			   GPON_OMCC_FLOW);
-		/* The old "these bus-abort, never read them" note about ...
-		 * dev/MEASURED-luna_gpon.c.md sec 179. */
+		/* The old "these bus-abort, never read them" note about PI_PKT_*_CNT_US/DS is
+		 * OVERTAKEN, and corrected rather than deleted because it was true once. */
 		seq_printf(s, "us_arm: media_us(0x4058)=0x%08x io0_us(0x5434)=0x%08x gemus_map%u=0x%08x sidvld=0x%08x s2q=0x%08x s2q%u=%lu omcicfg=0x%08x\n",
 			   pi_rd(PI_MEDIA_STS_US), pi_rd(PI_IO_CMD_0_US),
 			   GPON_OMCC_FLOW,
@@ -5682,11 +5584,11 @@ static int gpon_proc_show_locked(struct seq_file *s, void *v)
 			   (pi_rd(PI_PON_SID2QID + (GPON_OMCC_FLOW / 4u) * PI_SID2QID_STRIDE)
 			    >> ((GPON_OMCC_FLOW % 4u) * 7u)) & 0x7fUL,
 			   pi_rd(PI_PON_OMCI_CFG));
-		/* sched64: the OMCC queue's drain-side witnesses on one line. ...
-		 * dev/MEASURED-luna_gpon.c.md sec 180. */
+		/* sched64: the OMCC queue's drain-side witnesses on one line. */
 		{
-			/* The word is the OMCC SID's and the latch is its own ...
-			 * dev/MEASURED-luna_gpon.c.md sec 305. */
+			/* The word is the OMCC SID's and the latch is its own register: this dump
+			 * used SID 64's word and reached the latch as OVER_STS+0x14, both RTL9602C
+			 * facts. */
 			unsigned int ow = (GPON_OMCC_FLOW / 32u) * 4u;
 			unsigned int ob = GPON_OMCC_FLOW % 32u;
 
@@ -5703,34 +5605,31 @@ static int gpon_proc_show_locked(struct seq_file *s, void *v)
 				   pi_rd(PI_PONIP_SID_OVER_LATCH_STS + ow), pi_rd(PI_PON_SCH_OPT),
 				   gpon_rd(GPON_GEM_US_INTR_STS));
 		}
-		/* feed64: the US-feed / framer witnesses. dsc_sts carries ...
-		 * dev/MEASURED-luna_gpon.c.md sec 306. */
+		/* feed64: the US-feed / framer witnesses. */
 		seq_printf(s, "feed64: dsc_sts=0x%08x[sram_used=%u dram_used=%u] sstart(0x5200)=%u feed_cnt=%u\n",
 			   pi_rd(PI_PON_DSC_STS_US), pi_rd(PI_PON_DSC_STS_US) & 0x1fffu,
 			   (pi_rd(PI_PON_DSC_STS_US) >> 16) & 0x1fffu,
 			   gpon_rd(GPON_GTC_US_PROC_MODE) & 1u, gpon_us_feed_rearm_cnt);
-		/* usdram: the AUTHORITATIVE US SRAM->DRAM staging state -- ...
-		 * dev/MEASURED-luna_gpon.c.md sec 181. */
+		/* usdram: the AUTHORITATIVE US SRAM->DRAM staging state -- the drain is
+		 * HW-autonomous, so stalled staging is a DRAM-config fault, not a missing kick. */
 		seq_printf(s, "usdram: usage(0x20ec)=0x%08x[pipe_vld=%u] mstbase(0x20e8)=0x%08x dsccfg(0x215c)=0x%08x runout(0x20e0)=0x%08x ponipctl(0x20d8)=0x%08x[pbuf_en=%u]\n",
 			   pi_rd(PI_PON_DSC_USAGE_US), (pi_rd(PI_PON_DSC_USAGE_US) >> 31) & 1u,
 			   pi_rd(PI_IP_MSTBASE_US), pi_rd(PI_PON_DSC_CFG_US), pi_rd(PI_DSCRUNOUT_US),
 			   pi_rd(PI_PONIP_CTL_US), pi_rd(PI_PONIP_CTL_US) & 1u);
-		/* usintr: the GPON interrupt latch state -- the discriminator ...
-		 * dev/MEASURED-luna_gpon.c.md sec 182. */
+		/* usintr: the GPON interrupt latch state -- the discriminator for an
+		 * HW-event-latched FSM state a write-diff cannot see. */
 		seq_printf(s, "usintr: top[mask0x40=0x%08x sts0x44=0x%08x] gtcus[dlt=0x%08x mask=0x%08x sts=0x%08x] gemus[dlt=0x%08x mask=0x%08x sts=0x%08x] svc_cnt=%u\n",
 			   gpon_rd(GPON_INTR_MASK), gpon_rd(GPON_INTR_STS),
 			   gpon_rd(GPON_GTC_US_INTR_DLT), gpon_rd(GPON_GTC_US_INTR_MASK), gpon_rd(GPON_GTC_US_INTR_STS),
 			   gpon_rd(GPON_GEM_US_INTR_DLT), gpon_rd(GPON_GEM_US_INTR_MASK), gpon_rd(GPON_GEM_US_INTR_STS),
 			   gpon_us_intr_svc_cnt);
-		/* PON-IP OMCI packet counters. Decoder: rx>0 with the NIC ...
-		 * dev/MEASURED-luna_gpon.c.md sec 183. */
+		/* PON-IP OMCI packet counters. */
 		seq_printf(s, "omci_pi: rx=%u drop=%u crcerr=%u ustx=%u trapcfg=0x%08x cpu_tx=%u cpu_drop=%u  (swcore OMCI block @0x%05x, PON_TRAP_CFG @0x%05x -- PER-CHIP)\n",
 			   sw_rd(OMCI_RX_PKT_CNT), sw_rd(OMCI_DROP_PKT_CNT), sw_rd(OMCI_CRC_ERROR_PKT_CNT),
 			   sw_rd(OMCI_TX_PKT_CNT), sw_rd(PON_TRAP_CFG),
 			   rtl9602c_eth_omci_tx_dirty(), rtl9602c_eth_omci_tx_dropped(),
 			   swc->omci_cnt, swc->pon_trap_cfg);
-		/* The UNGATED US-NIC ingress witness, printed beside the two ...
-		 * dev/MEASURED-luna_gpon.c.md sec 184. */
+		/* The UNGATED US-NIC ingress witness, printed beside the two gated ones. */
 		seq_printf(s, "us_nic_cnt: rx_ok=%u tx_ok=%u err=%u miss=%u  (PI 0x04010/14/18, UNGATED)\n",
 			   (u32)(pi_rd(PI_PKT_OK_CNT_US) & 0xffff),
 			   (u32)((pi_rd(PI_PKT_OK_CNT_US) >> 16) & 0xffff),
@@ -5759,8 +5658,8 @@ static int gpon_proc_show_locked(struct seq_file *s, void *v)
 			}
 			seq_putc(s, '\n');
 		}
-		/* bwmap: what the GTC BWMAP capture engine holds -- which ...
-		 * dev/MEASURED-luna_gpon.c.md sec 185. */
+		/* bwmap: what the GTC BWMAP capture engine holds -- which T-CONT the OLT's grants
+		 * RESOLVE TO, and whether we ever configured it. */
 		{
 			u32 en = pi_rd(PI_PON_TCONT_EN);
 			int i, nvalid = 0;
@@ -5810,8 +5709,8 @@ static int gpon_proc_show_locked(struct seq_file *s, void *v)
 			seq_printf(s, "bwmap_scan: %d valid allocation(s) of 32 examined\n",
 				   nvalid);
 		}
-		/* US GTC emission breakdown: PLOAM (idx2 cpu / idx3 auto) ...
-		 * dev/MEASURED-luna_gpon.c.md sec 186. */
+		/* US GTC emission breakdown: PLOAM (idx2 cpu / idx3 auto) against GEM (idx4 byte /
+		 * idx1 dbru), plus the per-T-CONT idle-GEM byte counter. */
 		seq_printf(s, "us_gtc: ploam_cpu=%u ploam_auto=%u | gem_byte=%u gem_dbru=%u | idle16=%u/%u idle8=%u gemus_omcc(f%u)=%u/%u gem2=%u(0x6810) | us_cfg=0x%04x pti=0x%08x\n",
 			   gpon_us_misc_cnt(2), gpon_us_misc_cnt(3),
 			   gpon_us_misc_cnt(4), gpon_us_misc_cnt(1),
@@ -5834,8 +5733,8 @@ static int gpon_proc_show_locked(struct seq_file *s, void *v)
 			}
 			seq_printf(s, "gemus_scan:%s\n", n ? gbuf : " (all flows 0)");
 		}
-		/* US-scheduler readback: did the gpon_install_tcont writes ...
-		 * dev/MEASURED-luna_gpon.c.md sec 187. */
+		/* US-scheduler readback: did the gpon_install_tcont writes actually LAND, or were
+		 * they write-protected or at the wrong offset? */
 		seq_printf(s, "us_sched: pirQ%u=0x%08x cirQ%u=0x%08x tcont_en=0x%08x qmapT%u=0x%08x wfqtypeQ%u=0x%08x wfqwtQ%u=0x%08x drn=0x%08x sch_ctrl=0x%08x[PIR_DROP=%lu]\n",
 			   (unsigned int)GPON_OMCC_PHYS_QID,
 			   pi_rd(PI_PON_QID_PIR_RATE + GPON_OMCC_PHYS_QID * PI_QID_RATE_STRIDE),
@@ -5852,8 +5751,9 @@ static int gpon_proc_show_locked(struct seq_file *s, void *v)
 			   pi_rd(PI_PON_SCH_CTRL), (pi_rd(PI_PON_SCH_CTRL) >> 18) & 1UL);
 		seq_printf(s, "meter: applied=%u owed=%u failed=%u\n",
 			   luna_meter.applied, luna_meter.owed, luna_meter.failed);
-		/* SID page-occupancy probe, an OLT-INDEPENDENT verify of the ...
-		 * dev/MEASURED-luna_gpon.c.md sec 188. */
+		/* SID page-occupancy probe, an OLT-INDEPENDENT verify of the descriptor sideband:
+		 * MAX_PAGE_CNT for the OMCC SID is non-zero iff an OMCI frame was ever classified
+		 * and enqueued to its physical queue. */
 		{
 			u32 pc;
 			int prc = pi_sid_page_cnt(GPON_OMCC_FLOW, &pc);
@@ -5861,8 +5761,7 @@ static int gpon_proc_show_locked(struct seq_file *s, void *v)
 			seq_printf(s, "sidpage_omcc: used=%u max=%u (max>0 = OMCI ENQUEUED to the OMCC queue) [r255c=0x%08x r2564=0x%08x poll=%d]\n",
 				   pc & 0x1fff, (pc >> 16) & 0x1fff, pi_rd(PI_PONIP_DBG_CTRL_US), pc, prc);
 		}
-		/* Data-flow US datapath witness. The data flow rides the OMCC ...
-		 * dev/MEASURED-luna_gpon.c.md sec 307. */
+		/* Data-flow US datapath witness. */
 		{
 			u32 pc1;
 			int prc1;
@@ -5874,8 +5773,7 @@ static int gpon_proc_show_locked(struct seq_file *s, void *v)
 			 * compute the poll count and THROW IT AWAY, so a wedged strobe
 			 * printed a stale pgbank1 that read exactly like a fresh one. */
 			prc1 = pi_sid_page_cnt(GPON_DATA_FLOW, &pc1);
-			/* `q32_idle` was REMOVED here (2026-09-10) and the removal is ...
-			 * dev/MEASURED-luna_gpon.c.md sec 189. */
+			/* `q32_idle` was REMOVED here (2026-09-10) and the removal is the repair. */
 			seq_printf(s, "data1: s2q[1]=%u sidvld[1]=%u usmap1(0x%05x)=0x%x usbyte1(0x%05x)=%u pgbank1_used=%u max=%u pgpoll=%d\n",
 				   s2q1, svl1,
 				   GPON_GEM_US_PORT_MAP + GPON_DATA_FLOW * GEM_US_PORT_MAP_STRIDE,
@@ -5953,8 +5851,7 @@ static int gpon_proc_show_locked(struct seq_file *s, void *v)
 	else
 		seq_puts(s, "gpon42=n/a");
 	seq_printf(s, " dig18=0x%08x@0x%05x\n", sw_rd(WSDS_DIG_18), swc->wsds_dig_18);
-	/* ★ THE ONE LINE THAT SAYS WHETHER optic_los IS SAMPLED OR ...
-	 * dev/MEASURED-luna_gpon.c.md sec 308. */
+	/* THE ONE LINE THAT SAYS WHETHER optic_los IS SAMPLED OR FORCED. */
 	{
 		u32 d18 = sw_rd(WSDS_DIG_18);
 
@@ -6014,11 +5911,10 @@ static int gpon_proc_show_locked(struct seq_file *s, void *v)
 			   !!(r30 & BIT(7)), !!(r30 & BIT(3)), !!(r30 & BIT(2)),
 			   r33 & 0xff, r32 & 0xff, fault & 0xff);
 	}
-	/* Fibre optical power. The words at 0x166-0x169 are NOT live ...
-	 * dev/MEASURED-luna_gpon.c.md sec 309. */
+	/* Fibre optical power. */
 	{
-		/* RX optical power: the live RSSI ADC byte at 0x311 (slave ...
-		 * dev/MEASURED-luna_gpon.c.md sec 310. */
+		/* RX optical power: the live RSSI ADC byte at 0x311 (slave 0x55) tracks the optic
+		 * -- bench-confirmed against the 5 dB attenuator: code 0x3a. */
 		/* only an RTL8290B is read: a foreign module is not polled over I2C */
 		bool live = bosa_regs_live();
 		int rxc = live ? bosa_read_reg(0x311) & 0xff : 0;	/* raw 8-bit RSSI tap: kept as instrument */
@@ -6042,7 +5938,7 @@ static int gpon_proc_show_locked(struct seq_file *s, void *v)
 		} else {
 			bosa_a2h_show(s);
 		}
-		/* ★ The module's OWN optical monitor, raw, beside the derived dBm --
+		/* The module's OWN optical monitor, raw, beside the derived dBm --
 		 * the witness that is independent of the SoC pad mux and the SerDes.
 		 * Printed unconditionally so the raw words are visible even when the
 		 * conversion declines to produce a number. */
@@ -6062,8 +5958,9 @@ static int gpon_proc_show_locked(struct seq_file *s, void *v)
 				   a2l < 0 ? 0xff : a2l & 0xff, a2s,
 				   bosa_regs_live() ? "an RTL8290B page nothing refreshes, NOT a reading" :
 				   "the MODULE's own monitor");
-			/* The rest of the same page, and on a module with no RTL8290B ...
-			 * dev/MEASURED-luna_gpon.c.md sec 311. */
+			/* The rest of the same page, and on a module with no RTL8290B register
+			 * interface it is the ONLY optical witness there is: b96/97 temperature,
+			 * b98/99 Vcc, b100/101 TX bias, b102/103 TX power. */
 			{
 				int k, b[8];
 				char t[8][8];
@@ -6130,8 +6027,7 @@ static int gpon_proc_show_locked(struct seq_file *s, void *v)
 			   laser_startup_res.err, laser_fsu_latched, laser_fsu_polls, laser_ibim.evals,
 			   laser_ibim.kicks, laser_ibim.err, laser_ibim.bias_ua, laser_ibim.mod_ua);
 	}
-	/* SerDes/serializer run-state vs LIVE working-stock O5 ...
-	 * dev/MEASURED-luna_gpon.c.md sec 312. */
+	/* SerDes/serializer run-state vs LIVE working-stock O5 (stock_usburst.txt golden in [..]). */
 	seq_printf(s, "sds_run: 280c=%04x[3106] 281c=%04x[1359] 225a0=%04x[713] 220a8=%04x[2] 225d8=%04x[29]\n",
 		   sw_rd(SDS(0x2280c)) & 0xffff, sw_rd(SDS(0x2281c)) & 0xffff,
 		   sw_rd(SDS_ANA_COM_REG08) & 0xffff, sw_rd(SDS(0x220a8)) & 0xffff,
@@ -6142,8 +6038,7 @@ static int gpon_proc_show_locked(struct seq_file *s, void *v)
 	return 0;
 }
 
-/* FSM state exposed to /proc (defined with the FSM below). ...
- * dev/MEASURED-luna_gpon.c.md sec 190. */
+/* FSM state exposed to /proc (defined with the FSM below). */
 static void gpon_parse_sn_into(u8 *out, const char *s)
 {
 	if (!s || !*s)
@@ -6173,8 +6068,7 @@ static bool gpon_sn_differs(const char *s)
 	return memcmp(want, gpon_sn_bytes, sizeof(want)) != 0;
 }
 
-/* Compose and transmit a 12-byte upstream PLOAM on the given ...
- * dev/MEASURED-luna_gpon.c.md sec 191. */
+/* Compose and transmit a 12-byte upstream PLOAM on the given US_PLOAM_IND queue. */
 static void gpon_send_cpu_ploam(u8 queue, const u8 m[12])
 {
 	u32 ind, full = queue == PLM_US_QUEUE_URG ? GPON_US_PLM_URG_FULL : 0;
@@ -6183,8 +6077,8 @@ static void gpon_send_cpu_ploam(u8 queue, const u8 m[12])
 	if (!READ_ONCE(luna_activation_ready))
 		return;
 
-	/* The CPU US-PLOAM path has a SINGLE transmit buffer and a ...
-	 * dev/MEASURED-luna_gpon.c.md sec 314. */
+	/* The CPU US-PLOAM path has a SINGLE transmit buffer and a self-clearing ENQ bit: the HW
+	 * sends the enqueued message in the next granted PLOAM slot and clears ENQ. */
 	for (i = 0; i < 1000; i++) {
 		if (!(gpon_rd(GPON_GTC_US_PLOAM_IND) & GPON_US_PLM_ENQ))
 			break;
@@ -6211,8 +6105,7 @@ static void gpon_send_cpu_ploam(u8 queue, const u8 m[12])
 	for (i = 0; i < 6; i++)
 		gpon_wr(GPON_GTC_US_PLOAM_DATA + i * 4,
 			((u32)m[2 * i] << 8) | m[2 * i + 1]);
-	/* The comment said 0x13 and the expression made 0x03 (fixed ...
-	 * dev/MEASURED-luna_gpon.c.md sec 192. */
+	/* The comment said 0x13 and the expression made 0x03 (fixed 2026-09-08). */
 	gpon_wr(GPON_GTC_US_PLOAM_CFG, GPON_US_PLM_CFG_REST);	/* 0x13, as stock rests */
 
 	ind |= GPON_US_PLM_ENQ;			/* ENQ 0->1 edge: transmit */
@@ -6220,8 +6113,7 @@ static void gpon_send_cpu_ploam(u8 queue, const u8 m[12])
 	if (queue != PLM_US_QUEUE_DYING_GASP && !gpon_ploam_us_repetitive(m[1]))
 		luna_ploam_capture(GPON_OLT_US, m, GPON_PLOAM_US_LEN);
 
-	/* DBG (ploam_tx_dbg): did the HW actually TRANSMIT this CPU ...
-	 * dev/MEASURED-luna_gpon.c.md sec 315. */
+	/* DBG (ploam_tx_dbg): did the HW actually TRANSMIT this CPU PLOAM? */
 	if (ploam_tx_dbg) {
 		static int dbgn;
 		int j, cleared = 0;
@@ -6242,8 +6134,8 @@ static void gpon_send_cpu_ploam(u8 queue, const u8 m[12])
 }
 
 
-/* Respond to a downstream Request_Password (0x09) with the US ...
- * dev/MEASURED-luna_gpon.c.md sec 193. */
+/* Respond to a downstream Request_Password (0x09) with the US Password message (type 0x02, 10-octet
+ * password). */
 static void gpon_aes_stage_key(const u8 *key)
 {
 	int idx, i;
@@ -6263,8 +6155,7 @@ static void gpon_aes_stage_key(const u8 *key)
 }
 
 
-/* OMCI channel (OMCC) GEM datapath. After ranging the OLT ...
- * dev/MEASURED-luna_gpon.c.md sec 194. */
+/* OMCI channel (OMCC) GEM datapath. */
 static_assert(GPON_GEM_US_RANGE_OK(GPON_OMCC_FLOW_9602C, 1u, GEM_US_PORT_MAP_IDX_MAX),
 	      "the RTL9602C OMCC flow index runs past the US port-map array");
 static_assert(GPON_GEM_US_RANGE_OK(GPON_OMCC_FLOW_9603CVD, 1u, GEM_US_PORT_MAP_IDX_MAX),
@@ -6277,12 +6168,10 @@ static_assert(GPON_GEM_US_RANGE_OK(GPON_DATA_FLOW, 1u, GEM_US_PORT_MAP_IDX_MAX),
  * are defined in luna_gpon_nic.h (shared with the eth driver's gpon0 TX descriptor). */
 #define GPON_OMCC_DSQ_HIGH	2
 
-/* Dedicated DATA T-CONT for the WAN data GEM. Stock rides it ...
- * dev/MEASURED-luna_gpon.c.md sec 316. */
+/* Dedicated DATA T-CONT for the WAN data GEM. */
 #define GPON_DATA_ALLOC		256u	/* OLT data Alloc-ID for THIS OLT (consistent; from ME262) */
 static int gpon_install_tcont(u8 tcont, u16 alloc);	/* fwd: data-GEM install binds the data T-CONT */
-/* fwd: the Assign_Alloc-ID handler binds the data T-CONT ...
- * dev/MEASURED-luna_gpon.c.md sec 195. */
+/* fwd: the Assign_Alloc-ID handler binds the data T-CONT through it. */
 static int gpon_omci_rx_cnt(void)
 {
 	u32 v = rtl9602c_eth_omci_rx_count();
@@ -6290,8 +6179,7 @@ static int gpon_omci_rx_cnt(void)
 	return v == GPON_OMCI_RX_UNAVAIL ? -1 : (int)v;
 }
 
-/* Set a `bits`-wide entry at index `idx` in the packed ...
- * dev/MEASURED-luna_gpon.c.md sec 196. */
+/* Set a `bits`-wide entry at index `idx` in the packed pi-register array based at `base`. */
 static void pi_packed_set(u32 base, unsigned int idx, unsigned int bits, u32 val)
 {
 	struct pi_packed_slot slot = pi_packed_locate(base, idx, bits);
@@ -6328,8 +6216,7 @@ static u32 pi_packed_get(u32 base, unsigned int idx, unsigned int bits)
 	return pi_packed_extract(pi_rd(slot.reg), &slot);
 }
 
-/* Faithful port of the stock PON-MAC GPON mode-set branch, ...
- * dev/MEASURED-luna_gpon.c.md sec 197. */
+/* Faithful port of the stock PON-MAC GPON mode-set branch, run as ONE ordered block at O5. */
 static void rtl9602c_ponmac_modeset_gpon(bool keep_data)
 {
 	DECLARE_BITMAP(keep, LUNA_CLASSIFY_SID_MAX) = { 0 };
@@ -6447,8 +6334,8 @@ static int gpon_install_omcc(u16 gem)
 	gpon_wr(GPON_GTC_DS_TDM_PTI, DS_OMCI_PTI_VAL);	/* stock O5 = 0x11 */
 	gpon_wr(GPON_GTC_DS_ETH_PTI, DS_OMCI_PTI_VAL);	/* stock O5 = 0x11 */
 
-	/* GEM DS pass config: WITHOUT NON_MULTICAST_PASS the GTC ...
-	 * dev/MEASURED-luna_gpon.c.md sec 198. */
+	/* GEM DS pass config: WITHOUT NON_MULTICAST_PASS the GTC drops every unicast downstream GEM
+	 * frame BEFORE de-encapsulation. */
 	gpon_wr(GPON_GEM_DS_MC_CFG, GEM_DS_MC_CFG_VAL);
 
 	/* GEM-DS reassembly flush/forward timer. The RESET default has OMCI_TR_MODE=1
@@ -6458,8 +6345,8 @@ static int gpon_install_omcc(u16 gem)
 	gpon_field(GPON_GEM_DS_FRM_TIMEOUT, 8, 8, 1);	/* OMCI_TR_MODE = 1 (stock reset default) */
 	gpon_field(GPON_GEM_DS_FRM_TIMEOUT, 4, 0, 16);	/* ASSM_TIMEOUT_FRM = 16 frames */
 
-	/* US GEM-port map for the OMCC flow: stamp the OLT-assigned ...
-	 * dev/MEASURED-luna_gpon.c.md sec 199. */
+	/* US GEM-port map for the OMCC flow: stamp the OLT-assigned GEM Port-ID into
+	 * GEM_US_PORT_MAP. */
 	if (!gpon_gtc_us_gem_stamp(&gpon_io, &luna_gpon_chip.gtc,
 				   GPON_OMCC_FLOW, gpon_gem_us_port_id(gem)))
 		pr_err("luna-gpon: gpon_chip table declares no US port map -- OMCC gem %u not stamped\n",
@@ -6478,8 +6365,8 @@ static int gpon_install_omcc(u16 gem)
 	pi_packed_set(PI_PON_SIDVALID, GPON_OMCC_FLOW, 1, 1);
 	pi_field(PI_PON_OMCI_CFG, 6, 0, GPON_OMCC_FLOW);
 	pi_packed_set(PI_PON_SID_Q_MAP_DS, GPON_OMCC_FLOW, 2, 0);
-	/* Enrol THIS CHIP's OMCC SID in US counter-mask group 0: ...
-	 * dev/MEASURED-luna_gpon.c.md sec 200. */
+	/* Enrol THIS CHIP's OMCC SID in US counter-mask group 0: RX_SID_GOOD/BAD_CNT_US count ONLY
+	 * mask-enrolled SIDs, while the UNGATED ingest counter is PKT_OK_CNT_US. */
 	{
 		u32 mask_w = PI_CNT_MASK_US_WORD(0, GPON_OMCC_FLOW);
 
@@ -6504,8 +6391,8 @@ static int gpon_install_omcc(u16 gem)
 	 * be re-pulsed or the US-NIC never latches the classification. */
 	rtl9602c_ponmac_modeset_gpon(gpon_data_installed);
 
-	/* GMII re-latch AFTER ALL US-NIC config is written (GEM port ...
-	 * dev/MEASURED-luna_gpon.c.md sec 317. */
+	/* GMII re-latch AFTER ALL US-NIC config is written (GEM port map, DBG_CTRL, SID2QID,
+	 * SIDVALID, OMCI_CFG, scheduler) -- the working firmware's order. */
 	if (relatch_us) {
 		pi_wr(PI_IO_CMD_0_US, 0x90101050u);	/* GMII RX OFF */
 		pi_wr(PI_IO_CMD_0_US, 0x90101070u);	/* GMII RX ON -> re-latch */
@@ -6513,8 +6400,7 @@ static int gpon_install_omcc(u16 gem)
 			pi_rd(PI_IO_CMD_0_US));
 	}
 
-	/* Full US-feed FIFO re-arm at O5. The O3 TX-PLL relock is a ...
-	 * dev/MEASURED-luna_gpon.c.md sec 201. */
+	/* Full US-feed FIFO re-arm at O5. */
 	if (o5_feed_rearm)
 		gpon_us_feed_rearm_light();
 
@@ -6534,8 +6420,8 @@ static int gpon_install_omcc(u16 gem)
 	return 0;
 }
 
-/* Install the WAN data GEM (the OLT's wire gem-port-id) on ...
- * dev/MEASURED-luna_gpon.c.md sec 202. */
+/* Install the WAN data GEM (the OLT's wire gem-port-id) on GPON_DATA_FLOW as a BRIDGED, non-OMCI
+ * datapath -- the clean-room nas0 equivalent. */
 /* The activation timeline of this boot, ms since boot, 0 = not yet: the first O5,
  * the first OMCI request, the data GEM installed. Benchmarks read it from
  * /proc/gpon_timing; a re-range keeps the first values. */
@@ -6633,18 +6519,15 @@ void luna_gpon_nic_reset_end(void)
 EXPORT_SYMBOL(luna_gpon_nic_reset_end);
 
 
-/* The board's UNI panel, read from its own device tree. ★ IT ...
- * dev/MEASURED-luna_gpon.c.md sec 203. */
+/* The board's UNI panel, read from its own device tree. */
 static u8 luna_uni_port[OMCI_UNI_MAX];
 static u8 luna_uni_port_n;
 
-/* The COMMON pending/apply owner for both Luna boards. ★ IT ...
- * dev/MEASURED-luna_gpon.c.md sec 204. */
+/* The COMMON pending/apply owner for both Luna boards. */
 static void luna_uni_apply_work_fn(struct work_struct *w);
 static DECLARE_DELAYED_WORK(luna_uni_apply_work, luna_uni_apply_work_fn);
 
-/* The enqueue gate. Read and written under the model spinlock ...
- * dev/MEASURED-luna_gpon.c.md sec 205. */
+/* The enqueue gate. */
 static bool luna_uni_closing;
 
 static void luna_uni_apply_queue(unsigned long delay)
@@ -6652,15 +6535,13 @@ static void luna_uni_apply_queue(unsigned long delay)
 	unsigned long flags;
 
 	spin_lock_irqsave(&luna_omci_lock, flags);
-	/* ★★★ AND NOT BEFORE THE DRIVER IS READY. A module parameter ...
-	 * dev/MEASURED-luna_gpon.c.md sec 206. */
+	/* AND NOT BEFORE THE DRIVER IS READY. */
 	if (!luna_uni_closing && luna_driver_ready)
 		schedule_delayed_work(&luna_uni_apply_work, delay);
 	spin_unlock_irqrestore(&luna_omci_lock, flags);
 }
 
-/* ★★ bosa_lock IS THE LIFETIME OWNER, HELD ACROSS THE WHOLE ...
- * dev/MEASURED-luna_gpon.c.md sec 207. */
+/* bosa_lock IS THE LIFETIME OWNER, HELD ACROSS THE WHOLE APPLY. */
 struct luna_uni_apply_ctx {
 	struct omci_onu *onu;
 	void *cookie;
@@ -6752,12 +6633,10 @@ static void luna_uni_apply_close(void)
 }
 
 #ifdef CONFIG_GPON_OMCI_DIAG
-/* ★★★ A TEMPORARY DIAGNOSTIC INGRESS, AND IT COMES BACK OUT ...
- * dev/MEASURED-luna_gpon.c.md sec 208. */
+/* A TEMPORARY DIAGNOSTIC INGRESS, AND IT COMES BACK OUT AFTER THE MEASUREMENT. */
 static u16 luna_uni_test_tci = 0xd100;
 
-/* The inventory a board run needs to RESTORE what it found. ★ ...
- * dev/MEASURED-luna_gpon.c.md sec 209. */
+/* The inventory a board run needs to RESTORE what it found. */
 static void luna_uni_test_show(void)
 {
 	u8 admin[OMCI_UNI_MAX] = { 0 }, port[OMCI_UNI_MAX] = { 0 };
@@ -6777,8 +6656,7 @@ static void luna_uni_test_show(void)
 			admin[i] = onu->pptp_eth_uni.admin[i];
 		}
 	}
-	/* ★ THE PORT MAP IS COPIED IN THE SAME CRITICAL SECTION as the
-	 * dev/MEASURED-luna_gpon.c.md sec 318. */
+	/* THE PORT MAP IS COPIED IN THE SAME CRITICAL SECTION as the */
 	port_n = luna_uni_port_n;
 	memcpy(port, luna_uni_port, sizeof(port));
 	spin_unlock_irqrestore(&luna_omci_lock, flags);
@@ -6810,7 +6688,7 @@ static int luna_uni_test_set(const char *val, const struct kernel_param *kp)
 	if (sscanf(val, "%x %u", &inst, &admin) != 2 || inst > 0xffff || admin > 1)
 		return -EINVAL;
 
-	/* ★ THE INSTANCE IS CHECKED AGAINST THE BOARD'S DECLARED PANEL.  A typo
+	/* THE INSTANCE IS CHECKED AGAINST THE BOARD'S DECLARED PANEL.  A typo
 	 *   would otherwise inject a Set for a UNI this board does not have, and
 	 *   the run would measure nothing while looking like it measured. */
 	spin_lock_irqsave(&luna_omci_lock, flags);
@@ -6828,7 +6706,7 @@ static int luna_uni_test_set(const char *val, const struct kernel_param *kp)
 	 * AR=0 and AK=0 so no response is owed.  The octets are the core's. */
 	omci_uni_admin_set_build(msg, tci, (u16)inst, (u8)admin);
 
-	/* ★ THE REQUEST IS ANNOUNCED BEFORE IT IS SUBMITTED.  The FSM timer can
+	/* THE REQUEST IS ANNOUNCED BEFORE IT IS SUBMITTED.  The FSM timer can
 	 *   consume it and the apply can complete on another CPU before a line
 	 *   printed after the call reaches the log, and a reader would then see
 	 *   the completion BEFORE the request it belongs to. */
@@ -7180,12 +7058,11 @@ static void luna_omci_identity_reset(const u8 sn[8])
 
 
 
-/* ⚠ DEFINED HERE BECAUSE IT IS USED HERE FIRST. It sat ~600 ...
- * dev/MEASURED-luna_gpon.c.md sec 211. */
+/* ⚠ DEFINED HERE BECAUSE IT IS USED HERE FIRST. */
 
 static int gpon_avc_sent;	/* OMCI oper-state AVCs emitted this O5 (reset on re-range) */
 
-/* ★★ EVERY ASSIGNED ALLOC ANSWERS ITS GRANTS. Entel's ZTE (2026-10-22) assigned
+/* EVERY ASSIGNED ALLOC ANSWERS ITS GRANTS. Entel's ZTE (2026-10-22) assigned
  * four data allocs, one per service, and deactivated the ONU ~37 s into every O5
  * while only the WAN's was bound: an alloc granted and never burst on is an ONU
  * fault to that OLT. An alloc this ONU carries no flow on goes to a T-CONT of
@@ -7271,7 +7148,7 @@ static int luna_svc_install(unsigned int i, u16 gem)
 	return 0;
 }
 
-/* ★★ EVERY SERVICE THE OLT BRIDGED IS CARRIED (operator, 2026-10-23: Entel's VLAN 100, 300 and 3816
+/* EVERY SERVICE THE OLT BRIDGED IS CARRIED (operator, 2026-10-23: Entel's VLAN 100, 300 and 3816
  * beside the WAN's 200). The WAN's GEM keeps the data T-CONT; the GEM of each other service rides the
  * pool T-CONT that holds its alloc. */
 static void luna_services_sync(const struct omci_vlan_service *svc, unsigned int n)
@@ -7412,8 +7289,7 @@ static void luna_idle_tconts_sync(void)
 	}
 }
 
-/* ★★★ THE ALLOC-ID -> T-CONT BIND BELONGS TO Assign_Alloc-ID. ...
- * dev/MEASURED-luna_gpon.c.md sec 212. */
+/* THE ALLOC-ID -> T-CONT BIND BELONGS TO Assign_Alloc-ID. */
 static void luna_data_tcont_from_assign(u16 alloc, bool assigned)
 {
 	enum gpon_gem_us_bind bind;
@@ -7433,8 +7309,7 @@ static void luna_data_tcont_from_assign(u16 alloc, bool assigned)
 		alloc, gpon_gem_us_bind_name(bind));
 }
 
-/* ★★★ THE OWNERSHIP CONSUMER OWNS THE BIND, AND THIS OP *IS* ...
- * dev/MEASURED-luna_gpon.c.md sec 213. */
+/* THE OWNERSHIP CONSUMER OWNS THE BIND, AND THIS OP *IS* THE CONSUMER. */
 static void luna_data_alloc_changed(void *sh, u16 alloc, bool assigned)
 {
 	(void)sh;
@@ -7595,8 +7470,9 @@ static void luna_omci_poll(void)
 		 * replace the snapshot. In particular Reset must not collapse into a
 		 * following Create/Set that happens to recreate the same effective pair. */
 		if (accepted.kind != OMCI_ACCEPT_NONE) {
-			/* A Set the model accepted and a MIB Reset that unlocked ...
-			 * dev/MEASURED-luna_gpon.c.md sec 320. */
+			/* A Set the model accepted and a MIB Reset that unlocked every UNI owe the
+			 * same physical turn, and an AR=0 request owes it too: the obligation is
+			 * the acceptance, never the response. */
 			luna_uni_apply_kick();
 			break;
 		}
@@ -7620,8 +7496,7 @@ int gpon_install_data_gem(void)
 		pr_err("luna-gpon: DATA GEM DS install timeout\n");
 		return rc;
 	}
-	/* DATA flow DS routing = 0x2 (BIT1). Oracle-confirmed ...
-	 * dev/MEASURED-luna_gpon.c.md sec 214. */
+	/* DATA flow DS routing = 0x2 (BIT1). */
 	gpon_wr(GPON_GTC_DS_TRAFFIC_CFG + GPON_DATA_FLOW * DS_TRAFFIC_CFG_STRIDE, 0x2);
 
 	/* US GEM-port map: the data flow -> the OLT's gem, the gem-id stamped on US
@@ -7651,8 +7526,9 @@ int gpon_install_data_gem(void)
 		pi_packed_set(PI_PON_SID_Q_MAP_DS, GPON_CTRL_FLOW, 2, 0);
 	}
 
-	/* Multicast/broadcast GEM -> its own flow, BRIDGED and ...
-	 * dev/MEASURED-luna_gpon.c.md sec 215. */
+	/* Multicast/broadcast GEM -> its own flow, BRIDGED and DS-only: broadcast DS such as the
+	 * DHCP OFFER may ride this GEM rather than the unicast data GEM, and without a CAM entry
+	 * the GTC drops it. */
 	rc = luna_port_cam_write(GPON_MCAST_FLOW, GPON_MCAST_GEM);
 	if (rc < 0) {
 		pr_err("luna-gpon: MCAST GEM DS install timeout\n");
@@ -7662,8 +7538,7 @@ int gpon_install_data_gem(void)
 	 * variant, so DHCP-broadcast and ARP DS also drain to the NIC. */
 	gpon_wr(GPON_GTC_DS_TRAFFIC_CFG + GPON_MCAST_FLOW * DS_TRAFFIC_CFG_STRIDE, 0x3);
 
-	/* Data-flow SID classify commit -- the flow-1 US half-boot fix
-	 * dev/MEASURED-luna_gpon.c.md sec 216. */
+	/* Data-flow SID classify commit -- the flow-1 US half-boot fix */
 	if (relatch_us) {
 		int tries;
 
@@ -7878,8 +7753,7 @@ MODULE_PARM_DESC(onu_capacity, "this unit's stock T-CONTs,priority queues,schedu
 		 "(unset = the board's onu-capacity)");
 
 
-/* Bind an OLT-assigned Alloc-ID to a T-CONT in the GTC alloc ...
- * dev/MEASURED-luna_gpon.c.md sec 217. */
+/* Bind an OLT-assigned Alloc-ID to a T-CONT in the GTC alloc CAM. */
 static int luna_queue_drain(u8 qid)
 {
 	int rc;
@@ -7936,19 +7810,17 @@ static int gpon_install_tcont(u8 tcont, u16 alloc)
 	if (tcont == GPON_DATA_TCONT)
 		luna_data_tcont_alloc = alloc;
 
-	/* PON-MAC US scheduler activation. The GTC alloc CAM above ...
-	 * dev/MEASURED-luna_gpon.c.md sec 218. */
+	/* PON-MAC US scheduler activation. */
 	{
-		/* The queue comes from the PER-CHIP resolver, not a formula ...
-		 * dev/MEASURED-luna_gpon.c.md sec 219. */
+		/* The queue comes from the PER-CHIP resolver, not a formula spelled here. */
 		u8 qid = (tcont == GPON_OMCC_TCONT_ALT) ? swc->omcc_phys_qid
 						       : luna_tcont_phys_qid(tcont);
 		int drain_rc;
 		u32 qmapped;
 
 		pi_packed_set(PI_PON_TCONT_EN, tcont, 1, 1);	/* PON_TCONT_EN[tcont] (1b packed) */
-		/* Drain out the physical queue BEFORE binding it into the ...
-		 * dev/MEASURED-luna_gpon.c.md sec 220. */
+		/* Drain out the physical queue BEFORE binding it into the schedule mask -- the half
+		 * of the stock ponmac queue-add that was omitted. */
 		/* Like stock, only a queue joining the T-CONT is drained: a re-bind after a
 		 * teardown finds it still mapped, holding frames no grant will carry, and
 		 * that drain never completes (V2801RGW 2026-12-05, every Assign refused). */
@@ -7974,11 +7846,11 @@ static int gpon_install_tcont(u8 tcont, u16 alloc)
 		luna_queue_arm(qid);
 		if (ctrl_queue && tcont == GPON_DATA_TCONT)
 			luna_queue_arm(qid + 1);
-		/* Re-issue the OMCC classifier's SID-valid bit NOW, after the ...
-		 * dev/MEASURED-luna_gpon.c.md sec 221. */
+		/* Re-issue the OMCC classifier's SID-valid bit NOW, after the queue is fully armed
+		 * (drained, T-CONT-enabled, in the schedule mask, rated). */
 		if (sidvalid_last && qid == GPON_OMCC_PHYS_QID) {
-			/* arm_ctx witness: sample the queue's arm state at the ...
-			 * dev/MEASURED-luna_gpon.c.md sec 222. */
+			/* arm_ctx witness: sample the queue's arm state at the instant SIDVALID is
+			 * re-issued. */
 			u32 en   = pi_packed_get(PI_PON_TCONT_EN, tcont, 1);
 			u32 qmap = pi_packed_get(PI_PON_SCH_QMAP, tcont, swc->sch_qmap_bits) & 0x3u;
 			u32 pir  = pi_rd(PI_PON_QID_PIR_RATE + qid * PI_QID_RATE_STRIDE) & 0x3ffffu;
@@ -8000,8 +7872,9 @@ static int gpon_install_tcont(u8 tcont, u16 alloc)
 		 * confirms rev-A clears it "due to the tcont 16". */
 	}
 
-	/* The GMII re-latch used to be here, at Assign_ONU-ID time, ...
-	 * dev/MEASURED-luna_gpon.c.md sec 321. */
+	/* The GMII re-latch used to be here, at Assign_ONU-ID time, but stock does the ponmac
+	 * mode-set at driver init -- BEFORE any PLOAM -- while the GEM port map is written LATER at
+	 * Configure_Port-ID. */
 
 	luna_log("T-CONT %u <- alloc 0x%x bound (compl %d)\n",
 		tcont, alloc, rc);
@@ -8105,8 +7978,7 @@ static int luna_data_retire(void)
 }
 
 #ifdef CONFIG_GPON_GEM_DIAG
-/* The FAMILY's half of CONFIG_GPON_GEM_DIAG. ★★ IT PRINTS ...
- * dev/MEASURED-luna_gpon.c.md sec 223. */
+/* The FAMILY's half of CONFIG_GPON_GEM_DIAG. */
 static void luna_gem_diag_report(const struct gpon_data_armed *armed,
 				 const struct gpon_data_want *want,
 				 const struct omci_data_binding *binding)
@@ -8230,7 +8102,7 @@ static void luna_omci_service(void)
 		luna_omci_report_alarm();
 }
 
-/* ★★★ THE OLT'S VLAN SERVICE MODEL REACHES THIS FAMILY -- and what it can do
+/* THE OLT'S VLAN SERVICE MODEL REACHES THIS FAMILY -- and what it can do
  * with it is REPORTED rather than claimed.
  *
  * The core models the whole of ME 171: it decodes each row, DECIDES it into a
@@ -8347,8 +8219,8 @@ static void luna_omci_seq_show(struct seq_file *s)
 
 
 
-/* Several upstream-config registers (US_CFG, US_LASER, ...
- * dev/MEASURED-luna_gpon.c.md sec 224. */
+/* Several upstream-config registers (US_CFG, US_LASER, MIN_DELAY) sit behind a write-protect gate:
+ * a write only takes effect while the protect register holds the unlock magic. */
 static void gpon_wr_us_protected(u32 off, u32 val)
 {
 	gpon_wr(GPON_GTC_US_WRITE_PROTECT, GPON_US_WP_UNLOCK);
@@ -8356,8 +8228,8 @@ static void gpon_wr_us_protected(u32 off, u32 val)
 	gpon_wr(GPON_GTC_US_WRITE_PROTECT, GPON_US_WP_LOCK);
 }
 
-/* Program the upstream burst-mode overhead (PLOu preamble + ...
- * dev/MEASURED-luna_gpon.c.md sec 225. */
+/* Program the upstream burst-mode overhead (PLOu preamble + delimiter) the OLT asks for in its
+ * Upstream_Overhead PLOAM. */
 static void gpon_apply_boh(bool ranged)
 {
 	u8 oh[GPON_BOH_LEN];
@@ -8365,14 +8237,12 @@ static void gpon_apply_boh(bool ranged)
 	u8 rep, i, boh_len, size;
 	unsigned int want;
 
-	/* Exact port of the stock burst-overhead build. The old code ...
-	 * dev/MEASURED-luna_gpon.c.md sec 322. */
+	/* Exact port of the stock burst-overhead build. */
 	if (guard > 32)
 		guard = 32;
 	rep = guard / 8;			/* boh_repeat = whole guard bytes (fill index) */
 
-	/* WIDEN BEFORE CLAMPING. `rep + t3 + 3` reaches 262 and used ...
-	 * dev/MEASURED-luna_gpon.c.md sec 226. */
+	/* WIDEN BEFORE CLAMPING. */
 	want = t3 ? (unsigned int)rep + t3 + 3 : GPON_BOH_LEN;
 	if (want > GPON_BOH_MAX_LEN) {
 		/* The value came off the wire and the hardware field cannot hold
@@ -8398,8 +8268,8 @@ static void gpon_apply_boh(bool ranged)
 	oh[size - 2] = gpon_boh_delim[1];
 	oh[size - 1] = gpon_boh_delim[2];
 
-	/* BOH_REPEAT is NOT guard/8: it is the stored-byte index of ...
-	 * dev/MEASURED-luna_gpon.c.md sec 227. */
+	/* BOH_REPEAT is NOT guard/8: it is the stored-byte index of the LAST preamble byte before
+	 * the delimiter, (size - 4). */
 	gpon_wr(GPON_GTC_US_BOH_CFG,
 		(((size - 4) & 0xf) << 8) | (boh_len & 0xff));	/* REPEAT=size-4, LENGTH=full */
 	for (i = 0; i < size; i++)
@@ -8411,8 +8281,7 @@ static void gpon_apply_boh(bool ranged)
 		t3, boh_len, size, size, oh);
 }
 
-/* Upstream equalization delay. The OLT-visible burst time is ...
- * dev/MEASURED-luna_gpon.c.md sec 228. */
+/* Upstream equalization delay. */
 static void gpon_set_eqd(u32 value)
 {
 	u32 min_delay1 = (gpon_rd(GPON_GTC_US_MIN_DELAY) >> 7) & 0x1ff;
@@ -8428,16 +8297,14 @@ static void gpon_set_eqd(u32 value)
 		(intra & GPON_EQD_INFRAME_MASK));
 }
 
-/* HYBRID LAN/VLAN switch. VLAN filtering must be ON during ...
- * dev/MEASURED-luna_gpon.c.md sec 323. */
+/* HYBRID LAN/VLAN switch. */
 static unsigned int vlan_lan_o5_ticks = 4000;
 module_param(vlan_lan_o5_ticks, uint, 0644);
 MODULE_PARM_DESC(vlan_lan_o5_ticks, "poll ticks held at O5 before clearing VLAN_FILTER for LAN access (0=keep filtering on)");
 static u32 gpon_o5_entry_tick;
 static bool gpon_vlan_lan_open;
 
-/* Re-lock the TX CMU PLL at O3 entry. A fresh power-on under ...
- * dev/MEASURED-luna_gpon.c.md sec 229. */
+/* Re-lock the TX CMU PLL at O3 entry. */
 static void gpon_txpll_relock(void)
 {
 	if (!serdes_txpll_relock)
@@ -8472,8 +8339,8 @@ static void gpon_aes_arm_switch(u32 fc)
 }
 
 
-/* The REGISTER CLUSTER alone, and the split is the core's ...
- * dev/MEASURED-luna_gpon.c.md sec 230. */
+/* The REGISTER CLUSTER alone, and the split is the core's CONTRACT: gpon_ploam.h says of the
+ * o5_rearm_burst op "re-apply the US packed-burst register cluster. */
 static void gpon_o5_rearm_burst_regs(void)
 {
 	if (!READ_ONCE(luna_activation_ready))
@@ -8537,8 +8404,8 @@ static void gpon_fsm_set_state(u8 st)
 	/* Hybrid LAN/VLAN bookkeeping: mark O5 entry; on any drop below O5, re-arm VLAN
 	 * filtering for the next config and reset the LAN-open timer. */
 	if (st == 5 && prev != 5) {
-		/* Re-range completion diagnostic: if we had dropped below O5 ...
-		 * dev/MEASURED-luna_gpon.c.md sec 324. */
+		/* Re-range completion diagnostic: if we had dropped below O5 (fiber LOS, deact,
+		 * watchdog), this O5 re-entry closes the outage. */
 		if (gpon_rerange_start_j) {
 			gpon_rerange_cnt++;
 			gpon_last_outage_ms = jiffies_to_msecs(jiffies - gpon_rerange_start_j);
@@ -8553,14 +8420,14 @@ static void gpon_fsm_set_state(u8 st)
 		gpon_o5_entry_tick = gpon_fsm_ticks ? gpon_fsm_ticks : 1;
 		luna_mark(&luna_marks.o5_ms);
 		gpon_avc_sent = 0;	/* re-report oper-up to the OLT each online */
-		/* Re-apply the O5 packed-burst gate cluster + re-arm the HW ...
-		 * dev/MEASURED-luna_gpon.c.md sec 231. */
+		/* Re-apply the O5 packed-burst gate cluster + re-arm the HW auto- No_message
+		 * keepalive on EVERY O5 entry, not just at __init. */
 	}
 	gpon_led_pon_set(st);
 }
 
-/* Process-context worker for the stock SerDes CDR-reset ...
- * dev/MEASURED-luna_gpon.c.md sec 232. */
+/* Process-context worker for the stock SerDes CDR-reset (invert SDS_ANA_COM_REG12 bit15, hold 10
+ * ms, restore). */
 static bool full_serdes_reinit;	/* default OFF: A/B 2026-06-15 found re-running the full
 				 * gpon_serdes_init on re-range BREAKS the GPON (0/5 boots, link never
 				 * reaches O5 — the CMU/SDS reset races the FSM re-acquisition). Keep the
@@ -8597,8 +8464,7 @@ static void gpon_cdr_reset_worker(struct work_struct *w)
 		SDS_ANA_COM_REG12, cdr);
 }
 
-/* THIS FSM IS THE DUPLICATE. DO NOT EXTEND IT (2026-08-27). ...
- * dev/MEASURED-luna_gpon.c.md sec 233. */
+/* THIS FSM IS THE DUPLICATE. */
 static void luna_op_ploam_tx(void *sh, u8 queue, const u8 m[GPON_PLOAM_US_LEN])
 {
 	(void)sh;			/* single-instance driver: state is file-scope */
@@ -8640,7 +8506,8 @@ static void luna_op_set_eqd(void *sh, u32 multiframe, u32 intraframe)
 static void luna_op_us_ploam_flush(void *sh)
 {
 	(void)sh;
-	/* PLM_FLUSH_BUF is edge-triggered, 0 THEN 1, ... -- dev/MEASURED-luna_gpon.c.md sec 234. */
+	/* PLM_FLUSH_BUF is edge-triggered, 0 THEN 1, read-modify-write because
+	 * CRC_GEN_EN|ONUID_OVRD share the word. */
 	gpon_field(GPON_GTC_US_PLOAM_CFG, 4, 4, 0);
 	gpon_field(GPON_GTC_US_PLOAM_CFG, 4, 4, 1);
 }
@@ -8654,8 +8521,7 @@ static void luna_op_set_hw_state(void *sh, enum gpon_ostate st)
 static void luna_op_set_hw_onu_id(void *sh, u8 onu_id)
 {
 	(void)sh;
-	/* BOTH registers. The ONU-ID lives in two places on this GTC
-	 * dev/MEASURED-luna_gpon.c.md sec 235. */
+	/* BOTH registers. The ONU-ID lives in two places on this GTC */
 	gpon_field(GPON_GTC_DS_ONU_ID_STATUS, 15, 8, onu_id);
 	gpon_field(GPON_GTC_US_ONU_ID, 15, 8, onu_id);
 }
@@ -8685,8 +8551,8 @@ static void luna_op_install_data_gem(void *sh, u16 gem)
 static void luna_op_cdr_reseat(void *sh)
 {
 	(void)sh;
-	/* BOTH halves: the interface reset-B re-strobe does not ...
-	 * dev/MEASURED-luna_gpon.c.md sec 236. */
+	/* BOTH halves: the interface reset-B re-strobe does not re-lock the serializer CDR, the 10
+	 * ms invert/hold/restore pulse does, and that pulse cannot run in softirq. */
 	gpon_cdr_reseat();
 	schedule_work(&gpon_cdr_reset_work);
 }
@@ -8751,8 +8617,8 @@ static int luna_op_install_omcc(void *sh, u16 gem)
 static int luna_op_install_tcont(void *sh, u8 tcont, u16 alloc)
 {
 	(void)sh;
-	/* Park the unused CAM entries FIRST, so the entry about to be ...
-	 * dev/MEASURED-luna_gpon.c.md sec 237. */
+	/* Park the unused CAM entries FIRST, so the entry about to be written is the only one that
+	 * can match this Alloc-ID */
 	if (alloc_cam_park && tcont == GPON_OMCC_TCONT) {
 		int rc = gpon_alloc_cam_clear_others(GPON_OMCC_TCONT);
 
@@ -8762,8 +8628,8 @@ static int luna_op_install_tcont(void *sh, u8 tcont, u16 alloc)
 	return gpon_install_tcont(tcont, alloc);
 }
 
-/* `trace` is the one op left NULL-able: gpon_ploam.h calls it ...
- * dev/MEASURED-luna_gpon.c.md sec 238. */
+/* `trace` is the one op left NULL-able: gpon_ploam.h calls it "NEVER load-bearing, NULL is always
+ * legal" and the core null-checks it. */
 static struct gpon_ploam_cfg luna_ploam_cfg_live __maybe_unused;
 
 static const struct gpon_ploam_cfg luna_ploam_cfg __maybe_unused = {
@@ -8783,8 +8649,7 @@ static const struct gpon_ploam_cfg luna_ploam_cfg __maybe_unused = {
 	.data_tcont		= GPON_DATA_TCONT,	/* 8 on Luna */
 };
 
-/* The core's events, spoken out loud. `trace` is the ONE ...
- * dev/MEASURED-luna_gpon.c.md sec 239. */
+/* The core's events, spoken out loud. */
 static const char * const luna_ev_name[] = {
 	[GPON_PLOAM_EV_STATE]		= "state",
 	[GPON_PLOAM_EV_RERANGE_DONE]	= "rerange_done",
@@ -8879,8 +8744,7 @@ static bool luna_ev_is_decisive(enum gpon_ploam_ev ev)
 	}
 }
 
-/* The instrument must be REMOVABLE, because it is a SUSPECT. ...
- * dev/MEASURED-luna_gpon.c.md sec 240. */
+/* The instrument must be REMOVABLE, because it is a SUSPECT. */
 #ifdef CONFIG_GPON_PLOAM_DIAG
 static bool core_trace = true;
 module_param(core_trace, bool, 0644);
@@ -8889,19 +8753,19 @@ MODULE_PARM_DESC(core_trace, "1=the core FSM's events are printed (default; need
 static const bool core_trace;
 #endif
 
-/* FAMILY half of the core's gpon_ploam_diag: read THIS ...
- * dev/MEASURED-luna_gpon.c.md sec 241. */
+/* FAMILY half of the core's gpon_ploam_diag: read THIS silicon's counters and print the
+ * core-formatted line. */
 static unsigned long luna_poll_prev_jiffies;
 static u32 luna_poll_gap_ms;	/* start of this poll - start of the previous, ms */
 static u8 luna_rx_burst_idx;	/* DS PLOAMs this poll dequeued before the current one */
 
-/* FAMILY half of the core's gpon_bwcap_diag: the GTC's ...
- * dev/MEASURED-luna_gpon.c.md sec 242. */
+/* FAMILY half of the core's gpon_bwcap_diag. */
 static struct gpon_bwcap_diag luna_bwcap;
 static bool luna_bwcap_armed;
 
-/* The longest window the 8-bit CAP_FRAME_NUM allows: 255 ...
- * dev/MEASURED-luna_gpon.c.md sec 243. */
+/* The longest window the 8-bit CAP_FRAME_NUM allows: 255 frames = 32 ms, longer than the poll
+ * period, so the harvest (which re-arms) always comes first and no frame between two polls goes
+ * uncaptured. */
 #define LUNA_BWCAP_FRAMES	0xffu
 #define LUNA_BWCAP_RAW_N	6	/* raw entries shown per point */
 
@@ -9019,8 +8883,7 @@ static void luna_ploam_diag(enum gpon_ploam_diag_point p)
 	d.bwm_acpt   = gpon_bwm_acpt_since(&gpon_bwm_acpt_diag_last);
 	d.bwm_fail   = gpon_rd(GPON_GTC_DS_MISC_CNTR_BWM_FAIL);
 	d.bwm_inv    = gpon_rd(GPON_GTC_DS_MISC_CNTR_BWM_INV);
-	/* US-GTC misc PM: idx 2 = PLOAM_CPU_TX, idx 3 = ...
-	 * dev/MEASURED-luna_gpon.c.md sec 325. */
+	/* US-GTC misc PM: idx 2 = PLOAM_CPU_TX, idx 3 = PLOAM_AUTO_TX. */
 	cpu   = gpon_us_misc_cnt(2);
 	auto_ = gpon_us_misc_cnt(3);
 	d.us_ploam_tx = (cpu & 0xffff) + (cpu >> 16) + (auto_ & 0xffff) + (auto_ >> 16);
@@ -9155,8 +9018,8 @@ static void gpon_fsm_handle(const u8 *m)
 		luna_log("DS PLOAM onu_id=0x%02x type=0x%02x d=%*phN\n",
 				    onu_id, type, 8, d);
 
-	/* Say which FSM is dispatching, once, so a boot log is never ...
-	 * dev/MEASURED-luna_gpon.c.md sec 244. */
+	/* Say which FSM is dispatching, once, so a boot log is never ambiguous about its own
+	 * subject. */
 	{
 		static bool said;
 
@@ -9169,16 +9032,14 @@ static void gpon_fsm_handle(const u8 *m)
 	if (!READ_ONCE(luna_activation_ready))
 		return;
 
-	/* Ticks x 10, NOT the wall clock, and the more accurate clock ...
-	 * dev/MEASURED-luna_gpon.c.md sec 326. */
+	/* Ticks x 10, NOT the wall clock, and the more accurate clock is the wrong one here. */
 	if (!gpon_ploam_ds_repetitive(type))
 		luna_ploam_capture(GPON_OLT_DS, m, GPON_PLOAM_DS_LEN);
 	gpon_ploam_ds(&luna_ploam, m, GPON_PLOAM_DS_LEN,
 		      luna_now_ms());
 }
 
-/* Has the WAN netdev received NOTHING? Both watchdogs below ...
- * dev/MEASURED-luna_gpon.c.md sec 245. */
+/* Has the WAN netdev received NOTHING? */
 static bool gpon_wan_rx_silent(void)
 {
 	u32 n = rtl9602c_eth_wan_rx_count();
@@ -9377,8 +9238,7 @@ static void gpon_fsm_poll(struct timer_list *t)
 	luna_lan_keep_open_poll();
 	if (!READ_ONCE(luna_activation_ready))
 		goto drain_downstream;
-	/* The PERIODIC half of the FSM is the core's, as the ...
-	 * dev/MEASURED-luna_gpon.c.md sec 246. */
+	/* The PERIODIC half of the FSM is the core's, as the downstream dispatch is. */
 	gpon_ploam_tick(&luna_ploam);
 	WRITE_ONCE(luna_health_los,
 		   !!(gpon_rd(GPON_GTC_DS_LOS_CFG_STS) & GPON_OPTIC_LOS_SIG));
@@ -9390,8 +9250,8 @@ drain_downstream:
 	luna_ds_ploam_drain(false);
 	if (!READ_ONCE(luna_activation_ready))
 		goto next_poll;
-	/* Both provisioning follow-ups are one core poll: the WAN ...
-	 * dev/MEASURED-luna_gpon.c.md sec 247. */
+	/* Both provisioning follow-ups are one core poll: the WAN data GEM once the OLT has issued
+	 * its ME268 GEM-CTP Create. */
 	gpon_ploam_poll_provision(&luna_ploam, luna_now_ms());
 	luna_omci_service();
 
@@ -9420,8 +9280,7 @@ drain_downstream:
 			gpon_us_intr_svc_cnt++;
 	}
 
-	/* O5 provisioning watchdog. A boot that reached O5 locally ...
-	 * dev/MEASURED-luna_gpon.c.md sec 248. */
+	/* O5 provisioning watchdog. */
 	gpon_ploam_poll_watchdog(&luna_ploam, gpon_wan_rx_silent(),
 				 luna_now_ms());
 	if (!(luna_ploam.ticks % 100))
@@ -9438,8 +9297,7 @@ drain_downstream:
 			luna_log("pon_rerange: refused at O%u, nothing to leave\n", was);
 	}
 
-	/* Autonomous downstream-LOS recovery (fiber pull). The OLT ...
-	 * dev/MEASURED-luna_gpon.c.md sec 327. */
+	/* Autonomous downstream-LOS recovery (fiber pull). */
 	if (los_rerange_ticks && gpon_fsm_state >= 2) {
 		bool optic_los = !!(gpon_rd(GPON_GTC_DS_LOS_CFG_STS) & GPON_OPTIC_LOS_SIG);
 		/* A chip with no declared SDS_FIB_STATUS has no second witness, and an
@@ -9447,14 +9305,13 @@ drain_downstream:
 		bool sds_dark  = SDS_FIB_STATUS &&
 				 !(sw_rd(SDS_FIB_STATUS) & SDS_FIB_SDS_SDET);
 
-		/* Real DS-light loss = the GTC optical-LOS AND the SoC SerDes ...
-		 * dev/MEASURED-luna_gpon.c.md sec 249. */
+		/* Real DS-light loss = the GTC optical-LOS AND the SoC SerDes signal-detect both
+		 * gone. */
 		gpon_ploam_poll_los(&luna_ploam, optic_los, sds_dark,
 				    luna_now_ms());
 	}
 
-	/* Hybrid LAN/VLAN: clear VLAN_FILTER so the LAN ports forward ...
-	 * dev/MEASURED-luna_gpon.c.md sec 250. */
+	/* Hybrid LAN/VLAN: clear VLAN_FILTER so the LAN ports forward to the CPU. */
 	if (!lan_keep_open && gpon_fsm_state == 5 && !gpon_vlan_lan_open && vlan_lan_o5_ticks &&
 		   gpon_o5_entry_tick && (gpon_fsm_ticks - gpon_o5_entry_tick) > vlan_lan_o5_ticks) {
 		/* legacy O5-gated: keep filtering through ranging and config-apply, then
@@ -9481,15 +9338,14 @@ drain_downstream:
 			gpon_us_misc_cnt(2), gpon_us_misc_cnt(4),
 			gpon_rd(GEM_US_STAT(GPON_OMCC_FLOW)), gpon_rd(TCONT_IDLE_STAT(16)),
 			gpon_rd(TCONT_IDLE_STAT(GPON_DATA_TCONT)));
-	/* US-OMCI egress stall localizer, SAFE reads only (no pi_rd, ...
-	 * dev/MEASURED-luna_gpon.c.md sec 251. */
+	/* US-OMCI egress stall localizer, SAFE reads only (no pi_rd, no cross-driver accessor --
+	 * both were the suspected hang sources). */
 	if (trace && gpon_fsm_state == 5 && (gpon_fsm_ticks % 150) == 0) {
-		int j;
 		/* OLT-independent US-OMCI datapath self-test: inject synthetic OMCI frames
 		 * through OUR TX path, so the rxsid read below reflects whether our
-		 * steering reaches the US-NIC with no dependency on the OLT. */
-		for (j = 0; j < 1; j++)	/* de-burst: ONE inject/tick. The 4-burst in one softirq tick overran the GMAC TX fetch engine — it drained ~3, parked at the producer head, the ring filled, and (no TDU re-kick) stayed parked, freezing ALL GMAC TX. */
-			rtl9602c_eth_omci_selftest();
+		 * steering reaches the US-NIC with no dependency on the OLT. ONE inject per
+		 * tick: a burst parks the GMAC TX fetch engine. */
+		rtl9602c_eth_omci_selftest();
 		/* rxsid = RX_SID_GOOD_CNT_US[0..4]; group [4] is the OMCC SID. Non-zero
 		 * means the US OMCI frame DOES reach the US-NIC classifier, so the stall
 		 * is downstream at the queue/scheduler; zero with ustx=0 means it never
@@ -9530,13 +9386,11 @@ drain_downstream:
 	/* While unregistered in O3, re-offer our Serial_Number_ONU ~twice a second
 	 * (the OLT grants SN windows intermittently). */
 	gpon_ploam_poll_sn_reoffer(&luna_ploam, luna_now_ms());
-	/* Periodic O5 upstream-PLOAM keepalive. Once ranged the FSM ...
-	 * dev/MEASURED-luna_gpon.c.md sec 252. */
+	/* Periodic O5 upstream-PLOAM keepalive. */
 	gpon_ploam_poll_keepalive(&luna_ploam, luna_now_ms());
 	gpon_ploam_poll_rei(&luna_ploam, luna_now_ms());
 
-	/* Runtime DS-CDR-wedge recovery -- the stock link-state-check ...
-	 * dev/MEASURED-luna_gpon.c.md sec 253. */
+	/* Runtime DS-CDR-wedge recovery -- the stock link-state-check this driver was missing. */
 	if (cdr_stuck_recover) {
 		static int cdr_pending;
 		u32 sts = gpon_rd(GPON_GTC_DS_INTR_STS);
@@ -9562,8 +9416,7 @@ drain_downstream:
 		}
 	}
 
-	/* Periodic DS multiframe/BWmap ESD-recover (stock ...
-	 * dev/MEASURED-luna_gpon.c.md sec 328. */
+	/* Periodic DS multiframe/BWmap ESD-recover (stock gpon_esdRecover_expire, ~5 s). */
 	if (gpon_esd_recover && gpon_fsm_state >= 3) {
 		static unsigned long esd_last_j;
 		static bool esd_init;
@@ -9602,8 +9455,7 @@ next_poll:
 	spin_unlock(&luna_fsm_lock);
 }
 
-/* Stock's omitted LDO init step, byte-exact. SC-indirect ...
- * dev/MEASURED-luna_gpon.c.md sec 254. */
+/* Stock's omitted LDO init step, byte-exact. */
 static void __init rtl9602c_sc_ldo_init(void)
 {
 	u32 fdca, t130 = sw_rd(THERMAL_CTRL_0);
@@ -9627,8 +9479,8 @@ static void __init rtl9602c_sc_ldo_init(void)
 	pr_info("luna-gpon: sc_ldo_init AFTER: 0x130=0x%08x\n", sw_rd(THERMAL_CTRL_0));
 }
 
-/* The laser's enable pins are SoC GPIOs on some boards, and ...
- * dev/MEASURED-luna_gpon.c.md sec 255. */
+/* The laser's enable pins are SoC GPIOs on some boards, and the driver that NEEDS the laser owns
+ * them. */
 static struct gpio_desc *laser_tx_dis;	/* from DT; NULL = this board has none */
 static struct gpio_desc *laser_tx_pwr;
 /* Board pad routing: IO_GPIO_EN w0 w1, GPIO dir/data ABCD, dir/data EFGH. A board
@@ -9881,8 +9733,7 @@ static int __init rtl9602c_gpon_init(void)
 	unsigned int i;
 	int ret;
 
-	/* The op table is checked BEFORE any hardware is touched. C ...
-	 * dev/MEASURED-luna_gpon.c.md sec 256. */
+	/* The op table is checked BEFORE any hardware is touched. */
 	missing = gpon_ploam_ops_missing(&luna_ploam_ops);
 	if (missing) {
 		pr_err("luna-gpon: realtek-luna's struct gpon_ploam_ops leaves the MANDATORY op ->%s NULL -- refusing to probe (nothing has been touched)\n",
@@ -9929,11 +9780,9 @@ static int __init rtl9602c_gpon_init(void)
 		return -ENOMEM;
 	}
 
-	/* Detect the chip from the DT root compatible. The RTL9607C ...
-	 * dev/MEASURED-luna_gpon.c.md sec 330. */
+	/* Detect the chip from the DT root compatible. */
 	is_9607c = of_machine_is_compatible("realtek,rtl9607c");
-	/* The THIRD chip. Its table was already in the tree, named by ...
-	 * dev/MEASURED-luna_gpon.c.md sec 257. */
+	/* The THIRD chip. */
 	is_9603cvd = of_machine_is_compatible("realtek,rtl9603cvd");
 
 	/* Select this chip's SWCORE offsets BEFORE the first sw_rd/sw_wr of any
@@ -9958,8 +9807,8 @@ static int __init rtl9602c_gpon_init(void)
 		swc->chip, swc->io_mode_en, swc->io_i2c_en_bus0, swc->io_oem_en,
 		swc->io_gpio_en, swc->sds_fib_status, swc->sds_reg0);
 
-	/* IO_MODE_EN.OEM_EN routes the optical front-end pads -- ...
-	 * dev/MEASURED-luna_gpon.c.md sec 258. */
+	/* IO_MODE_EN.OEM_EN routes the optical front-end pads -- TX_DISABLE, the optical TX
+	 * signal-detect and the BOSA RX signal-detect -- to the GPON block. */
 	if (!is_9607c && !is_9603cvd) {
 		u32 before = sw_rd(SOC_IO_MODE_EN);
 
@@ -9995,8 +9844,7 @@ static int __init rtl9602c_gpon_init(void)
 		if (ipen) {
 			u32 mask = SOC_IP_EN_PON;
 
-			/* The 9603CVD sets bit 25 unconditionally, not just the ...
-			 * dev/MEASURED-luna_gpon.c.md sec 331. */
+			/* The 9603CVD sets bit 25 unconditionally, not just the 9607C. */
 			if (is_9607c || is_9603cvd)
 				mask |= SOC_IP_EN_PONPBO;	/* PON-IP window / packet datapath */
 			writel(readl(ipen) | mask, ipen);
@@ -10030,8 +9878,7 @@ static int __init rtl9602c_gpon_init(void)
 		pr_warn("luna-gpon: scratch R/W failed — MAC may be gated\n");
 	gpon_wr(GPON_TEST, GPON_TEST_SCRATCH);
 
-	/* The GPIO pad routing is Board C's, and its register MOVED. ...
-	 * dev/MEASURED-luna_gpon.c.md sec 259. */
+	/* The GPIO pad routing is Board C's, and its register MOVED. */
 	if (board_gpio_pads_set && SOC_IO_GPIO_EN) {
 		sw_wr(SOC_IO_GPIO_EN, board_gpio_pads[0]);
 		sw_wr(SOC_IO_GPIO_EN + 4, board_gpio_pads[1]);
@@ -10050,8 +9897,7 @@ static int __init rtl9602c_gpon_init(void)
 		pr_info("luna-gpon: GPIO pads set (gpio_en0=0x%08x gpio_en1=0x%08x)\n",
 			sw_rd(SOC_IO_GPIO_EN), sw_rd(SOC_IO_GPIO_EN + 4));
 	} else if (is_9603cvd && gpio_pad_9603cvd) {
-		/* The 9603CVD's OWN pad recipe, from its OWN board: MEASURED ...
-		 * dev/MEASURED-luna_gpon.c.md sec 260. */
+		/* The 9603CVD's OWN pad recipe, from its OWN board. */
 		void __iomem *gpio = ioremap(GPIO_PHYS_BASE, GPIO_REG_SIZE);
 
 		sw_wr(SOC_IO_GPIO_EN, 0x00008014u);	/* 0x3c on this chip */
@@ -10070,19 +9916,19 @@ static int __init rtl9602c_gpon_init(void)
 				   : "this board declares no realtek,gpio-pads");
 	}
 
-	/* The panel-LED block is Board C's and is gated off on the ...
-	 * dev/MEASURED-luna_gpon.c.md sec 261. */
+	/* The panel-LED block is Board C's and is gated off on the 9603CVD at both funnels
+	 * (gpon_led_init + gpon_led_force). */
 	if (!is_9607c)
 		gpon_led_init();
 
-	/* Bring up the PON SerDes so the MAC core gets its clock, ...
-	 * dev/MEASURED-luna_gpon.c.md sec 332. */
+	/* Bring up the PON SerDes so the MAC core gets its clock, then confirm the MAC completed
+	 * reset. */
 	{
 		const char *via;
 		int sret;
 
-		/* The SECOND writer of the GPIO pad array: this function ...
-		 * dev/MEASURED-luna_gpon.c.md sec 333. */
+		/* The SECOND writer of the GPIO pad array: this function writes the 9602C's
+		 * SC-indirect engine at 0x3c/0x40/0x44. */
 		if (!is_9607c && !is_9603cvd)
 			rtl9602c_sc_ldo_init();	/* 9602C SC-indirect LDO/thermal — different registers on 9603CVD/9607C */
 		else if (is_9603cvd)
@@ -10167,7 +10013,7 @@ static int __init rtl9602c_gpon_init(void)
 			goto fail_maps;
 
 		/*
-		 * M3 DIAGNOSTIC (temporary): does forcing FIB_REG16 FRC_SD/SEL_RX_SD make
+		 * RTL9607C signal-detect probe: does forcing FIB_REG16 FRC_SD/SEL_RX_SD make
 		 * SDS_SDET assert? Splits SoC-side SD gating from no light at the RX pins.
 		 */
 		if (is_9607c) {
@@ -10192,14 +10038,15 @@ static int __init rtl9602c_gpon_init(void)
 		}
 	}
 
-	/* Probe the external RTL8290B BOSA over I2C (read-only ...
-	 * dev/MEASURED-luna_gpon.c.md sec 334. */
+	/* Probe the external RTL8290B BOSA over I2C (read-only chip-ID check): the optical RX
+	 * signal-detect comes from this chip, so this validates the I2C transport before the
+	 * RX-enable writes. */
 	mutex_lock(&bosa_lock);
 	if (!bosa_before_serdes)		/* else already probed before the SerDes */
 		bosa_probe();
 
-	/* skip_bosa (warm boot): leave the externally-powered BOSA in ...
-	 * dev/MEASURED-luna_gpon.c.md sec 335. */
+	/* skip_bosa (warm boot): leave the externally-powered BOSA in whatever state it is in and
+	 * run only the SoC side. */
 	if (skip_bosa || !bosa_regs_live()) {
 		pr_info("luna-gpon: RTL boot programming skipped; GN awaits per-unit calibration\n");
 		goto skip_bosa_init;
@@ -10277,8 +10124,7 @@ skip_bosa_init:
 	proc_create_single("ploamcap", 0444, NULL, ploamcap_proc_show);
 #endif
 
-	/* Upstream burst CONFIG + laser-enable timing. The GTC MAC ...
-	 * dev/MEASURED-luna_gpon.c.md sec 264. */
+	/* Upstream burst CONFIG + laser-enable timing. */
 	/* Only the burst-enable polarity now (the rest waits for activation): with
 	 * 0 here BEN idled ACTIVE until activation, and a board that cannot reach
 	 * activation kept its laser on -- the V2801RGW jammed GPON2 in O1. */
@@ -10294,8 +10140,8 @@ skip_bosa_init:
 	gpon_wr(GPON_GEM_US_PTI_CFG, force_idle ? 0x80001010u : 0x00001010u);	/* FS_GEM_IDLE(bit31)=force_idle: bisection diag (stock=0) */
 	gpon_wr_us_protected(GPON_GTC_US_LASER, gtune->us_laser);	/* per chip: 0x2028 / 0x1820 */
 
-	/* The laser bias is loaded LOW for acquisition (see ...
-	 * dev/MEASURED-luna_gpon.c.md sec 265. */
+	/* The laser bias is loaded LOW for acquisition (see bosa_apc_calibrate): the DS-RX killer
+	 * is the IDLE-emission LEVEL, i.e. */
 	gpon_field(GPON_GTC_DS_ONU_ID_STATUS, 15, 8, 0xff);	/* DS ONU-ID = broadcast */
 	gpon_field(GPON_GTC_US_ONU_ID, 15, 8, 0xff);		/* US ONU-ID = broadcast */
 	/* DS_CFG's FEC detection threshold, asserted deliberately (2026-09-08): the
@@ -10323,16 +10169,14 @@ skip_bosa_init:
 	 * reset clears the register, so it must be re-set here. */
 	gpon_wr(GPON_GTC_DS_INTR_MASK, 0x070f);
 
-	/* Upstream burst TIMING. MIN_DELAY1 = 290 bits, MIN_DELAY2 = ...
-	 * dev/MEASURED-luna_gpon.c.md sec 336. */
+	/* Upstream burst TIMING. */
 	gpon_wr_us_protected(GPON_GTC_US_MIN_DELAY, 0x9132);
 	/* An __init caller of the equalization-delay computation, through the core's
 	 * gpon_ploam_set_eqd(). Do NOT satisfy it by copying the arithmetic back in
 	 * here -- that fork is what killed gpon_proto.c. */
 	gpon_set_eqd(0);			/* pre-ranging EqD = 290*128 = 0x9100 */
 
-	/* O5 grant-burst optical config -- the "Laser out"/LOAi wall ...
-	 * dev/MEASURED-luna_gpon.c.md sec 266. */
+	/* O5 grant-burst optical config -- the "Laser out"/LOAi wall (2026-06-13). */
 	gpon_wr_us_protected(0x5188, gtune->us_optic_sd_th);	/* US_OPTIC_SD_TH: per chip (9602C live 0x00504bfa, 9603CVD live 0x00a07fff) */
 	gpon_field(0x526c, 0, 0, 1);			/* US_PWR_SAV_MODE.PWR_SAV_MODE = 1 (live stock = 1) */
 	if (gtune->us_pwr_sav_dg_tx_opt)
@@ -10340,8 +10184,8 @@ skip_bosa_init:
 	gpon_wr(GPON_GEM_US_PWR_SAV_CFG, (0x10u << 16) | 0x100u);	/* GEM_US_PWR_SAV_CFG = 0x00100100 (live stock) */
 	gpon_wr(GPON_GEM_US_EOB_MERGE, 0x00000028u);			/* GEM_US_EOB_MERGE = 0x28 (live stock; mine omitted) */
 
-	/* Default upstream burst overhead (G.984.3): 0xAA preamble ...
-	 * dev/MEASURED-luna_gpon.c.md sec 267. */
+	/* Default upstream burst overhead (G.984.3): 0xAA preamble run plus the standard
+	 * 0xAB,0x59,0x83 delimiter. */
 	gpon_apply_boh(false);
 
 	/* US-FEED RE-ARM (stock dataPath_reset arm order): pbo_init ran early and the
@@ -10350,12 +10194,10 @@ skip_bosa_init:
 	if (datapath_rearm)
 		gpon_us_feed_rearm();
 
-	/* The SDS upstream-TX serializer registers are deliberately ...
-	 * dev/MEASURED-luna_gpon.c.md sec 268. */
+	/* The SDS upstream-TX serializer registers are deliberately NOT forced here. */
 	gpon_parse_sn(onu_sn);
 
-	/* Bring the core's FSM object up alongside ours; it does not ...
-	 * dev/MEASURED-luna_gpon.c.md sec 269. */
+	/* Bring the core's FSM object up alongside ours */
 	luna_ploam_cfg_live = luna_ploam_cfg;
 	luna_ploam_cfg_live.hold = gpon_hold;
 	luna_ploam_cfg_live.cdr_reseat_on_reactivate = cdr_reseat_on_reactivate;
@@ -10367,8 +10209,7 @@ skip_bosa_init:
 	 * so the core must get the same value or the two FSMs bind the OMCC T-CONT
 	 * to different allocs under one module parameter. */
 	luna_ploam_cfg_live.omcc_alloc_override = gpon_omcc_alloc;
-	/* The three tick tunables. Leaving them out was a silent ...
-	 * dev/MEASURED-luna_gpon.c.md sec 270. */
+	/* The three tick tunables. */
 	luna_ploam_cfg_live.trace = trace;
 	luna_ploam_cfg_live.los_rerange_ticks = los_rerange_ticks;
 	luna_ploam_cfg_live.o4_ranging_timeout_ticks = o4_ranging_timeout_ticks;

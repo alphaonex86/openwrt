@@ -69,8 +69,7 @@ module_param(rst_rxfifo, int, 0644);
 MODULE_PARM_DESC(rst_rxfifo,
 	"CFG_PCSXF RST_RXFIFO mask to program (-1 = leave the bootloader's value)");
 
-/* CFG_PHY_CTRL BASE_PHYAD. MEASURED 2026-08-24 on the G24W: ...
- * dev/MEASURED-luna_eth.c.md sec 57. */
+/* CFG_PHY_CTRL BASE_PHYAD. */
 static int base_phyad = 0;
 module_param(base_phyad, int, 0644);
 MODULE_PARM_DESC(base_phyad,
@@ -89,7 +88,8 @@ MODULE_PARM_DESC(gphy_settle_us,
 		 "sampling BUSY (0 = sample immediately, which returns success "
 		 "before the transaction begins and reads a stale zero)");
 
-/* Default 1 since 2026-08-23: emulating ... -- dev/MEASURED-luna_eth.c.md sec 58. */
+/* Default 1 since 2026-08-23: emulating dal_rtl9603cvd_switch_init showed the vendor write PHY
+ * POWER at OCP 0xA400 on ALL of phy0..phy5. */
 static int gphy_map = 1;
 /* The writable parameter itself is declared beside luna_chip_gphy_lock: its setter
  * has to take that mutex, and a knob that steers an address must not be able to
@@ -103,8 +103,8 @@ static bool cpu_no_loopback = true;
 module_param(cpu_no_loopback, bool, 0644);
 MODULE_PARM_DESC(cpu_no_loopback, "drop the CPU port from its own egress flood (stops self-loopback RX)");
 
-/* ★ A FRAME THE CPU FLOODS COMES BACK IN ON THE CPU PORT, AND ...
- * dev/MEASURED-luna_eth.c.md sec 2. */
+/* ★ A FRAME THE CPU FLOODS COMES BACK IN ON THE CPU PORT, AND NO SWITCH REGISTER STOPS IT -- the
+ * vendor does it PER PACKET, in the TX descriptor. */
 static bool lan_flood_direct = true;
 module_param(lan_flood_direct, bool, 0644);
 MODULE_PARM_DESC(lan_flood_direct, "send CPU-originated multicast/broadcast to an explicit egress mask (the flood set minus the CPU port) instead of letting the switch flood it back at us");
@@ -114,14 +114,14 @@ MODULE_PARM_DESC(lan_flood_direct, "send CPU-originated multicast/broadcast to a
  * the rest selects tag sizes, the 0x04 protocol and the 0x8899 match. Clearing
  * CTEN_RX leaves the raw in-band tag in the delivered frame. */
 #define CPUTAGCR_INIT	0x9022FF04
-/* R_CPUTAG1CR[14:8] selects WHICH downstream stream-id the ...
- * dev/MEASURED-luna_eth.c.md sec 4. */
+/* R_CPUTAG1CR[14:8] selects WHICH downstream stream-id the GMAC traps to the CPU as OMCI, and there
+ * is no SID literal here any more (2026-09-11). */
 #define CPUTAG1CR_SID(s)	(((s) & 0x7fu) << 8)	/* R_CPUTAG1CR[14:8] */
 #define CPUTAG1CR_SID_MASK	CPUTAG1CR_SID(0x7fu)
 #define ABLTY_CPU_FORCE	0xBFFF		/* CPU-port forced-ability mode (keep)	*/
 
 
-/* switch core (SWCORE), phys 0x1b000000 -- dev/MEASURED-luna_eth.c.md sec 5. */
+/* switch core (SWCORE), phys 0x1b000000 */
 #define   STP_STATE_MASK	0x3
 #define   STP_FORWARDING	0x3
 
@@ -173,8 +173,8 @@ struct luna_eth_chip {
 	/* --- SoC glue OUTSIDE the switch's own register space ---------------- */
 	u32	sys_status;	/* 0 = this chip's bring-up does not use it	*/
 
-	/* ★ A MODEL FACT LIVING IN THE CHIP TABLE, said out loud ...
-	 * dev/MEASURED-luna_eth.c.md sec 6. */
+	/* ★ A MODEL FACT LIVING IN THE CHIP TABLE, said out loud because the two are not the same
+	 * thing. */
 	u8	wan_mac_offset;
 	u32	cold_phy_status;	/* native cold PHY recipe; 0 keeps the warm path */
 	/* The one silicon revision (MODEL_NAME_INFO, read at bring-up) whose
@@ -201,8 +201,7 @@ static const struct luna_eth_chip luna_chip_rtl9607c = {
 	.swcore_rst	= 0x00108,
 	.fephy_poll	= 0,	/* every PHY here is a GPHY: no FE auto-poller	*/
 	.cfg_phy_ini	= 0x0004C,
-	/* ★ 0 WRITTEN DOWN, not left to the compiler (2026-09-14). ...
-	 * dev/MEASURED-luna_eth.c.md sec 7. */
+	/* ★ 0 WRITTEN DOWN, not left to the compiler (2026-09-14). */
 	.cfg_phy_ctrl	= 0,	/* NOT ESTABLISHED on this die -- never the sibling's */
 	.cfg_pcsxf	= 0,	/* NOT ESTABLISHED on this die -- the write is skipped */
 	.piso_per_word	= 1,
@@ -221,14 +220,12 @@ static const struct luna_eth_chip luna_chip_rtl9607c = {
 	.gphy_patch_rev	= LUNA_REV_B,	/* rev A/C dies run other patches: not ported */
 };
 
-/* The RTL9603CVD entry -- every field read from THIS chip's ...
- * dev/MEASURED-luna_eth.c.md sec 8. */
+/* The RTL9603CVD entry -- every field read from THIS chip, never carried over from the sibling. */
 static const struct luna_eth_chip luna_chip_rtl9603cvd = {
 	.sw_map		= &rtl9603cvd_sw_map,
 	.name		= "RTL9603CVD",
 	.flow = &luna_flow_rtl9603cvd,
-	/* MEASURED 2026-08-27, stock vs ours, SWCORE 0x180..0x1fc: ...
-	 * dev/MEASURED-luna_eth.c.md sec 9. */
+	/* MEASURED 2026-08-27, stock vs ours, SWCORE 0x180..0x1fc. */
 	.force_pon_ablty = 1,
 	.last_port	= 5,	/* 0..2 FE; 3 GE; 4 PON; 5 CPU (6 = PBO loopback)*/
 	.gphy_ports	= 0x08,	/* ONLY port 3 is a GPHY; 0..2 are FE PHYs	*/
@@ -249,8 +246,7 @@ static const struct luna_eth_chip luna_chip_rtl9603cvd = {
 	.ablty_force_x	= 0,
 	.sds_fib_status	= 0,
 	.sys_status	= 0xB8000044,	/* SoC handshake, outside SWCORE		*/
-	/* MEASURED on THIS unit's own stock, two independent sources ...
-	 * dev/MEASURED-luna_eth.c.md sec 10. */
+	/* MEASURED on THIS unit's own stock, two independent sources agreeing. */
 	.wan_mac_offset	= 5,
 	.cold_phy_status = 0,	/* keep the existing warm PHY path on this die */
 };
@@ -273,12 +269,13 @@ static const struct luna_eth_chip luna_chip_rtl9603cvd = {
 #define ABLTY_1G_FULL_LINK	0x16	/* speed=1000, duplex=full, link=up	*/
 #define ABLTY_FORCE_ALL		0xFFF	/* force all basic abilities		*/
 
-/* The port map lives in the chip table: the RTL9607C has 11 ...
- * dev/MEASURED-luna_eth.c.md sec 11. */
+/* The port map lives in the chip table: the RTL9607C has 11 ports with the CPU at 9, the RTL9603CVD
+ * SIX with the CPU at 5 and the PON at 4. */
 #define RTL_CPU_TAG_LEN		8
 #define RTL_CPU_TAG_ETYPE	0x8899
 
-/* SOC_SW_ENABLE and its bits are the FAMILY's -- ... -- dev/MEASURED-luna_eth.c.md sec 12. */
+/* SOC_SW_ENABLE and its bits are the FAMILY's -- luna_eth_regs.h, which also records that this
+ * driver and gpon-rtl960x.c name bit 5 differently. */
 #define   CMD_GPHY_RST_PS	BIT(6)	/* SOFTWARE_RST(0x0E0) bit 6	*/
 #define   FEPHY_STOP_POLL	BIT(16)	/* in fephy_poll: 1 = auto-poller OFF	*/
 
@@ -302,7 +299,7 @@ static const struct luna_eth_chip luna_chip_rtl9603cvd = {
 #define RTL8221B_RST_BIT	BIT(28)
 #define RTL8221B_PHYAD		6
 
-/* MII BMCR/BMSR bits. The MII register bits are ... -- dev/MEASURED-luna_eth.c.md sec 13. */
+/* MII BMCR/BMSR bits. */
 
 
 static const struct luna_eth_gmac luna_chip_gmac = {
@@ -335,10 +332,9 @@ static inline void sw_or(struct luna_eth *ep, u32 r, u32 v) { sw_wr(ep, r, sw_rd
 
 #include "luna_flow.c"
 
-/* internal GPHY MDIO (indirect window) -- dev/MEASURED-luna_eth.c.md sec 17. */
+/* internal GPHY MDIO (indirect window) */
 
-/* gphy_map picks the OCP map, so it is part of the ADDRESS ...
- * dev/MEASURED-luna_eth.c.md sec 18. */
+/* gphy_map picks the OCP map, so it is part of the ADDRESS every transaction uses. */
 static int gphy_map_set(const char *val, const struct kernel_param *kp)
 {
 	int rc;
@@ -397,8 +393,7 @@ static int gphy_read_ocp__locked(struct luna_eth *ep, unsigned int phyad,
 	return 0;
 }
 
-/* > 0 and *out set, or negative with *out LEFT EXACTLY AS IT ...
- * dev/MEASURED-luna_eth.c.md sec 20. */
+/* > 0 and *out set, or negative with *out LEFT EXACTLY AS IT */
 static int gphy_read__locked(struct luna_eth *ep, unsigned int phyad,
 			     unsigned int reg, u16 *out)
 {
@@ -463,8 +458,8 @@ static const struct luna_phy_ops luna_chip_phy_ops = {
 	.write	= luna_phy_write,
 };
 
-/* The OCP address THIS BOARD'S OWN ADMINISTRATIVE PATH uses, ...
- * dev/MEASURED-luna_eth.c.md sec 21. */
+/* The OCP address THIS BOARD'S OWN ADMINISTRATIVE PATH uses, which is NOT the one its bring-up
+ * uses. */
 static u32 gphy_ocp_miim(struct luna_eth *ep, unsigned int p, unsigned int reg)
 {
 	if (ep->cs.c->gphy_ports & BIT(p))
@@ -472,8 +467,8 @@ static u32 gphy_ocp_miim(struct luna_eth *ep, unsigned int p, unsigned int reg)
 	return (reg & 0x1f) << 1;
 }
 
-/* Power up + (re)start auto-negotiation on the integrated ...
- * dev/MEASURED-luna_eth.c.md sec 22. */
+/* Power up + (re)start auto-negotiation on the integrated copper PHYs so a copper LAN jack actually
+ * trains. */
 static void eth_phy_survey__locked(struct luna_eth *ep)
 {
 	unsigned int p;
@@ -525,8 +520,7 @@ static void eth_phy_survey(struct luna_eth *ep)
 	mutex_unlock(&luna_chip_gphy_lock);
 }
 
-/* Release the receive FIFOs. MEASURED 2026-08-24, stock vs ...
- * dev/MEASURED-luna_eth.c.md sec 23. */
+/* Release the receive FIFOs. */
 static void eth_rxfifo_release(struct luna_eth *ep)
 {
 	u32 was, now;
@@ -549,8 +543,8 @@ static void eth_rxfifo_release(struct luna_eth *ep)
 		 ep->cs.c->cfg_pcsxf, (was >> 10) & 0xf, rst_rxfifo & 0xf, was, now);
 }
 
-/* Program CFG_PHY_CTRL, and SAY what was there before: the ...
- * dev/MEASURED-luna_eth.c.md sec 24. */
+/* Program CFG_PHY_CTRL, and SAY what was there before: the previous value is the measurement, and a
+ * silent write would destroy the evidence it rests on. */
 static int eth_phy_ctrl_apply__locked(struct luna_eth *ep)
 {
 	u32 was, back;
@@ -605,8 +599,8 @@ static int resurvey_set(const char *val, const struct kernel_param *kp)
 	struct luna_eth *ep;
 	int rc;
 
-	/* ⚠ A MODULE-PARAMETER WRITER CAN ARRIVE AT ANY MOMENT, ...
-	 * dev/MEASURED-luna_eth.c.md sec 25. */
+	/* ⚠ A MODULE-PARAMETER WRITER CAN ARRIVE AT ANY MOMENT, INCLUDING AFTER devres has freed ep
+	 * and its MMIO. */
 	mutex_lock(&luna_chip_gphy_lock);
 	ep = survey_ep;
 	if (!ep) {
@@ -1087,15 +1081,14 @@ static int eth_gphy_analog_patch__locked(struct luna_eth *ep)
 #endif
 }
 
-/* No gphy_write() wrapper: its only writer today is the ...
- * dev/MEASURED-luna_eth.c.md sec 26. */
+/* No gphy_write() wrapper: its only writer today is the per-port loop, which holds the window
+ * across read-modify-write. */
 static int eth_copper_phy_up(struct luna_eth *ep)
 {
 	unsigned int p;
 	int rc = 0;
 
-	/* ★ ONE ACQUISITION FOR THE WHOLE SEQUENCE, not just the BMCR ...
-	 * dev/MEASURED-luna_eth.c.md sec 59. */
+	/* ★ ONE ACQUISITION FOR THE WHOLE SEQUENCE, not just the BMCR loop. */
 	mutex_lock(&luna_chip_gphy_lock);
 	rc = eth_copper_cold_init__locked(ep);
 	if (rc) {
@@ -1104,14 +1097,12 @@ static int eth_copper_phy_up(struct luna_eth *ep)
 		goto out;
 	}
 
-	/* Save CFG_PHY_INI across the GPHY reset and put it back. The ...
-	 * dev/MEASURED-luna_eth.c.md sec 27. */
+	/* Save CFG_PHY_INI across the GPHY reset and put it back. */
 	{
 		u32 phy_ini = ep->cs.c->cfg_phy_ini
 			      ? sw_rd(ep, ep->cs.c->cfg_phy_ini) : 0;
 
-		/* The vendor NEVER asserts this, and we re-init nothing after ...
-		 * dev/MEASURED-luna_eth.c.md sec 28. */
+		/* The vendor NEVER asserts this, and we re-init nothing after it. */
 		if (gphy_reset) {
 			sw_or(ep, ep->cs.c->swcore_rst, CMD_GPHY_RST_PS);
 			msleep(50);
@@ -1169,8 +1160,7 @@ static int eth_copper_phy_up(struct luna_eth *ep)
 			break;
 		}
 	}
-	/* ★★ AND A LOCKED PORT IS RE-APPLIED THROUGH THE ...
-	 * dev/MEASURED-luna_eth.c.md sec 29. */
+	/* ★★ AND A LOCKED PORT IS RE-APPLIED THROUGH THE *ADMINISTRATIVE* MAP. */
 	for (p = 0; !rc && p < ep->cs.c->sw_map->n_copper; p++) {
 		u32 ocp = gphy_ocp_miim(ep, p, 0);
 		u16 bmcr;
@@ -1255,8 +1245,7 @@ static int eth_port_gate__locked(struct luna_eth *ep, unsigned int port, bool do
 			who, port, rc);
 		return rc;
 	}
-	/* ★ ONLY THE POWER BIT MOVES. This board's own phyPowerDown ...
-	 * dev/MEASURED-luna_eth.c.md sec 31. */
+	/* ★ ONLY THE POWER BIT MOVES. */
 	want = (u16)(down ? (bmcr | BMCR_PDOWN) : (bmcr & ~BMCR_PDOWN));
 	rc = gphy_write_ocp__locked(ep, port, gphy_ocp_miim(ep, port, 0), want);
 	if (!rc)
@@ -1339,8 +1328,7 @@ static void eth_diag_dump(struct luna_eth *ep)
 			 sw_rd(ep, SW_SDS_FIB_STATUS(ep, 1)));
 }
 
-/* ★★ THE DIAGNOSTIC'S PHY READS RUN IN A WORK ITEM, NOT THE ...
- * dev/MEASURED-luna_eth.c.md sec 32. */
+/* ★★ THE DIAGNOSTIC'S PHY READS RUN IN A WORK ITEM, NOT THE TIMER. */
 static void eth_diag_work(struct work_struct *w)
 {
 	struct luna_eth *ep = container_of(w, struct luna_eth, cs.diag_work);
@@ -1408,13 +1396,11 @@ static int eth_switch_init(struct luna_eth *ep)
 		writel(readl(ss) | BIT(0), ss);		/* soc_init_rdy */
 	}
 
-	/* 2. re-assert the SerDes egress line mode (boot-ROM leaves ...
-	 * dev/MEASURED-luna_eth.c.md sec 60. */
+	/* 2. */
 	if (ep->cs.c->serdes_linemode)
 		sw_wr(ep, ep->cs.c->serdes_linemode, 0x44);
 
-	/* 3. bring the physical PHYs up so a host on a jack actually ...
-	 * dev/MEASURED-luna_eth.c.md sec 34. */
+	/* 3. */
 	{
 		int rc = eth_phy_ctrl_apply(ep);
 
@@ -1439,8 +1425,7 @@ static int eth_switch_init(struct luna_eth *ep)
 	if (rtl8221b_phy && ep->cs.c->sds_fib_status)
 		eth_rtl8221b_reset_release(ep);
 
-	/* 4. open the L2 forwarding plane. ★ THE PACKED ARITHMETIC IS ...
-	 * dev/MEASURED-luna_eth.c.md sec 35. */
+	/* 4. */
 	for (p = 0; p <= ep->cs.c->sw_map->cpu_port; p++) {
 		u32 reg = sw_packed_off(ep->cs.c->sw_map->lut_unkn_sa, p,
 					SW_DA_ACT_BITS);
@@ -1449,8 +1434,7 @@ static int eth_switch_init(struct luna_eth *ep)
 		sw_wr(ep, reg, sw_packed_ins(sw_rd(ep, reg), p,
 					     SW_DA_ACT_BITS, 0));
 	}
-	/* The PON port is not a flood destination (2026-08-27): ...
-	 * dev/MEASURED-luna_eth.c.md sec 36. */
+	/* The PON port is not a flood destination (2026-08-27). */
 	{
 		u32 flood = ep->cs.c->sw_map->port_mask, keep = ~flood;
 
@@ -1498,8 +1482,7 @@ static int eth_switch_init(struct luna_eth *ep)
 			 sw_rd(ep, SW_VLAN_CTRL));
 	}
 
-	/* 4b. set every port's spanning-tree state to FORWARDING. The ...
-	 * dev/MEASURED-luna_eth.c.md sec 61. */
+	/* 4b. */
 	for (p = 0; p <= ep->cs.c->last_port; p++) {
 		u32 v = sw_rd(ep, SW_MSTI_CTRL(ep, p));
 
@@ -1507,8 +1490,7 @@ static int eth_switch_init(struct luna_eth *ep)
 		      (v & ~STP_STATE_MASK) | STP_FORWARDING);
 	}
 
-	/* 4c. (optional) drop the CPU port from its own egress flood ...
-	 * dev/MEASURED-luna_eth.c.md sec 62. */
+	/* 4c. */
 	if (cpu_no_loopback) {
 		unsigned int cp = ep->cs.c->sw_map->cpu_port;
 		unsigned int per = ep->cs.c->piso_per_word;
@@ -1521,15 +1503,13 @@ static int eth_switch_init(struct luna_eth *ep)
 		      (fld << shift));
 	}
 
-	/* 5. force every port's MAC link up (no PHY autoneg). The CPU ...
-	 * dev/MEASURED-luna_eth.c.md sec 63. */
+	/* 5. */
 	for (p = 0; p <= ep->cs.c->last_port; p++) {
 		if (p == ep->cs.c->sw_map->cpu_port) {
 			sw_or(ep, SW_FORCE_ABLTY(ep, p), BIT(4));
 			sw_wr(ep, SW_ABLTY_FORCE(ep, p), ABLTY_CPU_FORCE);
 		} else {
-			/* Force NOTHING on a UTP port. This used to write ...
-			 * dev/MEASURED-luna_eth.c.md sec 37. */
+			/* Force NOTHING on a UTP port. */
 			continue;
 		}
 	}
@@ -1538,8 +1518,7 @@ static int eth_switch_init(struct luna_eth *ep)
 		sw_wr(ep, ep->cs.c->ablty_force_x, ABLTY_FORCE_ALL);
 	}
 
-	/* 5b. The PON port is not a UTP port and the rule above does ...
-	 * dev/MEASURED-luna_eth.c.md sec 38. */
+	/* 5b. */
 	if (ep->cs.c->force_pon_ablty) {
 		unsigned int pp = ep->cs.c->sw_map->pon_port;
 		u32 was = sw_rd(ep, SW_FORCE_ABLTY(ep, pp));

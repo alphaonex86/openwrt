@@ -371,8 +371,7 @@ config GPON_OLT_DIAG
 	  per-OLT plugins by filename.  Nothing in it detects an OLT -- a human
 	  sets the mask per deployment.  We have ONE OLT on this bench, so a quirk
 	  table built here would be shaped by one far end; the capture is what lets
-	  a second one be analysed before anything is written.  See
-	  dev/MEASURED-gpon_olt_diag.md.
+	  a second one be analysed before anything is written.
 
 	  ★ WHY default y: same reasoning as its four siblings -- the spy/dump
 	  capability is first-class and is not stripped for production.

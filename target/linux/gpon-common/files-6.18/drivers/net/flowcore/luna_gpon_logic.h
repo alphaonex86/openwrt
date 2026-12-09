@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* TIER: FAMILY */
-/* luna_gpon_logic.h -- the Luna GPON shell's hoisted pure ...
- * dev/MEASURED-luna_gpon_logic.h.md sec 1. */
+/* luna_gpon_logic.h -- the Luna GPON shell's hoisted pure logic. */
 #ifndef _LUNA_GPON_LOGIC_H
 #define _LUNA_GPON_LOGIC_H
 
@@ -10,8 +9,7 @@
 u8 bosa_slave_for(u16 reg);
 s32 bosa_code_to_cdbm(u32 code);
 
-/* "Could not measure" sentinel for the RX optical chain. ...
- * dev/MEASURED-luna_gpon_logic.h.md sec 2. */
+/* "Could not measure" sentinel for the RX optical chain. */
 #define BOSA_RX_CODE_NA		0u
 #define BOSA_RX_CODE_FLOOR	11u	/* the chain's clamp: at or below 1.1 uW, a bound */
 
@@ -20,8 +18,8 @@ s32 bosa_code_to_cdbm(u32 code);
  * board's confirmed values) and passes it down BY ARGUMENT -- the logic never
  * reaches back for file-scope state. */
 struct bosa_optical_cal {
-	/* Faithful RTL8290B RX-power chain (re-expressed from ...
-	 * dev/MEASURED-luna_gpon_logic.h.md sec 3. */
+	/* Faithful RTL8290B RX-power chain (re-expressed from europa_drv.ko rtl8290b_rxPower_get +
+	 * _rtl8290b_rx_power_cal */
 	u32 rx_vthr;		/* RSSI detection threshold / dark level, uV (data @0x552) */
 	u32 rx_r1, rx_r2;	/* RSSI load resistors, ohm (data @0x5df, @0x5e1, x10) */
 	s32 rx_poly_b, rx_poly_c;	/* code poly, a=0 on this board (data @0x54a, @0x54e) */
@@ -36,12 +34,12 @@ u32 bosa_bias_ua_calc(int h, int l);
 u32 bosa_tx_sample_contrib(s32 vmpd, s32 dark, int iavg, int range);
 u32 bosa_tx_word_calc(u64 sum, int n, s32 tx_slope, s32 tx_offset);
 
-/* pi_packed_locate/insert/extract + struct pi_packed_slot ...
- * dev/MEASURED-luna_gpon_logic.h.md sec 5. */
+/* pi_packed_locate/insert/extract + struct pi_packed_slot MOVED to flowcore.h / flowcore_hash.o on
+ * 2026-09-02 (round 3). */
 #include "flowcore.h"
 
-/* ===== round 2 (2026-09-02): module identity + sample ...
- * dev/MEASURED-luna_gpon_logic.h.md sec 4. */
+/* ===== round 2 (2026-09-02): module identity + sample selection ========= Three-outcome
+ * optical-module identity, decided from the SFF-8472 A0 bytes the shell sampled. */
 enum bosa_module_verdict {
 	BOSA_MODULE_NAMED_OURS,		/* strings name REALTEK/RTL8290: path stays enabled */
 	BOSA_MODULE_FOREIGN,		/* plausible SFF-8024 ident AND a foreign name:
@@ -57,8 +55,7 @@ enum bosa_module_verdict bosa_module_classify(int ident, int extid,
  * failed read) -> printable ASCII, '.' elsewhere, NUL-terminated (dst[n+1]). */
 void bosa_sff_text(char *dst, const int *raw, unsigned int n);
 
-/* Median of the first n samples (insertion sort in place, ...
- * dev/MEASURED-luna_gpon_logic.h.md sec 6. */
+/* Median of the first n samples (insertion sort in place, upper median v[n/2] */
 u32 bosa_median_u32(u32 *v, unsigned int n);
 
 /* The MPD sample validity test + ratiometric mV conversion (the one

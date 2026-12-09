@@ -8,7 +8,7 @@
 
 #include "flowcore.h"
 
-/* ===== packed-array slot addressing (moved from ... -- dev/MEASURED-flowcore_hash.c.md sec 1. */
+/* ===== packed-array slot addressing (moved from gpon_rtl9602c_logic.c 2026-09-02, round 3. */
 struct pi_packed_slot pi_packed_locate(u32 base, unsigned int idx,
 				       unsigned int bits)
 {

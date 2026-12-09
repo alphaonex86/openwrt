@@ -1,26 +1,24 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* TIER: CORE */
-/* GN25L95 per-unit calibration, expressed as an ordered ...
- * dev/MEASURED-gn25l95_cal_logic.c.md sec 1. */
+/* GN25L95 per-unit calibration, expressed as an ordered operation list. */
 #include <linux/errno.h>
 #include <linux/kernel.h>
 #include <linux/string.h>
 #include "gn25l95_cal_logic.h"
 
-/* CONFIRMED at G24W rtkbosa 0x40471c/20/28: the MCU loader ...
- * dev/MEASURED-gn25l95_cal_logic.c.md sec 2. */
+/* CONFIRMED at G24W rtkbosa 0x40471c/20/28: the MCU loader calls byte_write(0x51, 0x7f, 4) and the
+ * wrapper at 0x4031e8 passes slave and register unchanged into rtk_i2c_write. */
 #define SLAVE_CAL	0x51		/* the loader's slave                */
 #define SLAVE_SFF	0x50		/* SFF-8472, used only by the G24 tail */
 #define REG_PAGE	0x7f		/* page/table selector               */
 
-/* The calibration file is eight 0x80-byte slots, and which ...
- * dev/MEASURED-gn25l95_cal_logic.c.md sec 3. */
+/* The calibration file is eight 0x80-byte slots, and which slot serves which (page, half) is a
+ * LOOKUP, not a formula -- page 2 alone occupies two of them. */
 #define CAL_PAGE2_HIGH	0x200u			/* page 2, registers 0x80..0xff */
 #define CAL_P2(reg)	(CAL_PAGE2_HIGH + (reg) - 0x80u)
 #define REG_BB		0xbbu			/* the one register read back   */
 
-/* ★★★ THE SEQUENCE, AGAINST AN ACTUAL REPLAY OF BOTH STOCK ...
- * dev/MEASURED-gn25l95_cal_logic.c.md sec 4. */
+/* ★★★ THE SEQUENCE, AGAINST AN ACTUAL REPLAY OF BOTH STOCK LOADERS. */
 int gn_emit(struct gn_op *o, u32 *n, u32 max, u8 kind, u8 slave,
 	    u16 reg, u8 val, u8 mask)
 {
@@ -88,8 +86,8 @@ int gn25l95_cal_ops(const u8 *cal, u32 cal_len, const struct gn_variant *v,
 	for (i = 0x7b; i <= 0x7e; i++)
 		GN_EMIT(GN_WRITE, SLAVE_CAL, i, 0xff, 0);
 
-	/* BB is judged on the WHOLE byte, and the expected value is ...
-	 * dev/MEASURED-gn25l95_cal_logic.c.md sec 5. */
+	/* BB is judged on the WHOLE byte, and the expected value is DERIVED from the payload: bits
+	 * 7..1 are what the page-2 bulk wrote, bit 0 is what the RMW just set. */
 	GN_EMIT(GN_SELECT,      SLAVE_CAL, REG_PAGE, 2, 0);	/* index 639 */
 	GN_EMIT(GN_RMW,         SLAVE_CAL, REG_BB, v->bb_set ? 0x01 : 0x00, 0x01);
 	GN_EMIT(GN_READ_EXPECT, SLAVE_CAL, REG_BB,

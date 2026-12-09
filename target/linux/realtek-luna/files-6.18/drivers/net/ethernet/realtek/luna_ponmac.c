@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* TIER: FAMILY (prefix luna_) -- silicon shared by one ...
- * dev/MEASURED-luna_ponmac.c.md sec 1. */
+/* TIER: FAMILY (prefix luna_) -- silicon shared by one family. */
 
 #include "luna_ponmac.h"
 #include "luna_ponmac_logic.h"	/* hoisted logic */
@@ -10,8 +9,7 @@
 #include <linux/seq_file.h>
 #include <linux/bits.h>
 
-/* The opcodes, the step and the interpreter are the core's ...
- * dev/MEASURED-luna_ponmac.c.md sec 14. */
+/* The opcodes, the step and the interpreter are the core's (gpon_regseq.h). */
 #include "gpon_regseq.h"
 
 #define r960_op		gpon_regseq_op
@@ -51,8 +49,7 @@ static int r960_run(const struct luna_ops *o,
 	return gpon_regseq_run(&io, seq, n);
 }
 
-/* Per-chip bring-up tables and glue, from each chip's own ...
- * dev/MEASURED-luna_ponmac.c.md sec 2. */
+/* Per-chip bring-up tables and glue, from each chip's own register facts. */
 #define C3_SWBASE		0x1b000000u
 
 /* core / SerDes digital + analog block */
@@ -109,8 +106,8 @@ static void c3_flow2queue(const struct luna_ops *o, u32 flow, u32 pqid)
  * off, ending before the lane is switched into GPON mode.
  */
 static const struct r960_op c3_sds_pre[] = {
-	/* SDS_REG7[14] SP_CFG_NEG_CLKWR_A2D is PER-CHIP: the RTL9602C ...
-	 * dev/MEASURED-luna_ponmac.c.md sec 3. */
+	/* SDS_REG7[14] SP_CFG_NEG_CLKWR_A2D is PER-CHIP: the RTL9602C wants 0, this die's own stock
+	 * kernel sets 1 in dal_rtl9603cvd_switch_init (tier 2, G24W k0.vmlinux. */
 	FLD(C3_SDS_REG7,      14, 14, 1),	/* A2D clock edge (9603CVD = 1)   */
 	FLD(C3_SDS_CFG,        4,  0, 0x1f),	/* lane mode: off (parked)        */
 	FLD(C3_WSDS_DIG_00,    4,  4, 1),	/* force 125 MHz reference clock   */
@@ -217,8 +214,7 @@ static int rtl9603cvd_ponmac_mode_set(const struct luna_ops *o,
 	return c3_gpon_mode_set(o);
 }
 
-/* RTL9607C. SerDes here is DIRECT MMIO: every analog/digital ...
- * dev/MEASURED-luna_ponmac.c.md sec 5. */
+/* RTL9607C. */
 #define C7_PON_SIDVALID		0x1bf02188u /* per-flow SID-valid bitmap (1b/elem)  */
 #define C7_PON_OMCI_CFG		0x1bf021a0u /* OMCI flow/SID select                 */
 #define C7_PON_SID2QID		0x1bf02108u /* flow(SID) -> physical queue map       */
@@ -265,8 +261,7 @@ static int rtl9603cvd_ponmac_mode_set(const struct luna_ops *o,
 #define C7_SDS_ANA_GPON37	0x1b040714u /* analog GPON: GPHY dly-clk/lock-up lim */
 #define C7_SDS_ANA_GPON43	0x1b04072cu /* analog GPON: TX delay-clock select    */
 #define C7_FIB_EXT_REG21	0x1b040e54u /* fiber ext: analog-ready status        */
-/* Read-only here, and deliberately so (2026-09-11). The three ...
- * dev/MEASURED-luna_ponmac.c.md sec 6. */
+/* Read-only here, and deliberately so (2026-09-11). */
 #define C7_FIB_REG0		0x1b040c00u /* [11] FP_CFG_FIB_PDOWN; diag read only */
 
 /* fixed chip parameters for the GPON datapath */
@@ -278,8 +273,7 @@ static int rtl9603cvd_ponmac_mode_set(const struct luna_ops *o,
 #define C7_OMCI_TCONT		31	/* T-cont id for the OMCI flow           */
 #define C7_OMCI_QUEUE		24	/* queue id for the OMCI flow            */
 
-/* Packed/strided array element write. For arroff<32 one ...
- * dev/MEASURED-luna_ponmac.c.md sec 16. */
+/* Packed/strided array element write. */
 static void c7_arr(const struct luna_ops *o, u32 base, u32 arroff,
 		   u32 idx, u32 lsp, u32 len, u32 val)
 {
@@ -304,8 +298,7 @@ static void c7_flow2queue(const struct luna_ops *o, u32 flow, u32 sched, u32 q)
 	       C7_TCONT_QUEUE_MAX * (sched / 8u) + q);
 }
 
-/* Shared GPON SID/OMCI front matter, identical before each ...
- * dev/MEASURED-luna_ponmac.c.md sec 17. */
+/* Shared GPON SID/OMCI front matter, identical before each rev's SerDes patch. */
 static void c7_gpon_pre(const struct luna_ops *o)
 {
 	u32 f;
@@ -319,8 +312,7 @@ static void c7_gpon_pre(const struct luna_ops *o)
 	luna_rfwr(o, C7_PON_OMCI_CFG, 6, 0, C7_OMCI_FLOW);
 }
 
-/* Shared GPON tail, identical after each rev's SerDes patch. ...
- * dev/MEASURED-luna_ponmac.c.md sec 18. */
+/* Shared GPON tail, identical after each rev's SerDes patch. */
 static int c7_gpon_post(const struct luna_ops *o)
 {
 	u32 i;
@@ -350,8 +342,9 @@ static int c7_gpon_post(const struct luna_ops *o)
 	return 0;
 }
 
-/* rev-A SerDes patch (mode V1): park the lane, force the 125 ...
- * dev/MEASURED-luna_ponmac.c.md sec 19. */
+/* rev-A SerDes patch (mode V1): park the lane, force the 125 MHz reference on, load the tuned TX
+ * CMU/PLL and RX CDR/CMU/EQ coefficients, switch to GPON, then reset SerDes+MAC and re-arm
+ * BER-notify. */
 static const struct r960_op c7_sds_v1[] = {
 	FLD(C7_SDS_CFG,        4,  0, 0x1f),	/* lane mode: off (parked)        */
 	FLD(C7_WSDS_DIG_00,    4,  4, 0x1),	/* force 125 MHz reference clock   */
@@ -500,8 +493,7 @@ static int rtl9607c_ponmac_mode_set(const struct luna_ops *o,
 	return c7_gpon_mode_set(o, rev, subtype);
 }
 
-/* RTL9602C GPON PON-MAC / SerDes bring-up, clean-room ...
- * dev/MEASURED-luna_ponmac.c.md sec 7. */
+/* RTL9602C GPON PON-MAC / SerDes bring-up, clean-room op-table form. */
 #define C2_SWCORE_BASE		0x1B000000u	/* SDS / swcore offset base    */
 #define C2_PONIP_BASE		0x1BF00000u	/* PON-IP datapath offset base */
 
@@ -554,8 +546,7 @@ static const u32 c2_fib_reg0_banks[] = {
 	C2_FIB_REG(2, 0), C2_FIB_REG(3, 0),
 };
 
-/* Full SerDes analog + WSDS golden table: the operating point ...
- * dev/MEASURED-luna_ponmac.c.md sec 8. */
+/* Full SerDes analog + WSDS golden table: the operating point the ONU runs at O5. */
 static const struct { u32 off; u32 val; } c2_analog[] = {
 	/* WSDS analog front, plus the hex-numbered WSDS_DIG RX-path config. */
 	{ C2_WSDS_ANA(0),             0x00000805 }, { C2_WSDS_ANA(2),             0x0000ffff },
@@ -685,16 +676,15 @@ static const struct { u32 off; u32 val; } c2_analog[] = {
 	{ C2_FIB_REG(3, 30),          0x0000071e },
 };
 
-/* Drive SDS_ANA_COM REG01 (0x22584) = 0x73a4 (BEN_TTL_OUT ...
- * dev/MEASURED-luna_ponmac.c.md sec 9. */
+/* Drive SDS_ANA_COM REG01 (0x22584) = 0x73a4 (BEN_TTL_OUT bit14=1, BENLA_LDOVREF[0]=0) and REG11
+ * (0x225ac) RX_FILT_CONFIG[7:0] = 0. */
 int luna_c2_stock_analog = 1;
 
-/* Program the FULL analog CMU/CDR golden table AFTER the SDS ...
- * dev/MEASURED-luna_ponmac.c.md sec 20. */
+/* Program the FULL analog CMU/CDR golden table AFTER the SDS reset (stock rev-A order) rather than
+ * before it. */
 int luna_c2_analog_postreset = 1;
 
-/* SerDes CDR-lock pulse (the stock CDR-reset behaviour): ...
- * dev/MEASURED-luna_ponmac.c.md sec 10. */
+/* SerDes CDR-lock pulse (the stock CDR-reset behaviour). */
 static int rtl9602c_serdes_cdr_reset(const struct luna_ops *o)
 {
 	u32 cdr = o->rd(C2_SDS_ANA_COM_REG12);
@@ -705,8 +695,7 @@ static int rtl9602c_serdes_cdr_reset(const struct luna_ops *o)
 	return 0;
 }
 
-/* GPON SerDes bring-up, a faithful translation of the stock ...
- * dev/MEASURED-luna_ponmac.c.md sec 11. */
+/* GPON SerDes bring-up, a faithful translation of the stock sequence. */
 static const struct r960_op c2_sds_pre[] = {
 	FLD(C2_SDS_CFG, 4, 0, C2_SDS_MODE_OFF),	/* park CFG_SDS_MODE = off (0x1f) */
 	WR(C2_WSDS_DIG_01, 0),			/* clear force-SDS dummy          */
@@ -734,8 +723,8 @@ static const struct r960_op c2_sds_rstb[] = {
 	DLY(10),
 };
 
-/* Steps 5 + 6: burst-enable output with optic-LOS left ...
- * dev/MEASURED-luna_ponmac.c.md sec 12. */
+/* Steps 5 + 6: burst-enable output with optic-LOS left un-forced (the external BOSA drives SD),
+ * then arm the RX in order. */
 static const struct r960_op c2_sds_rx_arm[] = {
 	FLD(C2_WSDS_DIG_18, 12, 12, 1),		/* BEN_OE = 1                     */
 	FLD(C2_WSDS_DIG_18, 15, 15, 0),		/* OPTIC_LOS_SEL_EPON = 0         */
@@ -755,7 +744,7 @@ static const struct r960_op c2_sds_rx_arm[] = {
 	FLD(C2_SDS_FORCE_BEN, 0, 0, 0),		/* BEN_FORCE_MODE = 0 (GTC gates) */
 };
 
-/* Step 6b + TX drive, with serdes_modev1_tx and ... -- dev/MEASURED-luna_ponmac.c.md sec 21. */
+/* Step 6b + TX drive, with serdes_modev1_tx and serdes_tx_xtra off. */
 static const struct r960_op c2_sds_tx[] = {
 	FLD(C2_WSDS_DIG_1E,    5,  4, 0),	/* D2A interconnect = 0 (stock)   */
 	FLD(C2_SDS_REG7,      14, 14, 0),	/* SP_CFG_NEG_CLKWR_A2D = 0       */
@@ -764,8 +753,8 @@ static const struct r960_op c2_sds_tx[] = {
 	FLD(C2_SDS_ANA_COM_REG22, 2, 0, 1),	/* REG_TX_EMP = 0x1               */
 };
 
-/* Steps 7a + 7b: force signal-detect on so the MAC reset ...
- * dev/MEASURED-luna_ponmac.c.md sec 13. */
+/* Steps 7a + 7b: force signal-detect on so the MAC reset handshake (RST_DONE) completes (MISC_REG02
+ * = 0x3000), settle 10 ms, then finally select GPON mode with the RX fully armed, settle 50 ms. */
 int luna_c2_postmode_perturb = 1;
 
 /* Milliseconds to wait after forcing the 125M ref and BEFORE releasing the
@@ -866,8 +855,8 @@ static int rtl9602c_ponmac_mode_set(const struct luna_ops *o,
 	if (luna_c2_analog_postreset)
 		c2_program_analog(o);
 
-	/* Step 4: force the 125M ref clock, optionally let the TX CMU ...
-	 * dev/MEASURED-luna_ponmac.c.md sec 22. */
+	/* Step 4: force the 125M ref clock, optionally let the TX CMU PLL lock to it, then release
+	 * the interface reset-B lines. */
 	if (luna_c2_skip_rstb_dance) {
 		/* Skip the dance: DIG_1D is already 0x1c000 and DIG_00 already 0xf30, and
 		 * the SDS reset does not clear them, so an assert->release would be a
@@ -875,8 +864,8 @@ static int rtl9602c_ponmac_mode_set(const struct luna_ops *o,
 		pr_info("luna-gpon: skip interface reset-B dance (DIG_1D=0x%x already released)\n",
 			o->rd(C2_WSDS_DIG_1D));
 	} else if (luna_c2_clkgate_rstb) {
-		/* Synchronous clock-gated reset-B release: legacy releases ...
-		 * dev/MEASURED-luna_ponmac.c.md sec 23. */
+		/* Synchronous clock-gated reset-B release: legacy releases DIG_1D[14:16] with the
+		 * word divider FREE-RUNNING. */
 		o->wr(C2_WSDS_DIG_00, C2_WSDS_DIG00_RUN | 1u);	/* STOP_CLK=1 (gate, 0xf31) */
 		ret = r960_run(o, c2_sds_rstb + 1, ARRAY_SIZE(c2_sds_rstb) - 1); /* reset-B dance, gated */
 		if (ret)

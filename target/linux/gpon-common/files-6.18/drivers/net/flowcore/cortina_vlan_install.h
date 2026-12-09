@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* TIER: FAMILY */
-/* cortina_vlan_install.h -- the CORTINA family's install for ...
- * dev/MEASURED-cortina_vlan_install.h.md sec 1. */
+/* cortina_vlan_install.h -- the CORTINA family's install for the OMCI WAN service model's VLAN
+ * half: `struct gpon_vlan_ops`, filled. */
 #ifndef _CORTINA_VLAN_INSTALL_H
 #define _CORTINA_VLAN_INSTALL_H
 
@@ -11,7 +11,7 @@
 #include "regtable.h"	/* struct reg: a field nobody REGISTERED is not offset 0 */
 #include "gpon_omci_vlan.h"	/* the core's decided rule and the op table */
 
-/* The DMA-AFT L2FIB word layout. MOVED from ... -- dev/MEASURED-cortina_vlan_install.h.md sec 2. */
+/* The DMA-AFT L2FIB word layout. */
 #define CORTINA_AFT_D2_VLAN_SET_MODE	(1u << 8)
 #define CORTINA_AFT_D2_TAG_CNT_LSB	6		/* [7:6] */
 #define CORTINA_AFT_D2_TAG_CNT_MASK	0xc0u
@@ -34,8 +34,7 @@
 #define CORTINA_AFT_ACCESS_GO		(1u << 31)
 #define CORTINA_AFT_GO_TRIES		1000u
 
-/* Where the DMA-AFT lives on one die. A PORT ADDS ONE ...
- * dev/MEASURED-cortina_vlan_install.h.md sec 3. */
+/* Where the DMA-AFT lives on one die. */
 struct cortina_vlan_regs {
 	const char *name;
 	struct reg l2fib_access;
@@ -48,8 +47,7 @@ struct cortina_vlan_regs {
 	u8	map_entries;
 };
 
-/* One decided rule, per install. @tpid_slot is the ...
- * dev/MEASURED-cortina_vlan_install.h.md sec 4. */
+/* One decided rule, per install. */
 struct cortina_vlan_ctx {
 	struct hwio	io;		/* over the DMA window */
 	const struct cortina_vlan_regs *regs;
@@ -68,8 +66,7 @@ void cortina_vlan_aft_words(u16 vid, u8 tag_cnt, int tpid_slot,
 /* The MAP word for "@lspid_map uses fib @fib", or 0 to clear the entry. PURE. */
 u32 cortina_vlan_aft_map_word(u8 lspid_map, u8 fib);
 
-/* What this engine would have to do for @r, or a named ...
- * dev/MEASURED-cortina_vlan_install.h.md sec 5. */
+/* What this engine would have to do for. */
 #ifndef __KERNEL__
 int cortina_vlan_rule_to_aft(const struct gpon_vlan_rule *r, u16 *vid,
 			     u8 *tag_cnt);

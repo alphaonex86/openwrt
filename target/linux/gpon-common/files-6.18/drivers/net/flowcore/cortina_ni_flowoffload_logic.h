@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* TIER: FAMILY */
-/* cortina_ni_flowoffload_logic.h -- logic hoisted out of ...
- * dev/MEASURED-cortina_ni_flowoffload_logic.h.md sec 1. */
+/* cortina_ni_flowoffload_logic.h -- logic hoisted out of cortina-ni-flowoffload.c. */
 #ifndef _CORTINA_NI_FLOWOFFLOAD_LOGIC_H
 #define _CORTINA_NI_FLOWOFFLOAD_LOGIC_H
 
@@ -18,8 +17,7 @@ u32 cn_l3e_proc_parse_ip(const char *s);
 /* the 92-byte packed SW key below = the CRC input (chip fact) */
 #define CN_L3E_KEY_BYTES		92	/* packed key = CRC input */
 
-/* ★ HW HDR_I descriptor layout - the key the SWO engine ...
- * dev/MEASURED-cortina_ni_flowoffload_logic.h.md sec 2. */
+/* ★ HW HDR_I descriptor layout - the key the SWO engine */
 #define CN_L3E_HDRI_BYTES		128
 #define CN_L3E_HDRI_WORDS		(CN_L3E_HDRI_BYTES / 4)
 /* 5-tuple + IP validity - each proven LIVE (moves the SWO CRC) on the real
@@ -33,12 +31,10 @@ u32 cn_l3e_proc_parse_ip(const char *s);
 #define CN_HDRI_IP_PROTO		492	/* IP protocol, 8b */
 #define CN_HDRI_IP_VER			504	/* 1b: 0 = IPv4 */
 #define CN_HDRI_IP_VLD			505	/* 1b: 1 = has an IP header */
-/* profile id stamp: HDR_I t2_ctrl (== the SW key's ...
- * dev/MEASURED-cortina_ni_flowoffload_logic.h.md sec 3. */
+/* profile id stamp: HDR_I t2_ctrl (== the SW key's ctrl_set_id). */
 #define CN_HDRI_T2_CTRL			961	/* 4b, a_cut */
 
-/* Flow key / action - packed to the engine's exact bit layout
- * dev/MEASURED-cortina_ni_flowoffload_logic.h.md sec 4. */
+/* Flow key / action - packed to the engine's exact bit layout */
 
 struct cn_l3e_key {
 	/* L4 */
@@ -187,21 +183,19 @@ struct cn_pppoe_punt_info {
 u32 cn_pppoe_punt_classify(const u8 *f, unsigned int len, u16 exp_sid,
 			   struct cn_pppoe_punt_info *pi);
 
-/* SWO CRC algebra - one MSB-first CRC LFSR step per polynomial
- * dev/MEASURED-cortina_ni_flowoffload_logic.h.md sec 5. */
+/* SWO CRC algebra - one MSB-first CRC LFSR step per polynomial */
 #define CN_L3E_SWO_POLY32		0x04C11DB7u
 #define CN_L3E_SWO_POLY16		0x1021u
 
 u32 cn_l3e_poly32_step(u32 d);
 u16 cn_l3e_poly16_step(u16 d);
 
-/* The packed 4-slot TPID table: slots 0-3 as {lo, hi} halves ...
- * dev/MEASURED-cortina_ni_flowoffload_logic.h.md sec 6. */
+/* The packed 4-slot TPID table: slots 0-3 as {lo, hi} halves */
 u16 cn_tpid_slot_at(const u32 w[2], unsigned int i);
 int cn_tpid_find(const u32 w[2], u16 tpid);	/* slot index, or -1 */
 
-/* cn_wan_vlan_walk_verdict() verdicts - the under-encap tail ...
- * dev/MEASURED-cortina_ni_flowoffload_logic.h.md sec 7. */
+/* cn_wan_vlan_walk_verdict() verdicts - the under-encap tail of the shell's
+ * cn_wan_vlan_programmable(), i.e. */
 enum cn_wan_vlan_verdict {
 	CN_WAN_VLAN_OK_PPPOE = 0,	/* tag + session both expressible */
 	CN_WAN_VLAN_WALK_MISMATCH,	/* walk failed, or resolved another vid */
@@ -230,12 +224,12 @@ enum cn_wan_tag_src {
 int cn_wan_tag_resolve(bool ds_leg, u16 dev_vid, u16 rule_vid, bool rule_pop,
 		       u16 *vid);
 
-/* ===== round 3 (2026-09-02): the packed-slot idioms spelled ...
- * dev/MEASURED-cortina_ni_flowoffload_logic.h.md sec 8. */
+/* ===== round 3 (2026-09-02): the packed-slot idioms spelled per site ==== The TPID slot table's
+ * WRITE half - the mirror of cn_tpid_slot_at above, so the {lo. */
 u32 cn_tpid_slot_store(u32 word, unsigned int i, u16 tpid);
 
-/* ★ MAIN-HASH age SRAM slot geometry, ONE fact (this die - ...
- * dev/MEASURED-cortina_ni_flowoffload_logic.h.md sec 9. */
+/* ★ MAIN-HASH age SRAM slot geometry, ONE fact (this die - board-proven 2026-07-23): a 32-slot age
+ * row is 2 DATA words at 2 BITS per slot, 16 slots/word (DATA2/DATA3 read back 0 = absent */
 struct pi_packed_slot cn_age2_slot(u32 idx);
 
 /* geometry + the 2-bit age codes (moved from the shell with the helpers
@@ -249,12 +243,11 @@ struct pi_packed_slot cn_age2_slot(u32 idx);
 #define CN_L3E_AGE_START	2
 #define CN_L3E_AGE_STATIC	3
 
-/* One 16-slot age word of the batch traffic sweep: every slot ...
- * dev/MEASURED-cortina_ni_flowoffload_logic.h.md sec 10. */
+/* One 16-slot age word of the batch traffic sweep: every slot the HW re-armed above IDLE (a lookup
+ * hit sets it to START) is reported in. */
 u32 cn_age2_sweep_word(u32 w, u16 *rearmed);
 
-/* SW way-pick inside the 8-way hash bucket (stock hb_size = ...
- * dev/MEASURED-cortina_ni_flowoffload_logic.h.md sec 11. */
+/* SW way-pick inside the 8-way hash bucket (stock hb_size = 1). */
 int cn_hs_way_pick(const u32 *crc32_tbl, u32 crc16, u32 crc32, u32 *idx_out);
 
 #endif /* _CORTINA_NI_FLOWOFFLOAD_LOGIC_H */

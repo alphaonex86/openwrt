@@ -31,7 +31,7 @@ struct luna_mib_field {
 };
 
 #define LUNA_MIB_RX_PAUSE	0x10	/* a paused port is not a stalled one, below */
-/* ── STAT_PORT_RX_MIB, one 0x80 window per port ... -- dev/MEASURED-luna_eth_mib.c.md sec 2. */
+/* STAT_PORT_RX_MIB, one 0x80 window per port; the offsets are IDENTICAL on the RTL9602C. */
 static const struct luna_mib_field luna_mib_rx[] = {
 	{ "rx_octets",		0x00, true },	/* ifInOctets, 64-bit pair	*/
 	{ "rx_crc_align_err",	0x08 },		/* etherStatsCRCAlignErrors	*/
@@ -55,8 +55,8 @@ static const struct luna_mib_field luna_mib_rx[] = {
 	{ "rx_1024_to_1518_frames", 0x54 },
 };
 
-/* ── STAT_PORT_TX_MIB, base 0x32000 on every Luna die ...
- * dev/MEASURED-luna_eth_mib.c.md sec 3. */
+/* ── STAT_PORT_TX_MIB, base 0x32000 on every Luna die ───────────────────── ⚠ THE CHIP KEEPS TWO
+ * MULTICAST AND TWO BROADCAST TX COUNTS and they are not the same quantity. */
 #define LUNA_MIB_TX_OCTETS	0x28	/* its low word is the fibre port's progress witness, below */
 #define LUNA_MIB_TX_PAUSE	0x48	/* the switch pausing the NIC: its ring holds by right, below */
 static const struct luna_mib_field luna_mib_tx[] = {
@@ -291,8 +291,7 @@ static int luna_mib_count(const struct luna_mib_state *s)
 	return n ? LUNA_MIB_ROLES + n * luna_mib_per_port(s) + (s->ring ? LUNA_RING_STATS : 0) : 0;
 }
 
-/* One 32-bit or 64-bit counter out of a per-port window. The ...
- * dev/MEASURED-luna_eth_mib.c.md sec 7. */
+/* One 32-bit or 64-bit counter out of a per-port window. */
 static u64 luna_mib_read(void __iomem *sw, u32 base, unsigned int port,
 			 const struct luna_mib_field *f)
 {
@@ -808,8 +807,8 @@ static const struct ethtool_ops luna_mib_ring_ethtool_ops = {
 	.set_ringparam		= luna_ring_set,
 };
 
-/* ★ THE NAME-LENGTH CHECK IS HERE AND NOT IN A COMMENT, ...
- * dev/MEASURED-luna_eth_mib.c.md sec 8. */
+/* ★ THE NAME-LENGTH CHECK IS HERE AND NOT IN A COMMENT, because ethtool_sprintf TRUNCATES in
+ * silence. */
 static void luna_mib_check_names(struct device *dev, unsigned int ports)
 {
 	char buf[ETH_GSTRING_LEN * 2];

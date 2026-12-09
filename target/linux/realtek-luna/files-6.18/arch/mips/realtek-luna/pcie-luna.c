@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* TIER: FAMILY */
-/* Realtek "Luna" RTL960x PCIe host controller driver. ONE ...
- * dev/MEASURED-pcie-luna.c.md sec 1. */
+/* Realtek "Luna" RTL960x PCIe host controller driver. */
 
 #include <linux/delay.h>
 #include <linux/init.h>
@@ -51,8 +50,7 @@
 
 struct luna_pcie_phy { u8 reg; u16 val; };
 
-/* RTL9602C PCIe SerDes PHY tuning, written over the host MDIO ...
- * dev/MEASURED-pcie-luna.c.md sec 2. */
+/* RTL9602C PCIe SerDes PHY tuning, written over the host MDIO before link training. */
 static const struct luna_pcie_phy luna_pcie_phy_9602c_stock[] = {
 	{ 0x03, 0x3031 }, { 0x06, 0xe0b8 }, { 0x0e, 0x98c5 },
 	{ 0x0f, 0x400f }, { 0x19, 0xfc70 },
@@ -73,18 +71,17 @@ static int __init pcie_phy_full_setup(char *str)
 early_param("pcie_phy_full", pcie_phy_full_setup);
 
 static const struct luna_pcie_phy luna_pcie_phy_9602c[] = {
-	/* ★ THE FOUR ENTRIES THIS TREE CAN NAME ARE NAMED AT THE ...
-	 * dev/MEASURED-pcie-luna.c.md sec 3. */
+	/* ★ THE FOUR ENTRIES THIS TREE CAN NAME ARE NAMED AT THE ENTRY, 2026-09-05. */
 	{ 0x01, 0xa852 }, { 0x06, 0x0017 }, { 0x08, 0x3591 }, { 0x09, 0x520c },
 	{ 0x0a, 0xf670 }, { 0x0b, 0xa90d }, { 0x0d, 0xe720 }, { 0x0e, 0x1000 },
 	{ 0x1c, 0x2001 }, { 0x1e, 0x66eb },
-	/* 0x20 = SerDes PLL, 0x21 = its clock divider -- the pair ...
-	 * dev/MEASURED-pcie-luna.c.md sec 4. */
+	/* 0x20 = SerDes PLL, 0x21 = its clock divider -- the pair that also clocks the downstream
+	 * endpoint's CONFIG CORE (see the block comment above). */
 	{ 0x20, 0xd4a4 }, { 0x21, 0x485a },
 	{ 0x23, 0x0b66 }, { 0x24, 0x4f0c }, { 0x29, 0xf0f3 }, { 0x2b, 0xa0a1 },
 	{ 0x09, 0x500c }, { 0x09, 0x520c },
-	/* 25 MHz reference-clock SerDes values (the board has a 25 ...
-	 * dev/MEASURED-pcie-luna.c.md sec 16. */
+	/* 25 MHz reference-clock SerDes values (the board has a 25 MHz crystal at the WiFi PCIe
+	 * PHY). */
 	{ 0x03, 0x3031 },	/* refclk PLL multiplier: 0x3031 = 25 MHz
 				 * (0x7b31 is the 40 MHz value) */
 	{ 0x06, 0xe0b8 },	/* refclk-dependent companion of 0x03
@@ -94,8 +91,7 @@ static const struct luna_pcie_phy luna_pcie_phy_9602c[] = {
 	{ 0xff, 0xffff },	/* the terminator, not a register */
 };
 
-/* RTL9603CVD PCIe SerDes ePHY tuning -- port 1. TEN pairs, ...
- * dev/MEASURED-pcie-luna.c.md sec 5. */
+/* RTL9603CVD PCIe SerDes ePHY tuning -- port 1. */
 static const struct luna_pcie_phy luna_pcie_phy_9603cvd[] = {
 	{ 0x00, 0x8a50 }, { 0x02, 0x26f9 }, { 0x03, 0x6bcd }, { 0x06, 0x1088 },
 	{ 0x08, 0x4a45 }, { 0x09, 0x6303 }, { 0x0b, 0x0009 }, { 0x0c, 0x0800 },
@@ -103,8 +99,7 @@ static const struct luna_pcie_phy luna_pcie_phy_9603cvd[] = {
 	{ 0xff, 0xffff },
 };
 
-/* The per-chip table. A field that is 0 is NOT PRESENT on ...
- * dev/MEASURED-pcie-luna.c.md sec 6. */
+/* The per-chip table. */
 struct luna_pcie_chip {
 	const char *name;
 	const char *root_compat;	/* DT root compatible selecting this entry */
@@ -135,8 +130,7 @@ struct luna_pcie_chip {
 
 static const struct luna_pcie_chip luna_pcie_9602c = {
 	.name = "RTL9602C", .root_compat = "realtek,rtl9602c",
-	/* ★★★ AGGREGATOR INPUT 15, AND IT IS THE PORT THAT DECIDES -- ...
-	 * dev/MEASURED-pcie-luna.c.md sec 7. */
+	/* ★★★ AGGREGATOR INPUT 15, AND IT IS THE PORT THAT DECIDES -- NOT THE DIE. */
 	.intc_compat = "realtek,rtl9602c-intc", .hwirq = 15,
 	.hostcfg = 0xb8b00000ul, .devcfg = 0xb8b10000ul, .hostext = 0xb8b01000ul,
 	.mem_phys = 0x19000000u, .mem_size = 0x01000000u,
@@ -158,8 +152,7 @@ static const struct luna_pcie_chip luna_pcie_9602c = {
 
 static const struct luna_pcie_chip luna_pcie_9603cvd = {
 	.name = "RTL9603CVD", .root_compat = "realtek,rtl9603cvd",
-	/* Aggregator input 16. TIER 1, from the board's own boot ...
-	 * dev/MEASURED-pcie-luna.c.md sec 17. */
+	/* Aggregator input 16. */
 	.intc_compat = "realtek,rtl9603cvd-intc", .hwirq = 16,
 	/* PORT 1, not port 0. Port 0's constants exist in the stock code and are
 	 * dead on this product -- its CPU-side interrupt number has no aggregator
@@ -186,8 +179,8 @@ static const struct luna_pcie_chip luna_pcie_9603cvd = {
 	.phy = luna_pcie_phy_9603cvd, .retries = 4, .link_polls = 9,
 };
 
-/* ★★★ THE CHIP TABLE MUST SURVIVE INIT -- IT IS NOT INIT DATA ...
- * dev/MEASURED-pcie-luna.c.md sec 9. */
+/* ★★★ THE CHIP TABLE MUST SURVIVE INIT -- IT IS NOT INIT DATA (measured 2026-08-27 on the G24W, one
+ * panic, one boot lost to stock fallback). */
 static const struct luna_pcie_chip *chip;	/* resolved in luna_pcie_init() */
 
 static DEFINE_SPINLOCK(luna_pcie_lock);
@@ -208,8 +201,7 @@ static inline void __iomem *pcie_hostext(void)
 	return (void __iomem *)chip->hostext;
 }
 
-/* config-space accessors ---------- Only two devices exist on ...
- * dev/MEASURED-pcie-luna.c.md sec 10. */
+/* config-space accessors ---------- Only two devices exist on */
 
 static int luna_pcie_access(struct pci_bus *bus, unsigned int devfn, int where,
 			    int size, u32 *val, bool is_write)
@@ -276,8 +268,7 @@ int pcibios_map_irq(const struct pci_dev *dev, u8 slot, u8 pin)
 {
 	static int pcie_virq;
 
-	/* The endpoint's INTx is aggregated by the SoC INTC onto a ...
-	 * dev/MEASURED-pcie-luna.c.md sec 11. */
+	/* The endpoint's INTx is aggregated by the SoC INTC onto a single input line */
 	if (!pcie_virq && chip) {
 		struct device_node *np;
 
@@ -315,8 +306,7 @@ static struct pci_controller luna_pcie_controller = {
 	.io_resource  = &luna_pcie_io,
 };
 
-/* bring-up ---------- Drive the endpoint PERST# pin. ACTIVE ...
- * dev/MEASURED-pcie-luna.c.md sec 12. */
+/* bring-up ---------- Drive the endpoint PERST# pin. */
 static void luna_pcie_perst(bool assert)
 {
 	u32 bit;
@@ -368,8 +358,7 @@ static void __init luna_pcie_perst_entry(void)
 		readl((void __iomem *)chip->perst_data) & bit ? "high (out of reset)" : "low (in reset)");
 }
 
-/* Full PCIe host bring-up, in the controller's own reset ...
- * dev/MEASURED-pcie-luna.c.md sec 13. */
+/* Full PCIe host bring-up, in the controller's own reset order and timing. */
 static int __init luna_pcie_reset(void)
 {
 	u32 v;
@@ -408,8 +397,7 @@ static int __init luna_pcie_reset(void)
 	writel(0x81, pcie_hostext() + HOSTEXT_LTSSM);	/* release PHY reset      */
 	mdelay(50);
 
-	/* 4. SerDes PHY tuning over MDIO -- required before POLLING ...
-	 * dev/MEASURED-pcie-luna.c.md sec 14. */
+	/* 4. */
 	{
 		const struct luna_pcie_phy *tbl = chip->phy;
 		int n;
@@ -477,8 +465,9 @@ static int __init luna_pcie_init(void)
 
 	chip = luna_pcie_which();
 	if (!chip) {
-		/* NOT an error and NOT a silence: a board whose root ...
-		 * dev/MEASURED-pcie-luna.c.md sec 18. */
+		/* NOT an error and NOT a silence: a board whose root compatible names neither chip
+		 * has no host bridge THIS DRIVER knows, and saying so is what keeps "no PCIe here"
+		 * apart from "the PCIe bring-up failed". */
 		pr_info("realtek-pcie: no PCIe host declared for this board -- not registering\n");
 		return 0;
 	}
@@ -505,8 +494,8 @@ static int __init luna_pcie_init(void)
 	/* Configuration-retry settle before any config/BAR access. */
 	mdelay(100);
 
-	/* Program the downstream endpoint's BARs + command register, ...
-	 * dev/MEASURED-pcie-luna.c.md sec 15. */
+	/* Program the downstream endpoint's BARs + command register, then enable the host bridge
+	 * (written twice), set 128 B max payload, and enable config forwarding. */
 	writel(chip->io_phys | 1u, pcie_devcfg() + 0x10);
 	writel(chip->mem_phys | 4u, pcie_devcfg() + 0x18);
 	writel(0x00180007, pcie_devcfg() + 0x04);

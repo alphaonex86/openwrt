@@ -3,7 +3,7 @@
 /*
  * RTL9602C GPON/SWCORE register offsets -- the PER-SoC half of the driver.
  *
- * ★★★ WHY THIS FILE EXISTS (operator, 2026-08-27: *"la majoria de la logica
+ * WHY THIS FILE EXISTS (operator, 2026-08-27: *"la majoria de la logica
  * devria estar en la familia, y solo workaround/offset especifica al SoC"*).
  * The driver it was extracted from is 8028 lines, and a measurement of its own
  * shape says the split is almost already there:
@@ -16,14 +16,14 @@
  * SoC was not their logic, it was these constants -- so moving the constants
  * out is what lets the logic be family code.
  *
- * ★ COMPILE-TIME, NOT A RUNTIME TABLE, and that is deliberate. This project
+ * COMPILE-TIME, NOT A RUNTIME TABLE, and that is deliberate. This project
  * ships ONE LEAN KERNEL PER MODEL (a GPON ONU has 16 MB of flash and <=64 MB
  * of RAM), so a second chip is a second header selected by Kconfig -- not a
  * pointer indirection on every register access in the datapath hot path.
  * `luna_ponmac.c` uses a runtime table because it must serve four chips
  * from one object; this header is the other, cheaper case.
  *
- * ★ ADDING A CHIP = COPYING THIS FILE AND EDITING THE VALUES. Nothing else.
+ * ADDING A CHIP = COPYING THIS FILE AND EDITING THE VALUES. Nothing else.
  * That is the whole point of the split: the next Luna part costs a table, not
  * a fork of the logic.
  *
@@ -65,7 +65,7 @@
 #define GPON_AES_BYPASS		0x0020
 #define GPON_INTR_MASK		0x0040
 #define GPON_INTR_STS		0x0044
-/* ★★ THE SAME TWO OFFSETS IN THE **SWCORE** WINDOW ARE A SERIAL-COMMAND
+/* THE SAME TWO OFFSETS IN THE **SWCORE** WINDOW ARE A SERIAL-COMMAND
  * CHANNEL, NOT INTERRUPTS.  sc_ldo_init() drives 0x40/0x44 through sw_wr/
  * sw_rd to issue an SC read of reg 0xfdca, clear the DRAM-LDO bits and
  * commit -- nothing to do with the GPON block's interrupt mask/status,
@@ -143,7 +143,7 @@
 #define GPON_GTC_US_PLOAM_CFG	0x5100		/* US PLOAM buffer control     */
 #define   GPON_US_PLM_CRC_GEN_EN BIT(1)		/* HW computes US PLOAM CRC    */
 #define   GPON_US_PLM_ONUID_OVRD BIT(0)		/* override ONU-ID field       */
-#define   GPON_US_PLM_FLUSH_BUF	BIT(4)		/* ★ THE RESTING LEVEL IS 1, NOT 0.
+#define   GPON_US_PLM_FLUSH_BUF	BIT(4)		/* THE RESTING LEVEL IS 1, NOT 0.
 						 * The register map calls it PLM_FLUSH_BUF
 						 * (lsp 4, len 1).  The vendor's
 						 * usPloamBuf_flush() writes 0 THEN 1
@@ -198,7 +198,7 @@
 #define   I2C_CFG_AW_LSB	12
 #define   I2C_CFG_DW_LSB	10
 #define   I2C_CFG_CLKDIV_LSB	0
-/* ★★★ THE NAME AND THE COMMENT WERE BOTH WRONG BY A FACTOR OF TWO, AND THE
+/* THE NAME AND THE COMMENT WERE BOTH WRONG BY A FACTOR OF TWO, AND THE
  * VALUE IS UNCHANGED (renamed 2026-09-12). This read I2C_CLKDIV_100K with
  * "(62500/100)-1 -> ~100 kHz". The parent clock is 31250, not 62500 --
  * verified in BOTH dies' own stock: dal_rtl9602c_i2c_clock_set @0x801f42c4
@@ -366,7 +366,7 @@
 #define PONIP_REG_SIZE		0x00010000u	/* covers up to IO_CMD_1_DS     */
 
 
-/* ★ NAMES THE TWO REGISTER MAPS AGREE ON, for the registers /proc/gpon reads
+/* NAMES THE TWO REGISTER MAPS AGREE ON, for the registers /proc/gpon reads
  * (2026-09-04).  gpon_proc_show() spelled 76 bare offsets; these 34 are the
  * ones an ORACLE names -- `bare_offset_chip_audit.py` resolves each address
  * in the rtl9602c AND rtl9603cvd register maps, in the block its accessor implies,
@@ -409,7 +409,7 @@
 #define GPON_GTC_DS_MISC_CNTR_GEM_NON_IDLE	0x011c4
 #define GPON_BWMAP_CTRL			0x0200c
 #define GPON_BWMAP_STS			0x02010
-/* ★ THE UPSTREAM HALF OF THE SAME COUNTER GROUP, and it is the one that splits
+/* THE UPSTREAM HALF OF THE SAME COUNTER GROUP, and it is the one that splits
  * this board's open fault in two.  All four are 5-word arrays at a 4-byte
  * stride, gated by the SAME CNT_MASK_US enrolment, at the SAME offsets on both
  * register maps (0xF02068 / 0xF02094 / 0xF0203C / 0xF02054):
@@ -425,7 +425,7 @@
 #define PI_SID_CNT_GROUP_STRIDE		4u
 #define PI_RX_SID_GOOD_CNT_US		0x0203c	/* 5 groups, 4-byte stride */
 #define PI_RX_SID_BAD_CNT_US		0x02054	/* 5 groups, 4-byte stride */
-/* ★ THE GOOD-COUNTER GROUPS 1..4 WERE BARE LITERALS AT THEIR TWO READERS
+/* THE GOOD-COUNTER GROUPS 1..4 WERE BARE LITERALS AT THEIR TWO READERS
  * (0x2040 0x2044 0x2048 0x204c in gpon_proc_show_locked() and in the FSM poll's
  * USDIAG line).  Both register maps declare RX_SID_GOOD_CNT_US@stride = 4 and
  * @entries = 5, at the SAME address 0x0203c on the RTL9602C and the RTL9603CVD,
@@ -435,7 +435,7 @@
  * PI_TX_SID_CNT_US / PI_RX_SID_CNT_US already use.  A bare PI literal also
  * bypasses the per-chip pi_x() relocation, a defect class this file records. */
 #define PI_RX_SID_CNT_GROUPS		5u
-/* ★ ONE SPELLING OF THE COUNTER-MASK WORD, for the writer AND the reader.
+/* ONE SPELLING OF THE COUNTER-MASK WORD, for the writer AND the reader.
  * CNT_MASK_US gates RX_SID_GOOD/BAD_CNT_US: one bit per SID, FOUR groups of a
  * 128-bit mask [tier 3, the RTL9603CVD register map], so group g's word for SID s is
  * base + g*16 + (s/32)*4, bit s%32.  Four 16-byte groups end exactly where the
@@ -451,7 +451,7 @@
 #define PI_CNT_MASK_US_GROUP_STRIDE	16u
 #define PI_CNT_MASK_US_WORD(grp, sid)	(PI_CNT_MASK_US + (grp) * PI_CNT_MASK_US_GROUP_STRIDE + ((sid) / 32u) * 4u)
 #define GPON_BWMAP_DATA			0x02400
-/* ★ GPON_BWMAP_DATA IS AN ARRAY OF 256 32-BIT WORDS, and gpon_proc_show() reads
+/* GPON_BWMAP_DATA IS AN ARRAY OF 256 32-BIT WORDS, and gpon_proc_show() reads
  * it as 128 captured ALLOCATIONS of two words each (named 2026-09-05).  The
  * stride is the register map's: "array offset 32" (32 BITS = 4 bytes), index 0..255,
  * identical on the RTL9602C and the RTL9603CVD.  The pairing is the consumer's
@@ -464,7 +464,7 @@
 /* The capture engine's controls -- the rtl9602c and rtl9603cvd register maps name
  * these three fields identically at these offsets (tier 3), and the vendor's
  * own reader arms it as: write 0, write CAP_CLR|frames, write CAP_EN|frames.
- * ★ MEASURED on the RTL9602C 2026-09-07: CAP_FRAME_NUM=32 captures 32 frames
+ * MEASURED on the RTL9602C 2026-09-07: CAP_FRAME_NUM=32 captures 32 frames
  *   and CAP_EN then self-CLEARS (a done flag the tree used to say did not
  *   exist); CAP_FRAME_NUM=0 keeps CAP_EN set and captures until read.  And
  *   the buffer holds only allocations the GTC ACCEPTED: 20 s of capture with
@@ -497,7 +497,7 @@
 #define GPON_GEM_US_PWR_SAV_CFG	0x06024
 #define GPON_GEM_US_EOB_MERGE	0x06260
 #define GPON_GEM_US_BYTE_STAT		0x06800
-/* ★ THE TWO US EMISSION COUNTER ARRAYS, NAMED 2026-09-05. Both were reached by
+/* THE TWO US EMISSION COUNTER ARRAYS, NAMED 2026-09-05. Both were reached by
  * bare hex from luna_gpon.c (0x6a00, 0x6c80, 0x6c40, 0x6810...) while their
  * BASE and STRIDE were spelled only in a driver comment. The names and the
  * arithmetic are the tree's own (luna_gpon.c:6785-6218): "TCONT_IDLE_BYTE_STAT
@@ -525,7 +525,7 @@
 #define PI_PKT_OK_CNT_DS		0x0c010
 #define PI_PKT_ERR_CNT_DS		0x0c014
 #define PI_PKT_MISS_CNT_DS		0x0c018
-/* ★ THE UPSTREAM TWINS, AND THEY WERE NEVER READ.  Ten comments in
+/* THE UPSTREAM TWINS, AND THEY WERE NEVER READ.  Ten comments in
  * luna_gpon.c reason about "PKT_OK/ERR/MISS all 0" on the US-NIC as the
  * discriminator between "the frame never reached the US-NIC" and "it reached
  * it and was dropped later", and until 2026-09-08 no line of code took the
@@ -576,7 +576,7 @@
 #define PI_US_DRAM_PAGES	0x1fffu		/* RAM_NO: total US PBO pages-1 (SRAM+DRAM) */
 #define PI_US_DRAM_RUNOUT	0x1f58u		/* DSCRUNOUT_US DRAM portion (size/128-168) */
 #define PI_US_DRAM_ORDER	8		/* __get_free_pages order: 2^8 * 4KB = 1MB */
-/* ★★★ AND "DS IS SRAM-ONLY" IS AN RTL9602C FACT, NOT A FAMILY ONE (2026-09-08).
+/* AND "DS IS SRAM-ONLY" IS AN RTL9602C FACT, NOT A FAMILY ONE (2026-09-08).
  * The note above said so flatly; the G24W's OWN stock, read live at O5 while the
  * OLT listed it Online, disagrees on the RTL9603CVD:
  *     IP_MSTBASE_DS  (0x0a0d0) = 0x06c00000   ours 0
@@ -597,7 +597,7 @@
 #define PI_PON_SID_GLB_TH	0x02454		/* [28:16] ON_TH [12:0] OFF_TH (global) */
 #define PI_PON_SID_RPV_TH	0x02458		/* per-SID reserved-page threshold, +sid*4 */
 /*
- * ★ CLOSED 2026-09-08, BY ARITHMETIC ON TWO REGISTER MAPS AND NO BOARD.  The open
+ * CLOSED 2026-09-08, BY ARITHMETIC ON TWO REGISTER MAPS AND NO BOARD.  The open
  * question this block used to carry -- whether PON_SID_RPV_TH's "array offset
  * 32" means 32 BITS (4-byte stride) or 32 BYTES -- is settled by where each
  * chip's array ENDS, because on both dies the next declared register sits
@@ -610,7 +610,7 @@
  * this project's own rule asks for, so the stride below is CONFIRMED and the
  * live stock read it used to ask for is no longer owed.
  *
- * ★★ AND THE ENTRY COUNT IS NOW A PER-CHIP TABLE FIELD, gpon_swc_map's
+ * AND THE ENTRY COUNT IS NOW A PER-CHIP TABLE FIELD, gpon_swc_map's
  * .sid_rpv_entries -- 65 and 8, not one number.  PI_SID_NUM (65) used to bound
  * this loop for every chip and is RETIRED rather than left to be reached for:
  * the same arithmetic that closes the stride proves the overrun it caused,
@@ -641,7 +641,7 @@
 #define SWCORE_PROXY_PHY	10
 #define SW_IO_MODE_EN_9607C	0x23014u	/* 9607C: I2C_EN[13] + MDX_M_EN[10] */
 
-/* ★ THE SWCORE REGISTERS rtl9602c_datapath_tables_init() AND
+/* THE SWCORE REGISTERS rtl9602c_datapath_tables_init() AND
  * rtl9602c_ponmac_modeset_gpon() WROTE AS BARE HEX (named 2026-09-05).  The names
  * are the RTL9602C register map's own and were already spelled in the driver's
  * trailing comments beside each write.  luna_eth_regs.h is the natural home for
@@ -669,7 +669,7 @@
 						 * the register maps of the RTL9602C, the
 						 * RTL9603CVD and the RTL9607C all name
 						 * 0x20004 P_MISC (checked by address). */
-/* ★★★ THE STRIDE IS NOT FAMILY, AND ITS NAME NOW SAYS SO (2026-09-05).
+/* THE STRIDE IS NOT FAMILY, AND ITS NAME NOW SAYS SO (2026-09-05).
  * This was `SW_MACPP_STRIDE 0x400u` in THIS header -- which the RTL9603CVD
  * also includes -- while the comment four lines up says that chip's macPpInfo
  * interval is 0x100. An unsuffixed name in a shared header invites exactly the
@@ -685,7 +685,7 @@
 #define SW_MACPP_STRIDE_9602C	0x400u		/* RTL9602C macPpInfo.interval;
 						 * 0x100 on the 9603CVD/9607C */
 #define SW_P_MISC_PORT_9602C(p)	(SW_P_MISC + (p) * SW_MACPP_STRIDE_9602C)
-/* ★ THE SPELLING A SHARED FILE MUST USE (2026-09-08).  It takes the stride from
+/* THE SPELLING A SHARED FILE MUST USE (2026-09-08).  It takes the stride from
  * the chip's OWN luna_sw_map, so P_MISC[pon] is 0x20804 on the RTL9602C and
  * 0x20404 on the RTL9603CVD -- which is the address luna_ponmac.c already
  * spells out by hand for that die (C3_P_MISC_PON).  The _9602C form above stays
@@ -761,7 +761,7 @@ static_assert(SW_P_MISC_PORT_9602C(2) == 0x20804u &&
  * what it did, on the RTL9603CVD, until 2026-09-08 (see PI_RPV_TH_STRIDE). */
 #define   GEM_US_PORT_MAP_IDX_MAX 127u
 
-/* ★ THE TWO PTI REGISTERS BESIDE THE OMCI ONE, NAMED 2026-09-05.  gpon_install_omcc()
+/* THE TWO PTI REGISTERS BESIDE THE OMCI ONE, NAMED 2026-09-05.  gpon_install_omcc()
  * wrote them as 0x1200 / 0x1208 under a guessed description ("general DS-PTI",
  * "eth DS-PTI").  Both vendor register maps (RTL9602C and RTL9603CVD, GTC block 0x70;
  * the RTL9607C agrees) name them GPON_GTC_DS_TDM_PTI and GPON_GTC_DS_ETH_PTI,
@@ -774,9 +774,9 @@ static_assert(SW_P_MISC_PORT_9602C(2) == 0x20804u &&
 #define   DS_OMCI_PTI_VAL	((1u << 4) | 1u)	/* mask=1 ptn=1 -> 0x11 */
 #define GPON_GEM_DS_MC_IND	0x4084		/* DS multicast MAC filter op: [15] REQ [14] COMPL [13] HIT [9:8] MODE [7:0] IDX */
 #define GPON_GEM_DS_MC_CFG	0x4080		/* [6] BROADCAST_PASS [4] NON_MULTICAST_PASS [3] FCS_CHK_EN */
-#define   GEM_DS_MC_CFG_VAL	0x59u		/* stock O5 operating value (read live from an online stock ONU): BROADCAST_PASS(6)|NON_MULTICAST_PASS(4)|FCS_CHK_EN(3)|bit0. The earlier 0x18 (no broadcast/bit0) was a wrong "avoid US stall" guess — stock runs 0x59 stably online with OMCI flowing. */
+#define   GEM_DS_MC_CFG_VAL	0x59u		/* stock's O5 value: BROADCAST_PASS(6)|NON_MULTICAST_PASS(4)|FCS_CHK_EN(3)|bit0 */
 
-/* ★ THE RTL9602C's GTC offsets AS DATA -- the first populated `struct
+/* THE RTL9602C's GTC offsets AS DATA -- the first populated `struct
  * gpon_chip` (flowcore/regtable.h), per that header's own brief: "ADDING A
  * CHIP IS ADDING ONE INITIALISER BELOW".
  *
@@ -793,7 +793,7 @@ static_assert(SW_P_MISC_PORT_9602C(2) == 0x20804u &&
  * Offsets are WITHIN the GTC block (base 0x1b700000 belongs to the shell's
  * gpon_io), exactly as gpon_rd/gpon_wr already address it.
  *
- * ★★★ EVERY OFFSET IS SPELLED REG_AT(...) SINCE 2026-09-14, and the literal
+ * EVERY OFFSET IS SPELLED REG_AT(...) SINCE 2026-09-14, and the literal
  * inside it is still the literal both oracles read.  The wrapper is what makes
  * a FORGOTTEN field impossible to miss: C zero-fills any member a designated
  * initialiser omits, and offset 0 is a real register on these parts, so before
@@ -847,7 +847,7 @@ static const struct gpon_chip luna_gpon_chip = {
 
 #define PI_PON_SID2QID		0x020f8		/* packed 7b/SID: physical queue */
 
-/* ★ ADDED 2026-09-01, because bare_offset_chip_audit found these written as RAW
+/* ADDED 2026-09-01, because bare_offset_chip_audit found these written as RAW
  * LITERALS in gpon_pbo_init / gpon_install_tcont / rtl9602c_datapath_tables_init
  * -- and every one of them names a DIFFERENT register on the RTL9603CVD. A
  * literal bypasses the per-chip translation entirely, so the macro is not
@@ -857,7 +857,7 @@ static const struct gpon_chip luna_gpon_chip = {
 #define PI_PON_OLT_BW_MTR_FULL	0x0218cu	/* PON_SIDVALID on the 9603CVD     */
 #define PI_PON_WFQ_TYPE		0x023e8u	/* PON_QID_PIR_RATE on the 9603CVD */
 #define PI_RSVD_PONIP_DS	0x0a10cu	/* PON_Q_CONFIG_DS on the 9603CVD  */
-/* ★ ADDED 2026-09-01 (second pass): the READ-only literals the block-aware
+/* ADDED 2026-09-01 (second pass): the READ-only literals the block-aware
  * audit still reports as MOVED. They MISREPORT rather than corrupt, but a
  * diagnostic that prints the wrong register under the right label is evidence
  * pointing the wrong way -- which is what this bench spent a day on. */
@@ -866,13 +866,13 @@ static const struct gpon_chip luna_gpon_chip = {
 #define PI_PON_DSC_USAGE_US	0x020ecu	/* PONIP_CTL_US on the 9603CVD     */
 #define PI_PON_IPSTS_DS		0x0a0c0u	/* PONIP_CTL_DS on the 9603CVD     */
 #define PI_PON_DSC_STS_DS	0x0a0c8u	/* ARB_TIMEOUT_DS on the 9603CVD   */
-/* ★ The SID2QID array is packed FOUR SIDs per 32-bit word, so an element is the
+/* The SID2QID array is packed FOUR SIDs per 32-bit word, so an element is the
  * BASE plus arithmetic -- never a second literal. gpon_pbo_init had 0x2138
  * written out as one constant, which is 0x20f8 + 16*4 flattened; no per-address
  * table can translate that, because the address it must translate is the BASE. */
 #define PI_SID2QID_STRIDE	4u
 
-/* ★★★ ADDED 2026-09-08 -- THE WHOLE UPSTREAM-SCHEDULER CLUSTER WAS STILL BARE.
+/* ADDED 2026-09-08 -- THE WHOLE UPSTREAM-SCHEDULER CLUSTER WAS STILL BARE.
  * The two passes above caught the literals `bare_offset_chip_audit` could see;
  * it audits only the functions it declares as SUBJECTS, so every literal in
  * gpon_pbo_init / gpon_install_tcont / the /proc dump stayed invisible and the
@@ -918,7 +918,7 @@ static const struct gpon_chip luna_gpon_chip = {
 						 * RTL9603CVD's 128) */
 #define PI_PON_SCH_OPT		0x025d8u	/* [19] scheduler option bit         */
 #define PI_PON_DS_PBO_PAGE_Q0	0x0a100u	/* [12:0] cur [25:13] max, DS q0     */
-/* ★ PACKING, NOT JUST ADDRESS: PON_SCH_QMAP is 32 bits per entry on the
+/* PACKING, NOT JUST ADDRESS: PON_SCH_QMAP is 32 bits per entry on the
  * RTL9602C and 8 bits per entry on the RTL9603CVD (register map "array offset"),
  * so `base + tcont * 4` is a RTL9602C fact too.  The per-chip width lives in
  * gpon_swc_map.sch_qmap_bits; entries_per_word = 32 / width, the same rule
@@ -961,7 +961,7 @@ static const struct gpon_chip luna_gpon_chip = {
 
 
 /*
- * ★ RESCUED FROM THE board/g24w MERGE, 2026-08-28. These five existed only
+ * RESCUED FROM THE board/g24w MERGE, 2026-08-28. These five existed only
  * on that branch: the extraction of the 180 offsets happened on board/x111w
  * and the G24W work added these afterwards, so a merge that simply took the
  * extracted header would have DROPPED them -- and they are the optical-LOS
@@ -977,7 +977,7 @@ static const struct gpon_chip luna_gpon_chip = {
 
 
 /*
- * ★★★ 8 OFFSETS WERE REMOVED FROM THIS HEADER ON 2026-08-28, and the reason is
+ * 8 OFFSETS WERE REMOVED FROM THIS HEADER ON 2026-08-28, and the reason is
  * the architecture, not a conflict resolution. They live in gpon-rtl960x.c as
  * a RUNTIME lookup -- `SOC_IO_GPIO_EN` is `(swc->io_gpio_en)`, not 0x00048 --
  * because the G24W work had already turned the SWCORE map into a per-chip
@@ -999,7 +999,7 @@ static const struct gpon_chip luna_gpon_chip = {
 
 
 /*
- * ★ 23 UNUSED DEFINES WERE DELETED ON 2026-08-28 (operator: "borrar los no
+ * 23 UNUSED DEFINES WERE DELETED ON 2026-08-28 (operator: "borrar los no
  * usados"). Nothing in this directory referenced them.
  *
  * ⚠ FIVE WERE KEPT DESPITE BEING UNUSED: FIB_FP_CFG_FRC_SD, GPON_CDR_LOS_EN
@@ -1012,7 +1012,7 @@ static const struct gpon_chip luna_gpon_chip = {
 
 /* ---- the SMI/MDIO master, and the SWCORE proxy built on it -----------------
  *
- * ★★ FAMILY, TAKING THE MAPPED BASE -- the (hwio) conversion.  These four were
+ * FAMILY, TAKING THE MAPPED BASE -- the (hwio) conversion.  These four were
  * written TWICE, in gpon-rtl960x.c and rtl9607c_gpon.c, and the two copies were
  * identical: `sw_proxy_rd`/`sw_proxy_wr` byte for byte, and the two SMI halves
  * differing ONLY in comments (verified by diff, 2026-08-28).  The single thing
@@ -1024,7 +1024,7 @@ static const struct gpon_chip luna_gpon_chip = {
  * same addresses.  Two spellings of one register is how a corrected offset
  * reaches half the family -- the defect this tree paid for twice today.
  *
- * ★ THE POLL IS BOUNDED AND ITS EXIT IS NOT CHECKED, exactly as both copies had
+ * THE POLL IS BOUNDED AND ITS EXIT IS NOT CHECKED, exactly as both copies had
  * it.  That is preserved deliberately: changing behaviour while moving code
  * makes a later bisect blame the move.  It is recorded as OWED, not fixed here
  * -- an SMI transaction that never clears CMD_EN currently returns whatever the
@@ -1065,7 +1065,7 @@ static inline struct hwio luna_sw_io(void __iomem *sw)
  * luna_smi_read - one SMI read through the switch's MDIO master
  * @out: the 16-bit result, written ONLY when the transaction completed
  *
- * ★ IT REFUSES TO ANSWER WHEN IT DID NOT READ (2026-09-04).  Both vendor copies
+ * IT REFUSES TO ANSWER WHEN IT DID NOT READ (2026-09-04).  Both vendor copies
  * fell out of the poll on exhaustion and read SMI_CTRL_3 anyway, so a bus that
  * never cleared CMD_EN handed back whatever that register still held -- the
  * PREVIOUS transaction's data, presented as this one's.  This header's own

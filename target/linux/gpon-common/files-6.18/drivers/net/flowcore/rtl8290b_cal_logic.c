@@ -14,8 +14,8 @@
 
 #define BOSA_ADC_VREF_UV	3300000		/* stock 3.3V ADC full-scale (0x325aa0) */
 
-/* RX power code (0.1 uW) from the raw ratiometric ADC samples ...
- * dev/MEASURED-luna_gpon_logic.c.md sec 1. */
+/* RX power code (0.1 uW) from the raw ratiometric ADC samples (europa_drv rtl8290b_rxPower_get):
+ * rssi = SD-ADC at gain 0xC2, tap_lo/tap_hi = the on-die reference taps 0x314 and 0x305. */
 u32 bosa_rx_code_calc(u32 rssi, u32 tap_lo, u32 tap_hi,
 		      const struct bosa_optical_cal *cal)
 {

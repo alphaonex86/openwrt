@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* TIER: CHIP */
-/* rtl9602c_l34_logic.h -- logic hoisted out of the ...
- * dev/MEASURED-rtl9602c_l34_logic.h.md sec 1. */
+/* rtl9602c_l34_logic.h -- logic hoisted out of the rtl9602c_eth.c TU (rtl9602c_l34.c is #included
+ * into it, so one pair serves the whole shell). */
 #ifndef _RTL9602C_L34_LOGIC_H
 #define _RTL9602C_L34_LOGIC_H
 
@@ -18,7 +18,7 @@ void l34_cf_wan_encode(u32 rule[2], u32 mask[2], u32 action[3],
 u16 l34_hash_out(bool is_tcp, u32 sip, u16 sport, u32 dip, u16 dport);
 u16 l34_hash_in(bool is_tcp, u32 dip, u16 dport);
 
-/* L34/L2 entry LAYOUTS + their encoders -- dev/MEASURED-rtl9602c_l34_logic.h.md sec 2. */
+/* L34/L2 entry LAYOUTS + their encoders */
 #define L34_NAPT_HASHIN_IDX_LSP	0	/* -> NAPTR_IN entry index */
 #define L34_NAPT_HASHIN_IDX_W	12
 #define L34_NAPT_VALID_LSP	12
@@ -269,8 +269,7 @@ unsigned int l34_ipmc_wanted(const struct ipmc_sg *sg, unsigned int n_sg,
 			     unsigned int n_keep, unsigned int *out,
 			     unsigned int max);
 
-/* blackhole-safety: an interface program is ALL-OR-NOTHING
- * dev/MEASURED-rtl9602c_l34_logic.h.md sec 3. */
+/* blackhole-safety: an interface program is ALL-OR-NOTHING */
 #define L34_WORDS_MAX		4	/* NETIF, the widest entry programmed here */
 
 struct l34_prog_step {
@@ -296,7 +295,7 @@ bool l34_rt_is_cpu_self(const u32 *rt, u32 ip, u8 netif_idx);
 bool l34_iface_blackholes(const u32 *netif, const u32 *cpu_rt, u32 own_ip,
 			  u8 netif_idx);
 
-/* hoisted from rtl9602c_eth.c (same shell TU) -- dev/MEASURED-rtl9602c_l34_logic.h.md sec 4. */
+/* hoisted from rtl9602c_eth.c (same shell TU) */
 #define GMAC_PON_PORT		2	/* GMAC tx_portmask PON bit (stock = 1<<2 -> word3 0x02400000) */
 #define TXD2_OMCI_CPUTAG	0x80000000u	/* opts2 bit31 cputag */
 #define TXD2_OMCI_EFID		0x00080000u	/* opts2 bit19 efid (stock word2 = 0x80080000) */

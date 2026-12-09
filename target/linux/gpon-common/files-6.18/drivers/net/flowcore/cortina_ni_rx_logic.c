@@ -26,8 +26,8 @@ void cortina_ni_l2fe_fdb_key(const u8 *mac, u32 *d3, u32 *d2, u32 *d1)
 	*d1 = (u32)(((mac[4] & 0x1f) << 8) | mac[5]) << 19;
 }
 
-/* Declared deviation from moved-verbatim, both functions ...
- * dev/MEASURED-cortina_ni_rx_logic.c.md sec 1. */
+/* Declared deviation from moved-verbatim, both functions below: the shell passed its device state
+ * (`const struct cortina_ni_rx *rx`) and read rx->bringup_ticks */
 unsigned int cortina_ni_rx_bringup_period(u64 ticks)
 {
 	if (ticks <= CA_NI_RX_BRINGUP_FAST_TICKS)
@@ -47,8 +47,7 @@ bool cortina_ni_rx_bringup_due(u64 ticks)
 	return (ticks % period) == 0u;
 }
 
-/* Round two (2026-09-02). Chip facts below are the ...
- * dev/MEASURED-cortina_ni_rx_logic.c.md sec 2. */
+/* Round two (2026-09-02). */
 
 enum ca_ni_rx_wan_class cortina_ni_rx_wan_class(u32 lspid)
 {
@@ -59,8 +58,7 @@ enum ca_ni_rx_wan_class cortina_ni_rx_wan_class(u32 lspid)
 	return CA_NI_RX_WAN_NONE;
 }
 
-/* The L2FE FDB action word (DATA0 of an APPEND) and ...
- * dev/MEASURED-cortina_ni_rx_logic.c.md sec 3. */
+/* The L2FE FDB action word (DATA0 of an APPEND) and CMD_RETURN layout. */
 #define CA_NI_L2FE_FDB_LPID_MASK	0x3fu
 #define CA_NI_L2FE_FDB_VALID		(1u << 9)
 #define CA_NI_L2FE_FDB_STATIC		(1u << 19)
@@ -95,8 +93,7 @@ bool cortina_ni_l2fe_fdb_action_da(u32 action, u32 *ldpid)
 	return true;
 }
 
-/* The per-lport L2FE profile. Stock init state (validated ...
- * dev/MEASURED-cortina_ni_rx_logic.c.md sec 4. */
+/* The per-lport L2FE profile. */
 #define CA_NI_LPORT_CPU_0		0x10
 #define CA_NI_LPORT_CPU_7		0x17
 #define CA_NI_LPORT_L3_LAN		0x19
@@ -141,8 +138,8 @@ static const u8 ca_ni_vlan_chkid_map[CA_NI_L2FE_LPORT_COUNT] = {
 	[CA_NI_LPORT_GEM_FIRST ... CA_NI_L2FE_LPORT_COUNT - 1] = CA_NI_CHKID_PON,
 };
 
-/* Declared deviation from moved-verbatim: the shell derived ...
- * dev/MEASURED-cortina_ni_rx_logic.c.md sec 5. */
+/* Declared deviation from moved-verbatim: the shell derived these values inline between its
+ * writel()s */
 void cortina_ni_rx_lport_profile(unsigned int lport,
 				 struct ca_ni_lport_profile *p)
 {

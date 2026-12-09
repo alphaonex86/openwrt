@@ -33,8 +33,7 @@ s32 bosa_code_to_cdbm(u32 code)
  * on CONFIG_LUNA_GPON, which that board never sets. */
 #include <linux/string.h>
 
-/* The test ORDER is load-bearing. An RTL8290B may ship an ...
- * dev/MEASURED-luna_gpon_logic.c.md sec 2. */
+/* The test ORDER is load-bearing. */
 enum bosa_module_verdict bosa_module_classify(int ident, int extid,
 					      const char *vend, const char *part)
 {

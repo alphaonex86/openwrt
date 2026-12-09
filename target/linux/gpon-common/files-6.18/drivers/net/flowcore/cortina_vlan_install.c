@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* TIER: FAMILY */
-/* cortina_vlan_install.c -- the Cortina family's gpon_vlan_ops
- * dev/MEASURED-cortina_vlan_install.c.md sec 1. */
+/* cortina_vlan_install.c -- the Cortina family's gpon_vlan_ops */
 #include <linux/errno.h>
 #include <linux/types.h>
 
@@ -148,8 +147,8 @@ static int cortina_vlan_rule_install(void *ctx, const struct gpon_vlan_rule *r)
 	return aft_write(c, c->regs->map_access, c->map_idx, data, off, 1);
 }
 
-/* Remove: clear the MAP entry FIRST, so a freed fib stops ...
- * dev/MEASURED-cortina_vlan_install.c.md sec 3. */
+/* Remove: clear the MAP entry FIRST, so a freed fib stops being reachable before its contents
+ * change. */
 static int cortina_vlan_rule_remove(void *ctx, const struct gpon_vlan_rule *r)
 {
 	struct cortina_vlan_ctx *c = ctx;
@@ -173,8 +172,7 @@ static int cortina_vlan_rule_remove(void *ctx, const struct gpon_vlan_rule *r)
 	return aft_write(c, c->regs->l2fib_access, c->fib_idx, data, off, 3);
 }
 
-/* ⚠ THE FIVE SLOTS LEFT NULL ARE A STATEMENT, NOT AN ...
- * dev/MEASURED-cortina_vlan_install.c.md sec 2. */
+/* ⚠ THE FIVE SLOTS LEFT NULL ARE A STATEMENT, NOT AN OVERSIGHT. */
 const struct gpon_vlan_ops cortina_vlan_ops = {
 	.rule_install	= cortina_vlan_rule_install,
 	.rule_remove	= cortina_vlan_rule_remove,

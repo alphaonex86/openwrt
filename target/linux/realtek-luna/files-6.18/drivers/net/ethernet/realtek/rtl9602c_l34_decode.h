@@ -1,12 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* TIER: CHIP */
-/* l34_decode.h -- the PURE half of the RTL9602C flow-offload ...
- * dev/MEASURED-rtl9602c_l34_decode.h.md sec 1. */
+/* l34_decode.h -- the PURE half of the RTL9602C flow-offload glue. */
 #ifndef L34_DECODE_H
 #define L34_DECODE_H
 
-/* ★★ ONE HEADER, TWO BUILDS -- and that is the point ...
- * dev/MEASURED-rtl9602c_l34_decode.h.md sec 2. */
+/* ★★ ONE HEADER, TWO BUILDS -- and that is the point (2026-08-23). */
 #ifdef __KERNEL__
 #include <linux/types.h>
 #include <linux/string.h>
@@ -49,8 +47,7 @@ enum {
 #define L34_IPPROTO_TCP 6
 #define L34_IPPROTO_UDP 17
 
-/* Decode ONE rule. -> L34_DEC_*, filling `out` only on OK. ★ ...
- * dev/MEASURED-rtl9602c_l34_decode.h.md sec 3. */
+/* Decode ONE rule. */
 static inline int l34_decode(const struct l34_decode_in *in,
 			     struct l34_flow_d *out)
 {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* TIER: CHIP -- the RTL9602C row of the Luna Ethernet shell (luna_eth.c), RTL9601D too (same switch map): the
  * switch-core bring-up, GPHY access and patch, VLAN table, CPU-tag arming, port gate, core-recovery blocks and
- * the L34 NAPT engine. -- dev/MEASURED-luna_eth.c.md sec 1. */
+ * the L34 NAPT engine. */
 
 #include "luna_eth.h"
 #include "luna_gpon_regs.h"	/* the family's luna_sw_io(): a struct hwio over the SWCORE base */
@@ -33,28 +33,23 @@ MODULE_PARM_DESC(port_vlans,
  * this project's panel-map rule requires. */
 #define SW_PORT_VID_BASE	2u
 
-/* SW_MAC_CPU_TAG_CTRL (0x23030) = 0x300 (TAG_AWARE bit9 | ...
- * dev/MEASURED-luna_eth.c.md sec 9. */
+/* SW_MAC_CPU_TAG_CTRL (0x23030) = 0x300 (TAG_AWARE bit9 | */
 static unsigned int sw_tagaware = 0x300;
 module_param(sw_tagaware, uint, 0644);
 MODULE_PARM_DESC(sw_tagaware, "SW MAC_CPU_TAG_CTRL at open (0x300=cpu-tag parse for US-OMCI, 0=plain-LAN-only)");
 
-/* struct rx_desc / struct tx_desc are the FAMILY's -- ...
- * dev/MEASURED-luna_eth.c.md sec 14. */
+/* struct rx_desc / struct tx_desc are the FAMILY's -- */
 #define SW_FORCE_P_ABLTY(ep, p)	((ep)->swm->force_ablty + ((p) << 2))
 #define SW_ABLTY_FORCE_MODE(ep, p)	((ep)->swm->ablty_force + ((p) << 2))
 
-/* The indirect PHY window has ONE owner on this shell too: ...
- * dev/MEASURED-luna_eth.c.md sec 15. */
+/* The indirect PHY window has ONE owner on this shell too: */
 static DEFINE_MUTEX(luna_chip_gphy_lock);
-/* P_MISC, the per-port misc word (bit2 = RX_SPC: accept ...
- * dev/MEASURED-luna_eth.c.md sec 17. */
+/* P_MISC, the per-port misc word (bit2 = RX_SPC: accept */
 #define SW_SYS_LRN_LIMITNO	0x17018	/* system MAC-learn limit [10:0]; 0 = no learning */
 #define SW_DLF_ACT_TRAP2CPU	2
 /* Forced ability value: 1000M (speed[1:0]=2) + full duplex (b2) + link-up (b4) */
 #define SW_ABLTY_1G_FD_UP	(0x2 | BIT(2) | BIT(4))
-/* MAC_CPU_TAG_CTRL: TAG_AWARE[9] makes the switch parse the ...
- * dev/MEASURED-luna_eth.c.md sec 18. */
+/* MAC_CPU_TAG_CTRL: TAG_AWARE[9] makes the switch parse the */
 #define SW_WFQ_CTRL		0x2d800
 #define   SW_WFQ_MODE_WRR	BIT(17)	/* queues served by packet count; clear = by byte weight */
 #define SW_FC_PON_GLB_HI_TH	0x2311C	/* [25:16] on, [9:0] off, in pages of the shared pool */
@@ -67,7 +62,7 @@ static DEFINE_MUTEX(luna_chip_gphy_lock);
 /* VLAN filtering: VLAN_CTRL @ 0x13008 bit0 = VLAN_FILTERING; VLAN_INGRESS @
  * 0x13004 = per-port ingress filter, and that one is the HEADER's
  * (luna_eth_regs.h) since 2026-09-04.  SW_VLAN_FILTERING below has no twin in the
- * header and stays here.  dev/MEASURED-rtl9602c-eth-history-2026-09-14.md sec 5. */
+ * header and stays here. */
 #define SW_VLAN_FILTERING	BIT(0)
 /* Operational value: VLAN_CTRL=0x19 (filtering + VID0/VID4095 type bits). */
 #define SW_VLAN_CTRL_VAL	0x19	/* VLAN filtering ON at init — required during ranging/config-apply for
@@ -94,8 +89,7 @@ MODULE_PARM_DESC(pon_vid, "VLAN of the PON port, apart from the LAN's (default 4
 #define SW_TBL_BUSY		BIT(13)
 #define SW_TBL_TRIES		1000u	/* the bound the poll below refuses at */
 #define SW_TBL_VLAN_WR(vid)	(BIT(31) | (((vid) & 0xfff) << 9) | (1u << 4) | (1u << 3) | 1u)
-/* THE SAME THREE ADDRESSES ARE SPELLED THREE TIMES IN THIS ...
- * dev/MEASURED-luna_eth.c.md sec 19. */
+/* THE SAME THREE ADDRESSES ARE SPELLED THREE TIMES IN THIS */
 #define CPUTAG1_OMCI_SID(s)	(((s) & 0x7f) << 8)	/* R_CPUTAG1CR[14:8] */
 #define CPUTAG1_B1		0x2	/* bit1: live 9602C stock reads CPUTAG1CR=0x4002; not present in the 9607C register map */
 /* SUPERSEDED: an earlier reading had stock OR-ing 0x4070 (bits 4/5/6 as the
@@ -172,8 +166,7 @@ static void luna_chip_wan_rx_mode(struct net_device *ndev);
 #endif
 #include "luna_eth.c"
 
-/* SW-follows-HW slot mapping. TxCDO is NOT writable while the ...
- * dev/MEASURED-luna_eth.c.md sec 25. */
+/* SW-follows-HW slot mapping. */
 #define SW_PHY_PWRDN_GUARD	0x00214
 #define   PHY_PWRDN_GUARD_OK	0x1f	/* low 5 bits, all set = port 0 may be powered down */
 
@@ -239,8 +232,7 @@ static const struct luna_phy_ops luna_chip_phy_ops = {
 	.write	= rtl9602c_phy_write,
 };
 
-/* The boot loader's own command words, issued with the ...
- * dev/MEASURED-luna_eth.c.md sec 26. */
+/* The boot loader's own command words, issued with the */
 static int rtl9602c_gphy_raw_cmd__locked(struct luna_eth *ep, u32 cmd)
 {
 	if (rtl9602c_gphy_wait(ep))
@@ -272,8 +264,7 @@ static int rtl9602c_gphy_ocp_read__locked(struct luna_eth *ep, unsigned int phya
 	return rc;
 }
 
-/* Minimal switch bring-up: permit ingress from every port and ...
- * dev/MEASURED-luna_eth.c.md sec 32. */
+/* Minimal switch bring-up: permit ingress from every port and */
 static void rtl9602c_sw_tbl_pause(void)
 {
 	udelay(1);
@@ -319,8 +310,7 @@ static void luna_chip_sw_min_init(struct luna_eth *ep)
 	if (!ep->sw)
 		return;
 
-	/* Stock switch-init prerequisites (full-init-sequence ...
-	 * dev/MEASURED-luna_eth.c.md sec 33. */
+	/* Stock switch-init prerequisites (full-init-sequence */
 	writel(readl(SOC_SW_ENABLE) | SW_EN_BIT, SOC_SW_ENABLE);
 
 	/* (b) CFG_UNHIOL.IPG_COMPENSATION — swcore 0x23040 bit0. ORACLE-CONFIRMED real
@@ -342,11 +332,9 @@ static void luna_chip_sw_min_init(struct luna_eth *ep)
 		iowrite32(ioread32(ep->sw + ep->swm->gphy_misc) | BIT(0),
 			  ep->sw + ep->swm->gphy_misc);
 
-	/* Force NO port. The bootloader's WORKING config runs ...
-	 * dev/MEASURED-luna_eth.c.md sec 34. */
+	/* Force NO port. The bootloader's WORKING config runs */
 	iowrite32(0, ep->sw + ep->swm->src_permit);
-	/* Flood masks: ports 0,1 (LAN) + 3 (CPU), but NOT port 2 ...
-	 * dev/MEASURED-luna_eth.c.md sec 35. */
+	/* Flood masks: ports 0,1 (LAN) + 3 (CPU), but NOT port 2 */
 	iowrite32((ioread32(ep->sw + ep->swm->bc_flood) | ep->swm->port_mask) & ~BIT(ep->swm->pon_port),
 		  ep->sw + ep->swm->bc_flood);
 	iowrite32((ioread32(ep->sw + ep->swm->unkn_mc_flood) | ep->swm->port_mask) & ~BIT(ep->swm->pon_port),
@@ -354,8 +342,7 @@ static void luna_chip_sw_min_init(struct luna_eth *ep)
 	iowrite32((ioread32(ep->sw + ep->swm->unkn_uc_flood) | ep->swm->port_mask) & ~BIT(ep->swm->pon_port),
 		  ep->sw + ep->swm->unkn_uc_flood);
 	rtl9602c_pon_mc_policy(ep);
-	/* Unknown-unicast that misses the L2 lookup (the host's ...
-	 * dev/MEASURED-luna_eth.c.md sec 36. */
+	/* Unknown-unicast that misses the L2 lookup (the host's */
 	iowrite32(0, ep->sw + ep->swm->lut_unkn_uc_da);	/* all ports FORWARD */
 	if (ep->swm->ctl_acl) {
 		int rc = luna_ctl_acl_install(ep->sw, ep->swm->ctl_acl, CTL_RX_PRIO);
@@ -364,8 +351,7 @@ static void luna_chip_sw_min_init(struct luna_eth *ep)
 			netdev_err(ep->ndev, "control ACL not installed (%d): ARP shares the data ring under a flood\n",
 				   rc);
 	}
-	/* 0x27000 (PISO) is a 5-bit isolation-vector INDEX per port, ...
-	 * dev/MEASURED-luna_eth.c.md sec 37. */
+	/* 0x27000 (PISO) is a 5-bit isolation-vector INDEX per port, */
 	{
 		int p, rc;
 
@@ -388,8 +374,7 @@ static void luna_chip_sw_min_init(struct luna_eth *ep)
 				    "swcore VLAN table BUSY writing the PON VLAN %u: WAN broadcasts may reach the LAN ports\n",
 				    pon_vid);
 		iowrite32(0, ep->sw + SW_VLAN_PORT_ACCEPT_FRAME_TYPE);	/* accept all frame types */
-		/* PVID is a 12-bit element array packed TWO PER WORD, so a ...
-		 * dev/MEASURED-luna_eth.c.md sec 39. */
+		/* PVID is a 12-bit element array packed TWO PER WORD, so a */
 		for (p = 0; p < SW_VLAN_PB_VID_PORTS; p++) {
 			void __iomem *w;
 			u32 vid = p == ep->swm->pon_port ? SW_WAN_PVID : SW_DEFAULT_VID;
@@ -429,23 +414,19 @@ static void luna_chip_sw_min_init(struct luna_eth *ep)
 		iowrite32(SW_VLAN_CTRL_VAL, ep->sw + SW_VLAN_CTRL); /* enable VLAN function */
 		luna_gpon_vlan_filter_ok(pon_vid != 0);
 	}
-	/* Force the CPU port link UP. CRITICAL: the bootloader leaves ...
-	 * dev/MEASURED-luna_eth.c.md sec 40. */
+	/* Force the CPU port link UP. */
 	iowrite32(SW_ABLTY_1G_FD_UP, ep->sw + SW_FORCE_P_ABLTY(ep, ep->swm->cpu_port));
 	iowrite32(0xfff, ep->sw + SW_ABLTY_FORCE_MODE(ep, ep->swm->cpu_port));
 
-	/* Accept short (runt) frames on the PON port (2) and CPU port ...
-	 * dev/MEASURED-luna_eth.c.md sec 41. */
+	/* Accept short (runt) frames on the PON port (2) and CPU port */
 	iowrite32(ioread32(ep->sw + SW_P_MISC_PORT_9602C(ep->swm->pon_port)) | BIT(2),
 		  ep->sw + SW_P_MISC_PORT_9602C(ep->swm->pon_port));	/* port 2 (PON) */
 	iowrite32(ioread32(ep->sw + SW_P_MISC_PORT_9602C(ep->swm->cpu_port)) | BIT(2),
 		  ep->sw + SW_P_MISC_PORT_9602C(ep->swm->cpu_port));	/* port 3 (CPU) */
 
-	/* Force the PON port link UP for the same reason: the ...
-	 * dev/MEASURED-luna_eth.c.md sec 42. */
+	/* Force the PON port link UP for the same reason: the */
 	iowrite32(SW_ABLTY_1G_FD_UP, ep->sw + SW_FORCE_P_ABLTY(ep, ep->swm->pon_port));
-	/* Force P2 link UP (0xfff). This is REQUIRED for the DS path ...
-	 * dev/MEASURED-luna_eth.c.md sec 43. */
+	/* Force P2 link UP (0xfff). */
 	iowrite32(0xfff, ep->sw + SW_ABLTY_FORCE_MODE(ep, ep->swm->pon_port));
 }
 
@@ -459,8 +440,7 @@ static void luna_chip_wan_rx_mode(struct net_device *ndev)
 }
 #endif
 
-/* Full GMAC register program in the stock init ORDER, for an ...
- * dev/MEASURED-luna_eth.c.md sec 83. */
+/* Full GMAC register program in the stock init ORDER, for an */
 static void luna_chip_cpu_tag_arm(struct luna_eth *ep)
 {
 	ep_wr(ep, R_CPUTAGCR, 0x00000000u);	/* OFF first: re-latches the ADD engine */
@@ -487,8 +467,7 @@ static void luna_chip_cpu_tag_arm(struct luna_eth *ep)
 	iowrite32(0x02160207, ep->sw + SW_FC_PON_GLB_LO_TH);
 }
 
-/* gpon_pbo_init() — re-run the gpon driver's full PON ...
- * dev/MEASURED-luna_eth.c.md sec 85. */
+/* gpon_pbo_init() — re-run the gpon driver's full PON */
 #define SW_RDY_FOR_PATCH_TRIES	200000	/* 200 ms at 1 us a try; the bound the wait below refuses at */
 
 /* What the stock firmware writes to the two copper PHYs after every reset, before it declares them patched: the FE
@@ -577,8 +556,7 @@ static void rtl9602c_gphy_patch__locked(struct luna_eth *ep)
 		    st.phy_words, st.reg_words, st.refused, st.failed);
 }
 
-/* > 0, or negative and the caller must NOT bring the ...
- * dev/MEASURED-luna_eth.c.md sec 86. */
+/* > 0, or negative and the caller must NOT bring the */
 static int rtl9602c_uboot_swcore_bringup(struct luna_eth *ep)
 {
 	void __iomem *sysstat = (void __iomem *)0xb8000044ul;	/* SoC SYSREG */
@@ -586,16 +564,14 @@ static int rtl9602c_uboot_swcore_bringup(struct luna_eth *ep)
 
 	if (!ep->sw)
 		return -ENODEV;
-	/* wait for RDY_FOR_PATCH (0xB8000044 bit1) after the IP-block ...
-	 * dev/MEASURED-luna_eth.c.md sec 87. */
+	/* wait for RDY_FOR_PATCH (0xB8000044 bit1) after the IP-block */
 	for (to = 0; to < SW_RDY_FOR_PATCH_TRIES && !(readl(sysstat) & 0x2); to++)
 		udelay(1);
 	if (to == SW_RDY_FOR_PATCH_TRIES)
 		netdev_warn(ep->ndev,
 			    "SoC never raised RDY_FOR_PATCH after %d us: the GMAC<->switch resync below runs against a block that did not announce itself\n",
 			    SW_RDY_FOR_PATCH_TRIES);
-	/* GPHY analog patch (0x6485 variant only) through the GPHY ...
-	 * dev/MEASURED-luna_eth.c.md sec 134. */
+	/* GPHY analog patch (0x6485 variant only) through the GPHY */
 	iowrite32(0xa0000000, ep->sw + SW_CHIP_INFO);
 	if ((ioread32(ep->sw + SW_CHIP_INFO) & 0xffff) == 0x6485) {
 		static const u32 patch_cmd[] = {
@@ -629,8 +605,7 @@ static int rtl9602c_uboot_swcore_bringup(struct luna_eth *ep)
 	if (ep->swm->gphy_misc)
 		iowrite32(1, ep->sw + ep->swm->gphy_misc);	/* PATCH_PHY_DONE */
 	msleep(500);
-	/* ★ THE BOOT LOADER'S OWN BMCR PAIR, and NEITHER of them ...
-	 * dev/MEASURED-luna_eth.c.md sec 88. */
+	/* ★ THE BOOT LOADER'S OWN BMCR PAIR, and NEITHER of them */
 	{
 		static const u16 bringup_bmcr[2] = { 0x3000, 0x1140 };
 		unsigned int phy;
@@ -651,8 +626,7 @@ static int rtl9602c_uboot_swcore_bringup(struct luna_eth *ep)
 					   phy, v, rc);
 				break;
 			}
-			/* ★ A DESIRED MASK IS NOT PROOF THE PHY STAYED DOWN. This ...
-			 * dev/MEASURED-luna_eth.c.md sec 89. */
+			/* ★ A DESIRED MASK IS NOT PROOF THE PHY STAYED DOWN. */
 			if (want_down && !(back & BMCR_PDOWN)) {
 				netdev_err(ep->ndev,
 					   "gphy: phy %u is administratively LOCKED and reads BMCR %04x -- the power-down did not hold across the reset; refusing to bring the interface up over it\n",
@@ -660,8 +634,7 @@ static int rtl9602c_uboot_swcore_bringup(struct luna_eth *ep)
 				rc = -EIO;
 				break;
 			}
-			/* ⚠ AND THE UNLOCKED CASE IS A FAILURE TOO. This write is the ...
-			 * dev/MEASURED-luna_eth.c.md sec 90. */
+			/* ⚠ AND THE UNLOCKED CASE IS A FAILURE TOO. */
 			if (!want_down && (back & BMCR_PDOWN)) {
 				netdev_err(ep->ndev,
 					   "gphy: phy %u is not locked and reads BMCR %04x -- it is powered DOWN, so that socket would link and carry nothing\n",
@@ -682,8 +655,7 @@ static int rtl9602c_uboot_swcore_bringup(struct luna_eth *ep)
 	iowrite32(0,          ep->sw + 0x230c4);	/* SVLAN uplink port */
 	iowrite32(0x003fffff, ep->sw + SW_PISO_PORT);	/* port isolation, element 0 */
 	iowrite32(0x003fffff, ep->sw + SW_PISO_PORT + 1 * SW_PISO_PORT_STRIDE);
-	/* ★ THE SAME TWO REGISTERS THIS FILE ALREADY REACHES THROUGH ...
-	 * dev/MEASURED-luna_eth.c.md sec 91. */
+	/* ★ THE SAME TWO REGISTERS THIS FILE ALREADY REACHES THROUGH */
 	iowrite32(0x00000196, ep->sw + SW_FORCE_P_ABLTY(ep, ep->swm->cpu_port));
 	iowrite32(0x00000fff, ep->sw + SW_ABLTY_FORCE_MODE(ep, ep->swm->cpu_port));
 	iowrite32(0x00012bbd, ep->sw + SW_METER_TB_CTRL);	/* meter tick-token */
@@ -859,8 +831,7 @@ static int luna_chip_port_gate__locked(struct luna_eth *ep, unsigned int port, b
 		return 0;
 	}
 	if (!phy_allowed && down) {
-		/* ⚠ THIS IS A FAILURE, NOT A PARTIAL SUCCESS. The board's own ...
-		 * dev/MEASURED-luna_eth.c.md sec 138. */
+		/* ⚠ THIS IS A FAILURE, NOT A PARTIAL SUCCESS. */
 		dev_err(ep->dev,
 			"%s port %u: the MAC gate took but this die guards port 0's PHY power on %#05x, which reads %08x -- the port is NOT fully gated and the gate stays owed\n",
 			who, port, SW_PHY_PWRDN_GUARD, guard);
@@ -875,7 +846,7 @@ static int luna_chip_port_gate__locked(struct luna_eth *ep, unsigned int port, b
 		return rc;
 	}
 	/* ONLY THE POWER BIT MOVES: this board's own power-down ...
-	 * dev/MEASURED-luna_eth.c.md sec 115. A PHY this die guards was never
+	 * A PHY this die guards was never
 	 * powered down by us: its release has no pulse, only a power-up if needed. */
 	want = (u16)(phy_allowed ? bmcr | BMCR_PDOWN : bmcr & ~BMCR_PDOWN);
 	rc = phy_allowed || want != bmcr ? rtl9602c_gphy_write__locked(ep, port, 0, want) : 0;
@@ -907,8 +878,7 @@ static int luna_chip_port_gate__locked(struct luna_eth *ep, unsigned int port, b
 	*mode_back = mode;
 	return 0;
 }
-/* Stock does NOT give the WAN (nas0_0) the LAN MAC: it ...
- * dev/MEASURED-luna_eth.c.md sec 45. */
+/* Stock does NOT give the WAN (nas0_0) the LAN MAC: it */
 static unsigned int wan_mac_offset = 3;
 module_param(wan_mac_offset, uint, 0644);
 MODULE_PARM_DESC(wan_mac_offset, "WAN (gpon0) MAC = board/LAN MAC + this offset (default 3, this model)");
@@ -1006,8 +976,7 @@ static const struct eth_rx_csum_layout *const luna_chip_rx_csum = &luna_rx_csum;
 /* Brings up the switch L3/L4 NAT engine and its common TC lifecycle (luna_eth.c's probe hook). */
 static void luna_chip_offload_probe(struct luna_eth *ep, struct device *dev)
 {
-	/* Bring up the switch L3/L4 NAT engine (gated by the hw_nat ...
-	 * dev/MEASURED-luna_eth.c.md sec 117. */
+	/* Bring up the switch L3/L4 NAT engine (gated by the hw_nat */
 	/* ★★★ THE DIAGNOSTIC IS REGISTERED WHATEVER THE GATE DOES.  It used to sit
 	 * inside the `if (hw_nat)` below, which put the one file that can say WHY
 	 * the engine installed nothing behind the very thing it diagnoses: with
@@ -1025,8 +994,7 @@ static void luna_chip_offload_probe(struct luna_eth *ep, struct device *dev)
 		} else {
 			dev_info(dev, "L34 hw-nat engine initialised\n");
 #ifdef CONFIG_GPON_FLOW_OFFLOAD
-			/* The COMMON lifecycle owns the cookie map and the entry; ...
-			 * dev/MEASURED-luna_eth.c.md sec 118. */
+			/* The COMMON lifecycle owns the cookie map and the entry */
 			ep->cs.fo = gpon_flow_offload_new(&rtl9602c_l34_flow_ops, ep);
 			ep->cs.l34_addr_nb.notifier_call = rtl9602c_l34_inetaddr_event;
 			if (ep->cs.fo && register_inetaddr_notifier(&ep->cs.l34_addr_nb)) {
@@ -1045,8 +1013,7 @@ static void luna_chip_offload_probe(struct luna_eth *ep, struct device *dev)
 				dev_warn(dev, "L34: the common TC lifecycle could not be created; software forwarding\n");
 			} else if (devm_add_action_or_reset(dev, rtl9602c_l34_fo_release,
 							   ep)) {
-				/* THE HANDLE IS OWNED BY THE DEVICE, not by a .remove this ...
-				 * dev/MEASURED-luna_eth.c.md sec 119. */
+				/* THE HANDLE IS OWNED BY THE DEVICE, not by a .remove this */
 				dev_warn(dev, "L34: could not bind the TC lifecycle to the device; software forwarding\n");
 				ep->cs.fo = NULL;
 			}

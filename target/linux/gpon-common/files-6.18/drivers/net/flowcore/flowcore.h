@@ -1,14 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* TIER: CORE */
-/* flowcore.h -- the hardware-decoupled half of L3/L4 FLOW ...
- * dev/MEASURED-flowcore.h.md sec 1. */
+/* flowcore.h -- the hardware-decoupled half of L3/L4 FLOW OFFLOAD. */
 #ifndef _FLOWCORE_H
 #define _FLOWCORE_H
 
 #include <linux/types.h>
 
-/* Packed-array slot math: where a `bits`-wide entry lives ...
- * dev/MEASURED-flowcore.h.md sec 4. */
+/* Packed-array slot math: where a `bits`-wide entry lives */
 struct pi_packed_slot {
 	u32 reg;		/* byte address of the 32-bit word (driver-relative) */
 	unsigned int shift;	/* bit position of the field inside that word */

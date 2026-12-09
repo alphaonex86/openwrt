@@ -81,6 +81,16 @@ Subtargets are named after the **CPU core** they select a toolchain for — `tar
 MDU-erratum workaround) and `interaptiv` (MIPS32 R2) — because a part-number range is not what a toolchain
 is chosen by. The RTL9603CVD is an interAptiv part despite its name; its own boot banner says so.
 
+## Configuring for a board
+
+    make defconfig_RTL9602C_HSGQ_X111W     # or any board in config/defconfig/: <SOC>_<BRAND>_<MODEL>
+    make
+
+Each board's release configuration (its optic driver, accelerators, packages) is seeded from
+`config/defconfig/common.config` + `config/defconfig/<SOC>_<BRAND>_<MODEL>.config`; a plain `make defconfig`
+does not select a board and builds a wrong image. Run `./scripts/feeds update -a && ./scripts/feeds install -a`
+first. The seeds are generated, never edited by hand.
+
 ## How it is tested
 
 Correctness is proven **off the hardware first**. The board confirms; it does not discover.

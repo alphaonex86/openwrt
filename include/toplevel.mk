@@ -123,6 +123,14 @@ defconfig: scripts/config/conf prepare-tmpinfo FORCE
 	[ -L .config ] && export KCONFIG_OVERWRITECONFIG=1; \
 		$< $(KCONF_FLAGS) --defconfig=.config Config.in
 
+# A board's release config, seeded from config/defconfig/ (GPON-PORT.md): make defconfig_<SOC>_<BRAND>_<MODEL>
+defconfig_%: scripts/config/conf prepare-tmpinfo FORCE
+	@if [ "$*" = common ] || [ ! -f config/defconfig/$*.config ]; then \
+		echo "no board seed config/defconfig/$*.config; boards:" $(patsubst config/defconfig/%.config,%,$(filter-out %/common.config,$(wildcard config/defconfig/*.config))) >&2; false; fi
+	rm -f .config
+	cat config/defconfig/common.config config/defconfig/$*.config > .config
+	$< $(KCONF_FLAGS) --defconfig=.config Config.in
+
 confdefault-y=allyes
 confdefault-m=allmod
 confdefault-n=allno

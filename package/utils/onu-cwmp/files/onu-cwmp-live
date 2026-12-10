@@ -1,0 +1,24 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The native TR-098 rows that change while the unit runs, said before each Inform (onu-cwmp -l): each WLAN's clients
+# from the kernel's station table, their address from the ARP table. WLANConfiguration.N is the N-th wifi-iface.
+P=InternetGatewayDevice.LANDevice.1.WLANConfiguration
+status=$(ubus call network.wireless status) || { logger -t onu-cwmp-live "netifd gave no wireless status"; exit 1; }
+i=0
+while sec=$(uci -X -q show "wireless.@wifi-iface[$i]" | sed -n '1s/^wireless\.\([^=]*\)=wifi-iface$/\1/p'); [ -n "$sec" ]; do
+	i=$((i + 1))
+	dev=$(echo "$status" | jsonfilter -e "@.*.interfaces[@.section='$sec'].ifname" | head -1)
+	{ [ -n "$dev" ] && iw dev "$dev" station dump; } | awk -v p="$P.$i" '
+		BEGIN { while ((getline l < "/proc/net/arp") > 0) { split(l, f, " "); ip[tolower(f[4])] = f[1] } }
+		/^Station / { n++; mac[n] = tolower($2) }
+		/^[ \t]*authenticated:/ { auth[n] = $2 == "yes" }
+		END {
+			printf "%s.TotalAssociations\t0\txsd:unsignedInt\t%d\n%s.AssociatedDevice.\t0\n", p, n, p
+			for (k = 1; k <= n; k++) {
+				d = p ".AssociatedDevice." k "."
+				printf "%s\t0\n%sAssociatedDeviceMACAddress\t0\txsd:string\t%s\n", d, d, mac[k]
+				printf "%sAssociatedDeviceIPAddress\t0\txsd:string\t%s\n", d, ip[mac[k]]
+				printf "%sAssociatedDeviceAuthenticationState\t0\txsd:boolean\t%d\n", d, auth[k]
+			}
+		}'
+done

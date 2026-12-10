@@ -38,6 +38,7 @@ define Package/onu-cwmp/install
 	$(INSTALL_DIR) $(1)/usr/sbin $(1)/usr/libexec $(1)/etc/init.d $(1)/etc/config $(1)/etc/udhcpc.user.d
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/onu-cwmp $(1)/usr/sbin/onu-cwmp
 	$(INSTALL_BIN) ./files/onu-cwmp-firmware $(1)/usr/libexec/onu-cwmp-firmware
+	$(INSTALL_BIN) ./files/onu-cwmp-live $(1)/usr/libexec/onu-cwmp-live
 	$(INSTALL_DATA) ./files/onu-cwmp-acs.udhcpc $(1)/etc/udhcpc.user.d/onu-cwmp-acs
 	$(INSTALL_DIR) $(1)/etc/uci-defaults
 	$(INSTALL_DATA) ./files/onu-cwmp.uci-defaults $(1)/etc/uci-defaults/90-onu-cwmp-dhcp

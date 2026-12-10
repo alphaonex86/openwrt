@@ -118,7 +118,51 @@ static struct param *model_add(struct model *m, const char *name, int writable, 
 	p->value = strdup(value);
 	p->writable = writable;
 	p->set = 0;
+	p->live = 0;
 	return p;
+}
+
+/* One model line: name, writable, type, value, tab-separated and escaped; a comment or a short line adds nothing. */
+static struct param *model_line(struct model *m, char *line)
+{
+	char *f1, *f2, *f3, *f4;
+
+	f1 = strtok(line, "\t");
+	f2 = strtok(NULL, "\t");
+	f3 = strtok(NULL, "\t");
+	f4 = strtok(NULL, "");
+	if (!f1 || !f2 || *f1 == '#')
+		return NULL;
+	return model_add(m, unescape(f1), atoi(f2), f3 ? unescape(f3) : "", f4 ? unescape(f4) : "");
+}
+
+/* The rows that change while the unit runs (a WLAN's clients), in model lines: they replace the previous ones; a
+ * last line with no newline was cut and is dropped. -> the rows taken */
+size_t model_live(struct model *m, char *tsv)
+{
+	size_t i, kept = 0, taken = 0;
+	char *line, *nl;
+	struct param *p;
+
+	for (i = 0; i < m->n; i++) {
+		if (!m->p[i].live) {
+			m->p[kept++] = m->p[i];
+			continue;
+		}
+		free(m->p[i].name);
+		free(m->p[i].type);
+		free(m->p[i].value);
+	}
+	m->n = kept;
+	for (line = tsv; (nl = strchr(line, '\n')); line = nl + 1) {
+		*nl = 0;
+		p = model_line(m, line);
+		if (p) {
+			p->live = 1;
+			taken++;
+		}
+	}
+	return taken;
 }
 
 int model_load(struct model *m, const char *path)
@@ -130,16 +174,8 @@ int model_load(struct model *m, const char *path)
 	if (!f)
 		return -1;
 	while (getline(&line, &cap, f) > 0) {
-		char *f1, *f2, *f3, *f4;
-
 		line[strcspn(line, "\n")] = 0;
-		f1 = strtok(line, "\t");
-		f2 = strtok(NULL, "\t");
-		f3 = strtok(NULL, "\t");
-		f4 = strtok(NULL, "");
-		if (!f1 || !f2 || *f1 == '#')
-			continue;
-		model_add(m, unescape(f1), atoi(f2), f3 ? unescape(f3) : "", f4 ? unescape(f4) : "");
+		model_line(m, line);
 	}
 	free(line);
 	fclose(f);

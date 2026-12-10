@@ -22,6 +22,7 @@ void buf_free(struct buf *b);
 struct param {
 	char *name, *type, *value;
 	int writable, set;		/* set: the ACS gave it its value, saved apart from the model */
+	int live;			/* said by the unit at each Inform (model_live), replaced every time */
 };
 
 struct model {
@@ -48,6 +49,7 @@ struct todo {
 };
 
 int model_load(struct model *m, const char *path);
+size_t model_live(struct model *m, char *tsv);
 int model_load_sets(struct model *m, const char *path);
 int model_save_sets(const struct model *m, const char *path);
 struct param *model_find(struct model *m, const char *name);

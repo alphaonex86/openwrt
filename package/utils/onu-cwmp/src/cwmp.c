@@ -27,7 +27,7 @@
 
 struct opts {
 	const char *url, *user, *pass, *model, *sets, *ifname, *dns, *agent, *inform_names, *state;
-	int conn_port, once;
+	int conn_port, once, live;
 };
 
 /* A Download's outcome, kept until the ACS has its TransferComplete, across the reboot a written firmware makes. */
@@ -56,7 +56,7 @@ static int run(char *const argv[], char *out, size_t len)
 	if (sysdir)
 		snprintf(path, sizeof(path), "%s/%s", sysdir, argv[0]);
 	else
-		snprintf(path, sizeof(path), "%s/%s", strcmp(argv[0], "onu-cwmp-firmware") ? "/sbin" : "/usr/libexec",
+		snprintf(path, sizeof(path), "%s/%s", strncmp(argv[0], "onu-cwmp-", 9) ? "/sbin" : "/usr/libexec",
 			 argv[0]);
 	if (out && pipe(pfd))
 		return -1;
@@ -796,10 +796,26 @@ static unsigned long interval_of(struct model *m)
 	return p && atol(p->value) > 0 ? (unsigned long)atol(p->value) : 0;
 }
 
+/* The rows that change while the unit runs, said by onu-cwmp-live; on its failure the previous ones stay. */
+static void live_rows(struct model *m)
+{
+	static char out[32768];
+	char *argv[] = { (char *)"onu-cwmp-live", NULL };
+	int rc = run(argv, out, sizeof(out));
+
+	if (rc) {
+		syslog(LOG_WARNING, "onu-cwmp-live exited %d: the previous live rows are informed", rc);
+		return;
+	}
+	if (strlen(out) == sizeof(out) - 1)
+		syslog(LOG_WARNING, "onu-cwmp-live said over %zu bytes: the rows past them are dropped", sizeof(out) - 1);
+	model_live(m, out);
+}
+
 static void usage(void)
 {
 	fputs("usage: onu-cwmp -u <ACS URL> -U <user> -P <password> -m <model> -n <inform names> -i <ifname>\n"
-	      "                [-d <DNS server>] [-a <User-Agent>] [-s <state dir>] [-p <conn req port>] [-1]\n"
+	      "                [-d <DNS server>] [-a <User-Agent>] [-s <state dir>] [-p <conn req port>] [-l] [-1]\n"
 	      "                [-x <dir of uci, reload_config, firstboot, reboot, onu-cwmp-firmware: a host test>]\n",
 	      stderr);
 }
@@ -829,7 +845,7 @@ int main(int argc, char **argv)
 	int opt, lfd = -1, booted;
 	FILE *f;
 
-	while ((opt = getopt(argc, argv, "u:U:P:m:n:i:d:a:s:p:x:1")) != -1) {
+	while ((opt = getopt(argc, argv, "u:U:P:m:n:i:d:a:s:p:x:l1")) != -1) {
 		switch (opt) {
 		case 'u': o.url = optarg; break;
 		case 'U': o.user = optarg; break;
@@ -842,6 +858,7 @@ int main(int argc, char **argv)
 		case 's': o.state = optarg; break;
 		case 'p': o.conn_port = atoi(optarg); break;
 		case 'x': sysdir = optarg; break;
+		case 'l': o.live = 1; break;
 		case '1': o.once = 1; break;
 		default: usage(); return 2;
 		}
@@ -914,6 +931,8 @@ int main(int argc, char **argv)
 			events[n_events++] = "6 CONNECTION REQUEST|";
 		if (!n_events)
 			events[n_events++] = !last_ip[0] || strcmp(ip, last_ip) ? "4 VALUE CHANGE|" : "2 PERIODIC|";
+		if (o.live)
+			live_rows(&m);
 		if (session(&o, &m, events, n_events, retry, &t, has_tc ? &tr : NULL)) {
 			retry++;
 			backoff = time(NULL) + (retry < 7 ? 5 << retry : 600);

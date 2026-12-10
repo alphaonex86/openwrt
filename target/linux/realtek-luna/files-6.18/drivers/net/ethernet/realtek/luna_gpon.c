@@ -1351,11 +1351,6 @@ static bool bosa_i2c_restore_pad;
 static unsigned int bosa_i2c_bus;
 module_param(bosa_i2c_restore_pad, bool, 0644);
 MODULE_PARM_DESC(bosa_i2c_restore_pad, "restore SOC_IO_MODE_EN[13]=0 (optical-SD pad) after each BOSA I2C transaction (default 0; optic_los works without it)");
-/* lan_keep_open: LAN management must be reachable INDEPENDENT of the WAN/GPON state — it must NEVER
- * be gated on O5. */
-static bool lan_keep_open = true;
-module_param(lan_keep_open, bool, 0644);
-MODULE_PARM_DESC(lan_keep_open, "keep LAN open from boot independent of GPON/WAN state (default 1); 0=legacy O5-gated");
 /* bosa_before_serdes: CROSS-SUBSYSTEM ORDER fix candidate (cold-start ~50% determinism). */
 static bool bosa_before_serdes;
 module_param(bosa_before_serdes, bool, 0644);
@@ -3583,59 +3578,11 @@ static int __init gpon_wait_rst_done(void)
 
 #if IS_ENABLED(CONFIG_RTL9602C_ETH)	/* the RTL9602C Ethernet driver is the only caller */
 /* Faithful port of the stock all-module GPON datapath bring-up, in stock MODULE ORDER. */
-static unsigned int full_datapath_init = 1;
-module_param(full_datapath_init, uint, 0644);
-MODULE_PARM_DESC(full_datapath_init, "1=run the full datapath init on the quiescent switch (default), 0=legacy minimal init");
 static unsigned int table_engine_ok;	/* 0: the operational VLAN setup (our Ethernet driver) owns the VLAN table now; isolate the VLAN_CTRL=0x19 enable test */
 module_param(table_engine_ok, uint, 0644);
 MODULE_PARM_DESC(table_engine_ok, "1=also run the L2 LUT clear + VLAN-enable table-engine steps (risky), 0=field-writes only");
 #endif
-/* "harmful write" hypothesis: stock NEVER writes the US-NIC region (0x1bf04xxx) or these PON-IP
- * speculative regs from the CPU */
-static unsigned int usnic_strip;	/* 0 = KEEP the US-NIC writes: live-stock same-board diff shows stock HAS
-					 * MOCIR 0x2170/0x2174=0x1ffff etc. set, so stripping them DIVERGED from
-					 * stock (the "stock never writes these" hypothesis was wrong; live = truth). */
-module_param(usnic_strip, uint, 0644);
-MODULE_PARM_DESC(usnic_strip, "1=skip the speculative non-stock US-NIC writes (strip test), 0=keep them (match stock)");
-/* Faithful port of the stock PON-MAC GPON mode-set branch as ONE ordered block at O5. */
-static unsigned int ponmac_modeset = 1;	/* MUST be 1: the classify block and GMII
-					 * re-latch at O5 are what make the GEM-US engine latch
-					 * the GEM_US_PORT_MAP write. Without it the engine latches
-					 * at boot, before gpon_install_omcc writes the port map,
-					 * and no OMCI data reaches the US GEM. */
-module_param(ponmac_modeset, uint, 0644);
-MODULE_PARM_DESC(ponmac_modeset, "1=stock-ordered GPON mode_set classify block + GMII re-latch at O5");
 
-/* finding 3 (2026-06-13): stock fires the US-NIC GMII_RX_EN latch edge ONCE, at O5, AFTER the
- * COMPLETE OMCC provisioning (classify triple + the US scheduler flow2queue binding). */
-static unsigned int relatch_us = 1;
-module_param(relatch_us, uint, 0644);
-MODULE_PARM_DESC(relatch_us, "1=re-pulse US-NIC GMII_RX_EN edge after the scheduler binding (finding 3)");
-static unsigned int serdes_recommit;	/* 0 = OFF: a full SDS re-commit (CMD_SDS_RST_PS) at O5 DROPS the locked DS framer (omcirx->0, DS dead) — DISPROVEN destructive. */
-module_param(serdes_recommit, uint, 0644);
-MODULE_PARM_DESC(serdes_recommit, "1=also re-commit SerDes inside the O5 mode_set block (risky; gate separately)");
-/* PON_GEN_PIR_DROP (bit18 of PON_SCH_CTRL 0x2194). */
-static unsigned int pir_drop;
-module_param(pir_drop, uint, 0644);
-MODULE_PARM_DESC(pir_drop, "PON_GEN_PIR_DROP bit18@0x2194: 0=rev-A erratum clear (default, drains T-CONT16), 1=set");
-
-/* sch_ctrl_stock: write PON_SCH_CTRL to the EXACT value measured on LIVE STOCK (0x00066000) instead
- * of only field-poking bit18 -- PON_GEN_PIR_DROP=1, METER_OP=1, PON_WFQ_BURSTSIZE=0x6000. */
-static bool sch_ctrl_stock = true;
-module_param(sch_ctrl_stock, bool, 0644);
-MODULE_PARM_DESC(sch_ctrl_stock, "1=write PON_SCH_CTRL 0x2194=0x66000 verbatim from live stock (PIR_DROP+METER_OP+WFQ_BURSTSIZE); 0=legacy bit18-only (default on)");
-/* DPRU_RPT_PRD (0x2568): DBA_BLKSIZE=48 (byte->block divisor the HW uses to encode the
- * DBRu queued-occupancy report the OLT reads to size grants). Stock writes 0x3002 once at
- * init; ours had regressed this write out -> the OLT reads 0 queued despite qid64 holding
- * pages -> grants once then stops -> gemus_omcc=0. Default on; A/B via luna_gpon.dbru_blksize=0. */
-static bool dbru_blksize = true;
-module_param(dbru_blksize, bool, 0644);
-MODULE_PARM_DESC(dbru_blksize, "1=write DPRU_RPT_PRD 0x2568=0x3002 (DBA_BLKSIZE=48, DBRu report divisor; default on)");
-/* Re-issue SIDVALID after the T-CONT queue-add arm -- the post-arm re-write this driver had
- * omitted. */
-static bool sidvalid_last = true;
-module_param(sidvalid_last, bool, 0644);
-MODULE_PARM_DESC(sidvalid_last, "1=re-issue SIDVALID[64] after the T-CONT-16 arm (stock queue_add tail does this; we had omitted it) (default on)");
 /* Bind the OMCC Alloc-ID to a SECOND T-CONT as well. */
 static bool omcc_alt_bind;
 module_param(omcc_alt_bind, bool, 0644);
@@ -3727,9 +3674,6 @@ void rtl9602c_datapath_tables_init(void)
 		return;
 	}
 
-	if (!full_datapath_init)
-		return;
-
 	/* 1) switch_init -------------------------------------------------- */
 	writel(readl(sw_en) | SW_EN_BIT, sw_en);	/* see the naming note in
 							 * luna_eth_regs.h    */
@@ -3808,12 +3752,8 @@ void rtl9602c_datapath_tables_init(void)
 		if (tbl_ok) {
 			for (port = 0; port <= 3; port++)
 				sw_field(SW_VLAN_INGRESS, port, port, 1);	/* VLAN_INGRESS  */
-			/* VLAN_FILTER ON for ranging/config (reliable onlining); the FSM auto-clears
-			 * it once stably at O5 to open LAN access (see vlan_lan_open in gpon_fsm_poll).
-			 * lan_keep_open (default) keeps LAN open from boot -> never assert the filter,
-			 * so a bad cold-start (no O5) or a WAN-disconnect can't kill LAN management. */
-			if (!lan_keep_open)
-				sw_field(SW_VLAN_CTRL, 0, 0, 1);	/* VLAN_FILTER on (config phase) */
+			/* VLAN_FILTER is never asserted: LAN management stays reachable from boot,
+			 * whatever the GPON state (luna_lan_keep_open_poll). */
 			sw_field(SW_VLAN_CTRL, 4, 4, 0);
 		}
 	}
@@ -3857,18 +3797,14 @@ void rtl9602c_datapath_tables_init(void)
 	}
 	pi_field(PI_PON_BW_THRES, 29, 16, 5);			/* PON_BW_THRES last     */
 	pi_field(PI_PON_BW_THRES, 13, 0, 5);			/* PON_BW_THRES runt     */
-	if (sch_ctrl_stock)
-		/* Match LIVE STOCK exactly: PIR_DROP(b18)=1 | METER_OP(b17)=1 |
-		 * WFQ_BURSTSIZE[15:0]=0x6000. See sch_ctrl_stock param comment. */
-		pi_wr(PI_PON_SCH_CTRL, 0x00066000u);
-	else
-		pi_field(PI_PON_SCH_CTRL, 18, 18, pir_drop ? 1 : 0);	/* legacy bit18-only A/B */
+	/* Match LIVE STOCK exactly: PIR_DROP(b18)=1 | METER_OP(b17)=1 |
+	 * WFQ_BURSTSIZE[15:0]=0x6000. */
+	pi_wr(PI_PON_SCH_CTRL, 0x00066000u);
 	for (idx = 0; idx < 8; idx++) {
 		pi_packed_set(PI_PON_WFQ_TYPE, idx, 1, 0);	/* WFQ_TYPE = STRICT (1b packed) */
 		pi_field(PI_PON_QID_CIR_RATE + idx * PI_QID_RATE_STRIDE, 31, 0, 0);	/* QID_CIR_RATE = 0      */
 	}
 	sw_field(PON_TRAP_CFG, 2, 0, 7);			/* PON_TRAP_CFG OMCI_MPCP_PRIORITY=7 -> steer OMCI egress to PON queue 7 */
-	/* PIR_DROP (0x2194 bit18) is cleared for rev-A above (pir_drop param, default 0). */
 	sw_field(SW_P_MISC_PORT(swc->sw, swc->sw->pon_port), 2, 2, 1);	/* P_MISC[PON] RX_SPC */
 	sw_field(SW_P_MISC_PORT(swc->sw, swc->sw->cpu_port), 2, 2, 1);	/* P_MISC[CPU] RX_SPC */
 
@@ -4071,8 +4007,7 @@ void gpon_pbo_init(void)
 	pi_wr(PI_CONFIG_CLK_DS, 0x00000040u);
 
 	/* 9. */
-	if (!usnic_strip)
-		pi_wr(PI_MEDIA_STS_US, 0x106e8400u);	/* stock NEVER writes 0x1bf04058 */
+	pi_wr(PI_MEDIA_STS_US, 0x106e8400u);	/* stock NEVER writes 0x1bf04058 */
 
 	/* Pre-arm the OMCC classification BEFORE the GMII_RX_EN latch edge below. */
 	{
@@ -4094,38 +4029,33 @@ void gpon_pbo_init(void)
 
 	/* MOCIR force-mode (stock QoS init): PON-IP 0x2170 MOCIR_FRC_MD=0x1FFFF, 0x2174
 	 * MOCIR_FRC_VAL=0x1FFFF. */
-	if (!usnic_strip) {
-		pi_wr(PI_MOCIR_FRC_MD, 0x0001ffffu);	/* MOCIR_FRC_MD  = 0x1FFFF (all flows forced)   */
-		pi_wr(PI_MOCIR_FRC_VAL, 0x0001ffffu);	/* MOCIR_FRC_VAL = 0x1FFFF (forced CIR = max)   */
-	}
+	pi_wr(PI_MOCIR_FRC_MD, 0x0001ffffu);	/* MOCIR_FRC_MD  = 0x1FFFF (all flows forced)   */
+	pi_wr(PI_MOCIR_FRC_VAL, 0x0001ffffu);	/* MOCIR_FRC_VAL = 0x1FFFF (forced CIR = max)   */
 
 	/* Stock PON-MAC US-NIC datapath credit/threshold cluster, pinned to the EXACT runtime
 	 * values read from the live stock ONU at O5. */
-	if (!usnic_strip) {
-		pi_wr(PI_PON_BW_THRES, 0x00050005u);	/* PON US-NIC IP-status/BW threshold (reg924, 5+5)  */
-		pi_wr(PI_PON_US_FIFO_CTL, 0x00000013u);	/* US-NIC datapath cfg                              */
-		/* PONIP_DBG_CTRL_US MUST be 0x00086000 to match live stock: bit19 DBG_IGNORE_TAG =
-		 * 1 -- strip the CPU tag from US frames BEFORE the PBO encapsulates them into GEM. */
-		pi_wr(PI_PONIP_DBG_CTRL_US, 0x00086000u);	/* stock value (DBG_IGNORE_TAG=1) */
-		if (dbru_blksize)
-			pi_wr(PI_GPON_DPRU_RPT_PRD, 0x00003002u);	/* DPRU_RPT_PRD: DBA_BLKSIZE=48 plus report period 2,
-										 * the live-stock 0x3002. The HW DBA/DBRu engine uses
-										 * this byte->block divisor to ENCODE per-SID queued
-										 * occupancy into the report the OLT reads to size
-										 * grants; unset, the OLT sees 0 queued while the
-										 * queue holds pages, grants once and STOPS. Stock's
-										 * only writer is its init; ours had regressed it. */
-		/* 0x20f4 = PON_IPSTS_US, a READ-ONLY init-ready status reg (bit0=PONIC_INITRDY);
-		 * stock never writes it. The old pi_wr(0x20f4,1) was a no-op write to a reserved
-		 * bit -> removed. It is POLLED before the GMII latch edge below (usnic_initrdy_poll). */
-		pi_wr(PI_MOCIR_TH_H, 0x00001000u);	/* MOCIR_TH_H (request/grant credit threshold)      */
-		pi_wr(PI_MOCIR_TH_L, 0x00001000u);	/* MOCIR_TH_L                                       */
-		pi_wr(PI_PON_OLT_BW_MTR_FULL, 0x0003ffffu);	/* PON_OLT_BW_MTR_FULL (maxFlow)                    */
-		pi_wr(PI_PON_TB_CTRL, 0x0000956eu);	/* PON_TB_CTRL (token bucket)                       */
-		if (!keep_pool) {
-			pi_wr(PI_PON_SCH_QMAP, 0x0000000fu);
-			pi_wr(PI_PON_TCONT_EN, 0x00010001u);
-		}
+	pi_wr(PI_PON_BW_THRES, 0x00050005u);	/* PON US-NIC IP-status/BW threshold (reg924, 5+5)  */
+	pi_wr(PI_PON_US_FIFO_CTL, 0x00000013u);	/* US-NIC datapath cfg                              */
+	/* PONIP_DBG_CTRL_US MUST be 0x00086000 to match live stock: bit19 DBG_IGNORE_TAG =
+	 * 1 -- strip the CPU tag from US frames BEFORE the PBO encapsulates them into GEM. */
+	pi_wr(PI_PONIP_DBG_CTRL_US, 0x00086000u);	/* stock value (DBG_IGNORE_TAG=1) */
+	pi_wr(PI_GPON_DPRU_RPT_PRD, 0x00003002u);	/* DPRU_RPT_PRD: DBA_BLKSIZE=48 plus report period 2,
+								 * the live-stock 0x3002. The HW DBA/DBRu engine uses
+								 * this byte->block divisor to ENCODE per-SID queued
+								 * occupancy into the report the OLT reads to size
+								 * grants; unset, the OLT sees 0 queued while the
+								 * queue holds pages, grants once and STOPS. Stock's
+								 * only writer is its init; ours had regressed it. */
+	/* 0x20f4 = PON_IPSTS_US, a READ-ONLY init-ready status reg (bit0=PONIC_INITRDY);
+	 * stock never writes it. The old pi_wr(0x20f4,1) was a no-op write to a reserved
+	 * bit -> removed. It is POLLED before the GMII latch edge below (usnic_initrdy_poll). */
+	pi_wr(PI_MOCIR_TH_H, 0x00001000u);	/* MOCIR_TH_H (request/grant credit threshold)      */
+	pi_wr(PI_MOCIR_TH_L, 0x00001000u);	/* MOCIR_TH_L                                       */
+	pi_wr(PI_PON_OLT_BW_MTR_FULL, 0x0003ffffu);	/* PON_OLT_BW_MTR_FULL (maxFlow)                    */
+	pi_wr(PI_PON_TB_CTRL, 0x0000956eu);	/* PON_TB_CTRL (token bucket)                       */
+	if (!keep_pool) {
+		pi_wr(PI_PON_SCH_QMAP, 0x0000000fu);
+		pi_wr(PI_PON_TCONT_EN, 0x00010001u);
 	}
 
 	/* No ABLTY_FORCE_MODE write here. The RE'd 0xc fits a one-word die where the
@@ -4133,21 +4063,19 @@ void gpon_pbo_init(void)
 	 * one register per port, so the write forced UNI port 0 to half duplex
 	 * under its autonegotiating PHY (field X111W late collisions 2026-10-25;
 	 * stock reads 0 there, and the vendor firmware forces only the CPU port). */
-	if (!usnic_strip) {
-		/* RTL9602C only: 0x0f4 is CFG_FE_POLL_WD_1 here and SSC_CTRL_1 on the
-		 * RTL9603CVD, which has no front-end poll/watchdog to translate to. */
-		if (!is_9603cvd)
-			sw_field(0x000f4, 5, 5, 1);	/* CFG_FE_POLL_WD_1[5]=1 — front-end GMII poll/watchdog */
-		mdelay(10);			/* settle the forced internal link before PCS enables+edge */
-		sw_field(SDS(0x22a70), 11, 11, 0);	/* SDS_EXT_REG28[11]=0 — release non-GPON SerDes-select    */
-		/* The two WAN-PCS digital-enable writes below DIVERGE from stock on
-		 * purpose: guarded off, the G24W measured optic_los=1 sdet=0 and stayed
-		 * at O1 (2026-09-11). A stock-parity sweep must NOT close this gap. */
-		sw_field(SDS(0x220e0), 9, 8, 1);	/* WSDS_DIG_2C[9:8]=1 — WAN-PCS digital enable */
-		pi_field(PI_RSVD_PONIP_DS, 13, 13, 1);	/* RSVD_PONIP_DS[13]=1 — DS-side datapath enable           */
-		pi_field(PI_RSVD_PONIP_DS, 12, 12, 1);	/* RSVD_PONIP_DS[12]=1                                     */
-		sw_field(SDS(0x22080), 12, 12, 1);	/* WSDS_DIG_14[12]=1 — WAN-PCS digital enable (see above) */
-	}
+	/* RTL9602C only: 0x0f4 is CFG_FE_POLL_WD_1 here and SSC_CTRL_1 on the
+	 * RTL9603CVD, which has no front-end poll/watchdog to translate to. */
+	if (!is_9603cvd)
+		sw_field(0x000f4, 5, 5, 1);	/* CFG_FE_POLL_WD_1[5]=1 — front-end GMII poll/watchdog */
+	mdelay(10);			/* settle the forced internal link before PCS enables+edge */
+	sw_field(SDS(0x22a70), 11, 11, 0);	/* SDS_EXT_REG28[11]=0 — release non-GPON SerDes-select    */
+	/* The two WAN-PCS digital-enable writes below DIVERGE from stock on
+	 * purpose: guarded off, the G24W measured optic_los=1 sdet=0 and stayed
+	 * at O1 (2026-09-11). A stock-parity sweep must NOT close this gap. */
+	sw_field(SDS(0x220e0), 9, 8, 1);	/* WSDS_DIG_2C[9:8]=1 — WAN-PCS digital enable */
+	pi_field(PI_RSVD_PONIP_DS, 13, 13, 1);	/* RSVD_PONIP_DS[13]=1 — DS-side datapath enable           */
+	pi_field(PI_RSVD_PONIP_DS, 12, 12, 1);	/* RSVD_PONIP_DS[12]=1                                     */
+	sw_field(SDS(0x22080), 12, 12, 1);	/* WSDS_DIG_14[12]=1 — WAN-PCS digital enable (see above) */
 
 	/* Wait for the US PON-IP core to report init-ready before the GMII latch edge
 	 * below. Stock has no such poll and relies on a fixed mdelay. */
@@ -5819,9 +5747,6 @@ static void rtl9602c_ponmac_modeset_gpon(bool keep_data)
 	DECLARE_BITMAP(keep, LUNA_CLASSIFY_SID_MAX) = { 0 };
 	unsigned int i;
 
-	if (!ponmac_modeset)
-		return;
-
 	/* (1) all-SID classify invalidation pre-pass, so the US-NIC resolves the
 	 * OMCC SID cleanly at the re-latch, as stock does. */
 	__set_bit(GPON_OMCC_FLOW, keep);
@@ -5861,26 +5786,13 @@ static void rtl9602c_ponmac_modeset_gpon(bool keep_data)
 	sw_field(SW_P_MISC_PORT(swc->sw, swc->sw->pon_port), 2, 2, 1);
 	sw_field(SW_P_MISC_PORT(swc->sw, swc->sw->cpu_port), 2, 2, 1);
 
-	/* (4) [risky, separately gated] SerDes RE-COMMIT: stock re-runs the SDS mode
-	 * cycle inside the same window so the commit and the SID latch share one
-	 * ordered window. Pulses CMD_SDS_RST_PS and can drop the locked DS framer. */
-	if (serdes_recommit) {
-		sw_field(SDS_CFG, 4, 0, SDS_MODE_OFF);		/* park = 0x1f      */
-		sw_wr(WSDS_DIG_01, 0);
-		sw_field(SW_SOFTWARE_RST, 0, 0, 1);		/* CMD_SDS_RST_PS   */
-		mdelay(10);
-		sw_field(WSDS_DIG_18, 12, 12, 1);		/* BEN_OE = 1       */
-		sw_field(SDS_CFG, 4, 0, SDS_MODE_GPON);		/* commit GPON=0x08 */
-	}
-
-	/* (5) GMII re-latch: pulse GMII_RX_EN off->on so the US-NIC RX engine latches
+	/* (4) GMII re-latch: pulse GMII_RX_EN off->on so the US-NIC RX engine latches
 	 * the now-complete SID classify table. This is the edge that was missing. */
 	pi_wr(PI_IO_CMD_0_US, 0x90101050u);	/* GMII off */
 	udelay(50);
 	pi_wr(PI_IO_CMD_0_US, 0x90101070u);	/* GMII on -> rising edge latches classify */
 
-	luna_log("ponmac_modeset_gpon: re-latched US-NIC SID classify (serdes_recommit=%u)\n",
-		serdes_recommit);
+	luna_log("ponmac_modeset_gpon: re-latched US-NIC SID classify\n");
 }
 
 /* The OMCC GEM Port-ID currently mapped to the management flow, or 0 before one
@@ -5990,12 +5902,10 @@ static int gpon_install_omcc(u16 gem)
 
 	/* GMII re-latch AFTER ALL US-NIC config is written (GEM port map, DBG_CTRL, SID2QID,
 	 * SIDVALID, OMCI_CFG, scheduler) -- the working firmware's order. */
-	if (relatch_us) {
-		pi_wr(PI_IO_CMD_0_US, 0x90101050u);	/* GMII RX OFF */
-		pi_wr(PI_IO_CMD_0_US, 0x90101070u);	/* GMII RX ON -> re-latch */
-		luna_log("relatch_us: re-pulsed GMII_RX_EN after OMCC install (io0_us=0x%08x)\n",
-			pi_rd(PI_IO_CMD_0_US));
-	}
+	pi_wr(PI_IO_CMD_0_US, 0x90101050u);	/* GMII RX OFF */
+	pi_wr(PI_IO_CMD_0_US, 0x90101070u);	/* GMII RX ON -> re-latch */
+	luna_log("re-pulsed GMII_RX_EN after OMCC install (io0_us=0x%08x)\n",
+		pi_rd(PI_IO_CMD_0_US));
 
 	/* Full US-feed FIFO re-arm at O5. */
 	if (o5_feed_rearm)
@@ -6736,8 +6646,7 @@ static int luna_svc_install(unsigned int i, u16 gem)
 	pi_packed_set(PI_PON_SID2QID, flow, 7, qid);
 	pi_packed_set(PI_PON_SIDVALID, flow, 1, 1);
 	pi_packed_set(PI_PON_SID_Q_MAP_DS, flow, 2, 0);
-	if (relatch_us)
-		luna_us_classify_edge();
+	luna_us_classify_edge();
 	if (pi_packed_get(PI_PON_SIDVALID, flow, 1) != 1 || pi_packed_get(PI_PON_SID2QID, flow, 7) != qid)
 		return -EIO;
 	luna_log("service GEM %u on T-CONT %u (alloc 0x%x) flow %u queue %u\n",
@@ -7136,7 +7045,7 @@ int gpon_install_data_gem(void)
 	gpon_wr(GPON_GTC_DS_TRAFFIC_CFG + GPON_MCAST_FLOW * DS_TRAFFIC_CFG_STRIDE, 0x3);
 
 	/* Data-flow SID classify commit -- the flow-1 US half-boot fix */
-	if (relatch_us) {
+	{
 		int tries;
 
 		for (tries = 0; tries < 4; tries++) {
@@ -7445,7 +7354,7 @@ static int gpon_install_tcont(u8 tcont, u16 alloc)
 			luna_queue_arm(qid + 1);
 		/* Re-issue the OMCC classifier's SID-valid bit NOW, after the queue is fully armed
 		 * (drained, T-CONT-enabled, in the schedule mask, rated). */
-		if (sidvalid_last && qid == GPON_OMCC_PHYS_QID) {
+		if (qid == GPON_OMCC_PHYS_QID) {
 			/* arm_ctx witness: sample the queue's arm state at the instant SIDVALID is
 			 * re-issued. */
 			u32 en   = pi_packed_get(PI_PON_TCONT_EN, tcont, 1);
@@ -7894,10 +7803,6 @@ static void gpon_set_eqd(u32 value)
 		(intra & GPON_EQD_INFRAME_MASK));
 }
 
-/* HYBRID LAN/VLAN switch. */
-static unsigned int vlan_lan_o5_ticks = 4000;
-module_param(vlan_lan_o5_ticks, uint, 0644);
-MODULE_PARM_DESC(vlan_lan_o5_ticks, "poll ticks held at O5 before clearing VLAN_FILTER for LAN access (0=keep filtering on)");
 static u32 gpon_o5_entry_tick;
 static bool gpon_vlan_lan_open;
 
@@ -7964,13 +7869,8 @@ static void gpon_below_o5(void)
 	luna_data_suspend();
 	gpon_rerange_start_j = jiffies ? jiffies : 1;	/* start the outage timer */
 	gpon_o5_entry_tick = 0;
-	if (gpon_vlan_lan_open && !lan_keep_open) {
-		sw_field(SW_VLAN_CTRL, 0, 0, 1);	/* re-assert VLAN_FILTER for re-config */
-		gpon_vlan_lan_open = false;
-		luna_log("re-range -> VLAN_FILTER re-armed (config phase)\n");
-	}
-	/* lan_keep_open (default): leave VLAN_FILTER cleared so LAN management
-	 * survives the WAN-down/re-range; the OLT re-config on resume tolerates it. */
+	/* VLAN_FILTER stays cleared so LAN management survives the WAN-down/re-range;
+	 * the OLT re-config on resume tolerates it. */
 }
 
 static void gpon_fsm_set_state(u8 st)
@@ -8656,12 +8556,10 @@ EXPORT_SYMBOL(luna_gpon_vlan_filter_ok);
  * VLAN_FILTER on and its LAN dark (X100DG, 2026-10-01). */
 static void luna_lan_keep_open_poll(void)
 {
-	if (!lan_keep_open)
-		return;
 	sw_field(SW_VLAN_CTRL, 0, 0, READ_ONCE(luna_vlan_filter_ok));	/* LAN open, every state */
 	if (!gpon_vlan_lan_open) {
 		gpon_vlan_lan_open = true;
-		luna_log("lan_keep_open -> LAN access open (VLAN_FILTER %d)\n",
+		luna_log("LAN access open (VLAN_FILTER %d)\n",
 			 READ_ONCE(luna_vlan_filter_ok));
 	}
 }
@@ -8897,16 +8795,6 @@ drain_downstream:
 				    luna_now_ms());
 	}
 
-	/* Hybrid LAN/VLAN: clear VLAN_FILTER so the LAN ports forward to the CPU. */
-	if (!lan_keep_open && gpon_fsm_state == 5 && !gpon_vlan_lan_open && vlan_lan_o5_ticks &&
-		   gpon_o5_entry_tick && (gpon_fsm_ticks - gpon_o5_entry_tick) > vlan_lan_o5_ticks) {
-		/* legacy O5-gated: keep filtering through ranging and config-apply, then
-		 * clear once O5 has held. Re-armed on any drop below O5. */
-		sw_field(SW_VLAN_CTRL, 0, 0, 0);		/* VLAN_FILTER off -> open LAN */
-		gpon_vlan_lan_open = true;
-		luna_log("O5 stable %u ticks -> VLAN_FILTER off (LAN access open)\n",
-			gpon_fsm_ticks - gpon_o5_entry_tick);
-	}
 	if (IS_ENABLED(CONFIG_GPON_PLOAM_DIAG) && o5_window_ticks &&
 	    gpon_fsm_state == 5 && gpon_o5_entry_tick &&
 	    gpon_fsm_ticks - gpon_o5_entry_tick < o5_window_ticks)

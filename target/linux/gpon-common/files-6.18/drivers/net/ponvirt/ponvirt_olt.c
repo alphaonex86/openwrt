@@ -57,7 +57,7 @@ struct pvo {
 	struct sk_buff_head out;	/* wire frames built under the lock, sent after it */
 	struct gpon_olt_port port;
 	struct gpon_olt_omci *eng;
-	struct { u8 mac[ETH_ALEN]; u8 slot; bool used; } mac[PVO_MACS];
+	struct { u8 mac[ETH_ALEN]; u8 slot; bool used; u32 seen_ms; } mac[PVO_MACS];
 	u32 lit_ms[GPON_OLT_PON_ONUS];	/* per slot, when its light was last seen; 0 = never (LOSi unarmed) */
 	u64 us_frames, ds_frames, wire_drop;
 	bool dark;			/* the downstream laser is off: nothing reaches the ODN */
@@ -181,15 +181,24 @@ static unsigned int pvo_hash(const u8 *mac)
 	return (mac[4] * 31u + mac[5]) % PVO_MACS;
 }
 
-static void pvo_learn(const u8 *mac, unsigned int slot)
+/* an ONU's device not heard for this long is no longer listed and its entry may be taken */
+#define PVO_MAC_AGE_MS	300000u
+
+static bool pvo_mac_stale(unsigned int h, u32 now)
+{
+	return now - pvo->mac[h].seen_ms > PVO_MAC_AGE_MS;
+}
+
+static void pvo_learn(const u8 *mac, unsigned int slot, u32 now)
 {
 	unsigned int i, h = pvo_hash(mac);
 
 	for (i = 0; i < PVO_MACS; i++, h = (h + 1) % PVO_MACS)
-		if (!pvo->mac[h].used || ether_addr_equal(pvo->mac[h].mac, mac)) {
+		if (!pvo->mac[h].used || ether_addr_equal(pvo->mac[h].mac, mac) || pvo_mac_stale(h, now)) {
 			ether_addr_copy(pvo->mac[h].mac, mac);
 			pvo->mac[h].slot = (u8)slot;
 			pvo->mac[h].used = true;
+			pvo->mac[h].seen_ms = now;
 			return;
 		}
 }
@@ -213,7 +222,7 @@ static void pvo_up_gem(const u8 *d, unsigned int n)
 		pvo->pon->stats.rx_dropped++;
 		return;
 	}
-	pvo_learn(d + PV_US_GEM_HDR + ETH_ALEN, (unsigned int)slot);
+	pvo_learn(d + PV_US_GEM_HDR + ETH_ALEN, (unsigned int)slot, pvo_now());
 	skb = netdev_alloc_skb_ip_align(pvo->pon, n - PV_US_GEM_HDR);
 	if (!skb) {
 		pvo->pon->stats.rx_dropped++;
@@ -360,9 +369,17 @@ static int pvo_show(struct seq_file *m, void *v)
 		   pvo->ds_frames, pvo->wire_drop, pvo->pon->stats.rx_packets, pvo->pon->stats.tx_packets);
 	if (gpon_olt_port_settings_show(&pvo->port, line, sizeof(line)))
 		seq_puts(m, line);
-	for (i = 0; i < pvo->port.n_eng; i++)
+	for (i = 0; i < pvo->port.n_eng; i++) {
 		if (gpon_olt_port_show(&pvo->port, i, now, line, sizeof(line)))
 			seq_puts(m, line);
+		if (gpon_olt_port_uni_show(&pvo->port, i, line, sizeof(line)))
+			seq_puts(m, line);
+	}
+	/* the devices behind each ONU, learned from its upstream frames */
+	for (i = 0; i < PVO_MACS; i++)
+		if (pvo->mac[i].used && !pvo_mac_stale(i, now))
+			seq_printf(m, "mac %u %pM age_s %u\n", gpon_olt_onu_id(pvo->mac[i].slot), pvo->mac[i].mac,
+				   (now - pvo->mac[i].seen_ms) / 1000);
 	spin_unlock_bh(&pvo->lock);
 	return 0;
 }

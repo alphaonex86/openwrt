@@ -208,9 +208,12 @@ static int mac_show(struct seq_file *m, void *v)
 
 		if (gpon_olt_port_settings_show(&l->port, line, sizeof(line)))
 			seq_puts(m, line);
-		for (k = 0; k < l->port.n_eng; k++)
+		for (k = 0; k < l->port.n_eng; k++) {
 			if (gpon_olt_port_show(&l->port, k, now, line, sizeof(line)))
 				seq_puts(m, line);
+			if (gpon_olt_port_uni_show(&l->port, k, line, sizeof(line)))
+				seq_puts(m, line);
+		}
 		seq_printf(m, "link %u ploam ds %llu busy %llu drop %llu us %llu ", i, l->ds_ploam, l->ploam_busy,
 			   l->ploam_drop, l->us_ploam);
 		if (mac->ops->omci_tx)

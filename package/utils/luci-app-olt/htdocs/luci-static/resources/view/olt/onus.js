@@ -32,7 +32,9 @@ var FIELDS = [
 	[ 'vlan', _('C-VLAN') ], [ 'gem', _('GEM port') ], [ 'alloc', _('Alloc-ID') ], [ 'vendor', _('Vendor') ], [ 'version', _('Version') ],
 	[ 'equipment_id', _('Equipment ID') ], [ 'last_up', _('Last up') ], [ 'last_down', _('Last down') ],
 	[ 'last_down_cause', _('Last down cause') ], [ 'ups', _('Times up') ], [ 'losses', _('Times lost') ],
-	[ 'omci_tx', _('OMCI sent') ], [ 'omci_rx', _('OMCI received') ], [ 'fail', _('Last failure') ]
+	[ 'omci_tx', _('OMCI sent') ], [ 'omci_rx', _('OMCI received') ], [ 'fail', _('Last failure') ],
+	[ 'rtd', _('Round trip (bits)') ], [ 'eqd', _('Equalisation delay (bits)') ], [ 'ssid', _('SSID') ],
+	[ 'band', _('Band') ], [ 'channel', _('Channel') ]
 ];
 
 function text(key, value) {
@@ -47,21 +49,98 @@ function text(key, value) {
 	return String(value);
 }
 
+/* the tabs of one ONU: [ tab, title, FIELDS keys ] */
+var TABS = [
+	[ 'status', _('Status'), [ 'id', 'sn', 'name', 'nap', 'link', 'phase', 'online', 'uptime_s', 'last_up', 'last_down',
+		'last_down_cause', 'ups', 'losses', 'vendor', 'version', 'equipment_id', 'omci_tx', 'omci_rx', 'fail' ] ],
+	[ 'optics', _('Optics'), [ 'onu_rx_dbm', 'onu_tx_dbm', 'olt_rx_dbm', 'distance_m', 'rtd', 'eqd' ] ],
+	[ 'ports', _('Ports'), [] ],
+	[ 'wan', _('WAN / VLAN'), [ 'vlan', 'gem', 'alloc' ] ],
+	[ 'wifi', _('WiFi'), [] ],
+	[ 'devices', _('Devices'), [] ]
+];
+
+function label(key) {
+	var f = FIELDS.filter(function(f) { return f[0] == key; })[0];
+	return f ? f[1] : key;
+}
+
+function kvTable(onu, keys) {
+	return E('table', { 'class': 'table' }, keys.map(function(k) {
+		return E('tr', { 'class': 'tr' }, [ E('td', { 'class': 'td left', 'width': '33%' }, label(k)),
+			E('td', { 'class': 'td left' }, text(k, onu[k])) ]);
+	}));
+}
+
+function rowsTable(titles, rows, empty) {
+	var t = E('table', { 'class': 'table' }, E('tr', { 'class': 'tr table-titles' },
+		titles.map(function(h) { return E('th', { 'class': 'th' }, h); })));
+	cbi_update_table(t, rows, E('em', {}, empty));
+	return t;
+}
+
+/* the ONU's WiFi clients in the layout and signal icons of LuCI's own associated-stations table */
+function signalIcon(dbm) {
+	var q = Math.min(Math.max(2 * (dbm + 100), 0), 100);
+	var icon = q == 0 ? 'signal-0' : q < 25 ? 'signal-0-25' : q < 50 ? 'signal-25-50' : q < 75 ? 'signal-50-75' : 'signal-75-100';
+	return E('span', { 'class': 'ifacebadge', 'title': '%d dBm'.format(dbm) }, [
+		E('img', { 'src': L.resource('icons/%s.png').format(icon) }), ' %d dBm'.format(dbm) ]);
+}
+
+function wifiTab(wifi) {
+	if (!wifi)
+		return E('em', {}, _('This ONU reports no WiFi to the OLT'));
+	return E('div', {}, [
+		kvTable(wifi, [ 'ssid', 'band', 'channel' ]),
+		E('h4', {}, _('Associated Stations')),
+		rowsTable([ _('MAC address'), _('Host'), _('Signal'), _('RX Rate / TX Rate') ], (wifi.clients || []).map(function(c) {
+			return [ c.mac, c.host || '-', c.signal_dbm != null ? signalIcon(c.signal_dbm) : '-',
+				c.rx_mbps != null ? '%d / %d Mbit/s'.format(c.rx_mbps, c.tx_mbps) : '-' ];
+		}), _('No information available'))
+	]);
+}
+
+function tabContent(onu, tab, alarms) {
+	switch (tab[0]) {
+	case 'optics':
+		return E('div', {}, [ kvTable(onu, tab[2]), renderAlarms((alarms || []).filter(function(a) { return a.onu == onu.id; })) ]);
+	case 'ports':
+		return rowsTable([ _('Port'), _('Enabled'), _('Link'), _('Speed') ], (onu.unis || []).map(function(u, i) {
+			return [ 'LAN%d (ME %d)'.format(i + 1, u.me), u.enabled == null ? '-' : u.enabled ? _('yes') : _('no'),
+				u.up == null ? '-' : u.up ? _('up') : _('down'),
+				u.speed_mbps ? '%d Mbit/s %s'.format(u.speed_mbps, u.duplex) : '-' ];
+		}), _('This ONU reported no Ethernet port'));
+	case 'wifi':
+		return wifiTab(onu.wifi);
+	case 'devices':
+		return rowsTable([ _('MAC address'), _('Last seen') ], (onu.devices || []).map(function(d) {
+			return [ d.mac, _('%ds ago').format(d.age_s) ];
+		}), _('No device heard behind this ONU in the last 5 minutes'));
+	default:
+		return kvTable(onu, tab[2]);
+	}
+}
+
 function showOnu(id) {
-	return callOnu(id).then(function(onu) {
-		ui.showModal(_('ONU %d').format(id), [
-			onu.error ? E('p', {}, onu.error) : E('table', { 'class': 'table' }, FIELDS.map(function(f) {
-				return E('tr', { 'class': 'tr' }, [
-					E('td', { 'class': 'td left', 'width': '33%' }, f[1]),
-					E('td', { 'class': 'td left' }, text(f[0], onu[f[0]]))
-				]);
-			})),
+	return Promise.all([ callOnu(id), callAlarms() ]).then(function(r) {
+		var onu = r[0], tabs;
+		if (onu.error) {
+			ui.showModal(_('ONU %d').format(id), [ E('p', {}, onu.error),
+				E('div', { 'class': 'right' }, E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Close'))) ]);
+			return;
+		}
+		tabs = E('div', {}, TABS.map(function(t) {
+			return E('div', { 'data-tab': t[0], 'data-tab-title': t[1] }, tabContent(onu, t, r[1].alarms));
+		}));
+		ui.showModal(_('ONU %d').format(id) + (onu.name ? ' - ' + onu.name : ''), [
+			tabs,
 			E('div', { 'class': 'right' }, [
-				onu.sn ? E('button', { 'class': 'btn cbi-button-action', 'click': function() { editOnu(onu); } }, _('Edit')) : '',
-				onu.sn ? E('button', { 'class': 'btn cbi-button-remove', 'click': function() { deleteOnu(onu.sn); } }, _('Delete')) : '',
+				E('button', { 'class': 'btn cbi-button-action', 'click': function() { editOnu(onu); } }, _('Edit')),
+				E('button', { 'class': 'btn cbi-button-remove', 'click': function() { deleteOnu(onu.sn); } }, _('Delete')),
 				E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Close'))
 			])
 		]);
+		ui.tabs.initTabGroup(tabs.childNodes);
 	});
 }
 

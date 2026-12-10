@@ -84,6 +84,10 @@ int gpon_olt_port_settings_show(const struct gpon_olt_port *port, char *buf, siz
 #define GPON_OLT_SHOW_LEN	400
 int gpon_olt_port_show(const struct gpon_olt_port *port, unsigned int slot, u32 now_ms, char *buf, size_t size);
 
+/* -> the length of @slot's Ethernet UNI lines "uni <onu> <inst> admin <a> oper <o> config <c>\n" (G.988 9.5.1 attributes
+ * 5, 6, 7 from the OLT's MIB copy, kept current by the ONU's AVCs; -1: not reported), cut to @size. */
+int gpon_olt_port_uni_show(const struct gpon_olt_port *port, unsigned int slot, char *buf, size_t size);
+
 static inline u16 gpon_olt_port_gem(const struct gpon_olt_port *port, unsigned int slot)
 {
 	return (u16)(port->tmpl.gem_port + gpon_olt_onu_id(slot));

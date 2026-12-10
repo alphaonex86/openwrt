@@ -430,6 +430,31 @@ int gpon_olt_port_show(const struct gpon_olt_port *port, unsigned int slot, u32 
 			 dbm_word(r->olt_rx_valid, r->olt_rx_cdbm, olt_rx));
 }
 
+static int mib_byte(const struct gpon_olt_omci *e, u16 inst, u8 attr)
+{
+	u8 len = 0;
+	const u8 *v = gpon_olt_mib_get(e, OMCI_ME_PPTP_ETH_UNI, inst, attr, &len);
+
+	return v && len == 1 ? v[0] : -1;
+}
+
+int gpon_olt_port_uni_show(const struct gpon_olt_port *port, unsigned int slot, char *buf, size_t size)
+{
+	const struct gpon_olt_omci *e;
+	unsigned int i;
+	int n = 0;
+
+	if (slot >= port->n_eng || !port->pon.onu[slot].used)
+		return 0;
+	e = &port->eng[slot];
+	for (i = 0; i < e->nmib && (size_t)n < size; i++)
+		if (e->mib[i].class_id == OMCI_ME_PPTP_ETH_UNI && !e->mib[i].attr)
+			n += scnprintf(buf + n, size - n, "uni %u %u admin %d oper %d config %d\n", gpon_olt_onu_id(slot),
+				       e->mib[i].inst, mib_byte(e, e->mib[i].inst, 5), mib_byte(e, e->mib[i].inst, 6),
+				       mib_byte(e, e->mib[i].inst, 7));
+	return n;
+}
+
 int gpon_olt_port_slot_of_gem(const struct gpon_olt_port *port, u16 gem_port)
 {
 	unsigned int i;

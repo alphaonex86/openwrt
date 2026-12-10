@@ -44,6 +44,41 @@ onu_fields() {
 	done
 }
 
+# the ONU's Ethernet UNIs ("uni <onu> <inst> admin <a> oper <o> config <c>", G.988 9.5.1) and the devices learned
+# behind it ("mac <onu> <mac> age_s <n>"), from the same table
+onu_ports() {
+	local tag onu inst k1 admin k2 oper k3 config speed duplex
+	json_add_array unis
+	while read -r tag onu inst k1 admin k2 oper k3 config; do
+		[ "$tag $onu" = "uni $1" ] || continue
+		json_add_object
+		json_add_int me "$inst"
+		[ "$admin" -ge 0 ] && json_add_boolean enabled $((admin == 0))
+		[ "$oper" -ge 0 ] && json_add_boolean up $((oper == 0))
+		# configuration ind: low nibble the rate, 0x10 half duplex
+		case $((config & 15)) in
+		1) speed=10 ;; 2) speed=100 ;; 3) speed=1000 ;; 4) speed=10000 ;; 5) speed=2500 ;; 6) speed=5000 ;;
+		*) speed= ;;
+		esac
+		if [ -n "$speed" ] && [ "$config" -ge 0 ]; then
+			json_add_int speed_mbps "$speed"
+			[ $((config & 16)) = 16 ] && duplex=half || duplex=full
+			json_add_string duplex "$duplex"
+		fi
+		json_close_object
+	done < "$TABLE"
+	json_close_array
+	json_add_array devices
+	while read -r tag onu inst k1 admin; do
+		[ "$tag $onu" = "mac $1" ] || continue
+		json_add_object
+		json_add_string mac "$inst"
+		json_add_int age_s "$admin"
+		json_close_object
+	done < "$TABLE"
+	json_close_array
+}
+
 # wire <dev> us <n> ds <n> drop <n> pon0 rx <n> tx <n>
 port_fields() {
 	json_add_string wire "$2"
@@ -219,6 +254,7 @@ call)
 		json_init
 		if [ -n "$line" ]; then
 			onu_fields $line
+			onu_ports "$id"
 		else
 			json_add_string error "no ONU ${id}"
 		fi

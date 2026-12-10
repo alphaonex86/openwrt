@@ -53,6 +53,7 @@ static void port_link(void *sh, u8 onu_id, enum gpon_olt_link link, enum gpon_ol
 	port_event(port, onu_id, gpon_olt_link_name(link), why ? gpon_olt_down_name(why) : NULL);
 	if (link == GPON_OLT_LINK_AUTOFIND && port->zero_touch) {
 		gpon_sn_format(r->sn, sn);
+		port->eng[slot].prof.vlan = port->tmpl.vlan;
 		if (gpon_olt_pon_authorize(&port->pon, r->sn, NULL,
 					   (u16)(port->tmpl.alloc_id + onu_id)) != onu_id)
 			port_event(port, onu_id, "not authorized", sn);
@@ -129,8 +130,14 @@ int gpon_olt_port_set(struct gpon_olt_port *port, const char *key, unsigned int 
 	unsigned int i;
 	int rc;
 
-	if (value > 1 && strcmp(key, "max_distance_km"))
+	if (value > 1 && strcmp(key, "max_distance_km") && strcmp(key, "vlan"))
 		return -EINVAL;
+	if (!strcmp(key, "vlan")) {
+		if (value > 4094)
+			return -EINVAL;
+		port->tmpl.vlan = (u16)value;	/* what auth auto gives the next ONU it adds */
+		return 0;
+	}
 	if (!strcmp(key, "max_distance_km")) {
 		if (value != 20 && value != 40 && value != 60)
 			return -EINVAL;
@@ -166,30 +173,108 @@ int gpon_olt_port_set(struct gpon_olt_port *port, const char *key, unsigned int 
 	return -EINVAL;
 }
 
-int gpon_olt_port_command(struct gpon_olt_port *port, const char *line, size_t len)
+static int slot_of_sn(const struct gpon_olt_port *port, const u8 sn[8])
 {
-	char key[24];
-	unsigned int n = 0, value = 0;
-	size_t i = 0;
+	unsigned int i;
 
-	if (len < 4 || memcmp(line, "set ", 4))
+	for (i = 0; i < port->n_eng; i++)
+		if (port->pon.onu[i].used && !memcmp(port->pon.onu[i].sn, sn, 8))
+			return (int)i;
+	return -ENOENT;
+}
+
+static bool assigned(const struct gpon_olt_link_rec *r)
+{
+	return r->state >= GPON_OLT_LINK_RANGING && r->state <= GPON_OLT_LINK_UP;
+}
+
+int gpon_olt_port_add(struct gpon_olt_port *port, const u8 sn[8], u16 vlan, u32 now_ms)
+{
+	int id = gpon_olt_port_authorize(port, sn, NULL);
+	struct gpon_olt_profile *prof;
+
+	if (id < 0)
+		return id;
+	prof = &port->eng[id - 1].prof;
+	if (prof->vlan != vlan && assigned(&port->pon.onu[id - 1]))
+		gpon_olt_pon_deactivate(&port->pon, (u8)id, now_ms);	/* provisioned again with its new VLAN */
+	prof->vlan = vlan;
+	return id;
+}
+
+int gpon_olt_port_delete(struct gpon_olt_port *port, const u8 sn[8], u32 now_ms)
+{
+	int slot = slot_of_sn(port, sn);
+	struct gpon_olt_link_rec *r;
+
+	if (slot < 0)
+		return slot;
+	r = &port->pon.onu[slot];
+	if (assigned(r))
+		gpon_olt_pon_deactivate(&port->pon, gpon_olt_onu_id((unsigned int)slot), now_ms);
+	r->authorized = false;	/* its next serial puts it in the autofind table (auth auto adds it again) */
+	return 0;
+}
+
+/* @s: up to @max decimal digits' worth of value -> 0 and *out, else -EINVAL */
+static int number(const char *s, unsigned int max, unsigned int *out)
+{
+	unsigned int v = 0, n = 0;
+
+	for (; *s >= '0' && *s <= '9' && n < 6; s++, n++)
+		v = v * 10 + (unsigned int)(*s - '0');
+	if (!n || *s || v > max)
 		return -EINVAL;
-	for (i = 4; i < len && line[i] != ' ' && n + 1 < sizeof(key); i++)
-		key[n++] = line[i];
-	key[n] = 0;
-	if (!n || i >= len || line[i] != ' ' || ++i >= len)
+	*out = v;
+	return 0;
+}
+
+/* splits @line in place on spaces and newlines -> the word count, @max + 1 when there are more */
+static unsigned int words(char *line, char **w, unsigned int max)
+{
+	unsigned int n = 0;
+
+	for (;;) {
+		while (*line == ' ' || *line == '\n')
+			*line++ = 0;
+		if (!*line)
+			return n;
+		if (n == max)
+			return max + 1;
+		w[n++] = line;
+		while (*line && *line != ' ' && *line != '\n')
+			line++;
+	}
+}
+
+int gpon_olt_port_command(struct gpon_olt_port *port, const char *line, size_t len, u32 now_ms)
+{
+	char buf[48], *w[3];
+	unsigned int n, value;
+	u8 sn[8];
+
+	if (len >= sizeof(buf))
 		return -EINVAL;
-	for (n = 0; i < len && line[i] >= '0' && line[i] <= '9' && n < 6; i++, n++)
-		value = value * 10 + (unsigned int)(line[i] - '0');
-	if (!n || (i < len && line[i] != '\n'))
-		return -EINVAL;
-	return gpon_olt_port_set(port, key, value);
+	memcpy(buf, line, len);
+	buf[len] = 0;
+	n = words(buf, w, 3);
+	if (n == 3 && !strcmp(w[0], "set"))
+		return number(w[2], 0xffff, &value) ? -EINVAL : gpon_olt_port_set(port, w[1], value);
+	if (n == 3 && !strcmp(w[0], "add")) {
+		if (gpon_sn_parse(w[1], sn) || number(w[2], 4094, &value))
+			return -EINVAL;
+		value = (unsigned int)gpon_olt_port_add(port, sn, (u16)value, now_ms);
+		return (int)value < 0 ? (int)value : 0;
+	}
+	if (n == 2 && !strcmp(w[0], "delete"))
+		return gpon_sn_parse(w[1], sn) ? -EINVAL : gpon_olt_port_delete(port, sn, now_ms);
+	return -EINVAL;
 }
 
 int gpon_olt_port_settings_show(const struct gpon_olt_port *port, char *buf, size_t size)
 {
-	return scnprintf(buf, size, "pon max_distance_km %u auth %s laser %s fec_ds %s optics %s\n",
-			 port->max_distance_km, port->zero_touch ? "auto" : "manual",
+	return scnprintf(buf, size, "pon max_distance_km %u auth %s vlan %u laser %s fec_ds %s optics %s\n",
+			 port->max_distance_km, port->zero_touch ? "auto" : "manual", port->tmpl.vlan,
 			 !port->ops->laser ? "-" : port->laser ? "1" : "0", !port->ops->fec_ds ? "-" : port->fec_ds ? "1" : "0",
 			 port->optics_modelled ? "modelled" : "measured");
 }
@@ -329,12 +414,12 @@ int gpon_olt_port_show(const struct gpon_olt_port *port, unsigned int slot, u32 
 	e = &port->eng[slot];
 	gpon_sn_format(r->sn, sn);
 	return scnprintf(buf, size, "onu %u sn %s link %s down %s phase %s online %d gem %u alloc %u omci tx %u rx %u fail %s"
-			 " up_s %u last_down %s down_s %d ups %u losses %u rtd %u eqd %u distance_m %u"
+			 " vlan %u up_s %u last_down %s down_s %d ups %u losses %u rtd %u eqd %u distance_m %u"
 			 " vendor %s version %s equipment_id %s onu_rx_dbm %s onu_tx_dbm %s olt_rx_dbm %s\n",
 			 gpon_olt_onu_id(slot), sn, gpon_olt_link_name(r->state),
 			 r->state != GPON_OLT_LINK_UP && r->down ? gpon_olt_down_name(r->down) : "-", gpon_olt_phase_name(e->phase),
 			 e->online, e->prof.gem_port, e->prof.alloc_id, e->tx, e->rx,
-			 e->fail.why ? gpon_olt_why_name(e->fail.why) : "-",
+			 e->fail.why ? gpon_olt_why_name(e->fail.why) : "-", e->prof.vlan,
 			 r->state == GPON_OLT_LINK_UP ? (now_ms - r->since_ms) / 1000 : 0,
 			 r->lost_ms ? gpon_olt_down_name(r->last_down) : "-",
 			 r->lost_ms ? (int)((now_ms - r->lost_ms) / 1000) : -1, r->ups, r->losses, r->rtd, r->eqd,

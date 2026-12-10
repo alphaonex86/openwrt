@@ -10,22 +10,26 @@ var callOnu = rpc.declare({ object: 'olt', method: 'onu', params: [ 'id' ] });
 var callAlarms = rpc.declare({ object: 'olt', method: 'alarms' });
 var callPort = rpc.declare({ object: 'olt', method: 'port' });
 var callPortSet = rpc.declare({ object: 'olt', method: 'port_set', params: [ 'key', 'value' ] });
+var callAutofind = rpc.declare({ object: 'olt', method: 'autofind' });
+var callOnuAdd = rpc.declare({ object: 'olt', method: 'onu_add', params: [ 'sn', 'vlan', 'name', 'nap' ] });
+var callOnuDelete = rpc.declare({ object: 'olt', method: 'onu_delete', params: [ 'sn' ] });
 
 /* the PON port settings (OLT-MANAGEMENT.md): key, label, the values offered */
 var SETTINGS = [
 	[ 'max_distance_km', _('Max logic distance (km)'), [ '20', '40', '60' ] ],
 	[ 'auth', _('ONU authorization'), [ 'auto', 'manual' ] ],
+	[ 'vlan', _('Auto-add C-VLAN (0: none)'), null ],
 	[ 'laser', _('Laser'), [ '1', '0' ] ],
 	[ 'fec_ds', _('Downstream FEC'), [ '1', '0' ] ],
 	[ 'onu_isolation', _('ONU isolation'), [ '1', '0' ] ]
 ];
-var LISTED = 9;	/* the list's columns: FIELDS up to the OLT RX */
+var LISTED = 11;	/* the list's columns: FIELDS up to the OLT RX */
 
 var FIELDS = [
-	[ 'id', _('ONU ID') ], [ 'sn', _('Serial number') ], [ 'link', _('Link') ], [ 'phase', _('OMCI phase') ],
+	[ 'id', _('ONU ID') ], [ 'sn', _('Serial number') ], [ 'name', _('Name') ], [ 'nap', _('NAP') ], [ 'link', _('Link') ], [ 'phase', _('OMCI phase') ],
 	[ 'online', _('Online') ], [ 'distance_m', _('Distance (m)') ], [ 'uptime_s', _('Uptime') ],
 	[ 'onu_rx_dbm', _('ONU RX (dBm)') ], [ 'olt_rx_dbm', _('OLT RX (dBm)') ], [ 'onu_tx_dbm', _('ONU TX (dBm)') ],
-	[ 'gem', _('GEM port') ], [ 'alloc', _('Alloc-ID') ], [ 'vendor', _('Vendor') ], [ 'version', _('Version') ],
+	[ 'vlan', _('C-VLAN') ], [ 'gem', _('GEM port') ], [ 'alloc', _('Alloc-ID') ], [ 'vendor', _('Vendor') ], [ 'version', _('Version') ],
 	[ 'equipment_id', _('Equipment ID') ], [ 'last_up', _('Last up') ], [ 'last_down', _('Last down') ],
 	[ 'last_down_cause', _('Last down cause') ], [ 'ups', _('Times up') ], [ 'losses', _('Times lost') ],
 	[ 'omci_tx', _('OMCI sent') ], [ 'omci_rx', _('OMCI received') ], [ 'fail', _('Last failure') ]
@@ -52,9 +56,57 @@ function showOnu(id) {
 					E('td', { 'class': 'td left' }, text(f[0], onu[f[0]]))
 				]);
 			})),
-			E('div', { 'class': 'right' }, E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Close')))
+			E('div', { 'class': 'right' }, [
+				onu.sn ? E('button', { 'class': 'btn cbi-button-action', 'click': function() { editOnu(onu); } }, _('Edit')) : '',
+				onu.sn ? E('button', { 'class': 'btn cbi-button-remove', 'click': function() { deleteOnu(onu.sn); } }, _('Delete')) : '',
+				E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Close'))
+			])
 		]);
 	});
+}
+
+function notify(r) {
+	if (r.error)
+		ui.addNotification(null, E('p', {}, r.error), 'danger');
+	ui.hideModal();
+}
+
+/* onu_add, for a serial of the autofind table or one already added: its C-VLAN and the operator's tags */
+function editOnu(onu) {
+	var input = function(key, value) {
+		return E('input', { 'class': 'cbi-input-text', 'name': key, 'value': value == null ? '' : String(value) });
+	};
+	var fields = [ [ 'vlan', _('C-VLAN (empty: the port\'s auto-add VLAN)') ], [ 'name', _('Name') ],
+		[ 'nap', _('NAP / splitter') ] ];
+	var box = E('table', { 'class': 'table' }, fields.map(function(f) {
+		return E('tr', { 'class': 'tr' }, [ E('td', { 'class': 'td left', 'width': '33%' }, f[1]),
+			E('td', { 'class': 'td left' }, input(f[0], onu[f[0]])) ]);
+	}));
+	ui.showModal(_('ONU %s').format(onu.sn), [ box, E('div', { 'class': 'right' }, [
+		E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Cancel')),
+		E('button', { 'class': 'btn cbi-button-positive', 'click': function() {
+			var v = function(k) { return box.querySelector('[name="' + k + '"]').value.trim(); };
+			callOnuAdd(onu.sn, v('vlan') === '' ? null : +v('vlan'), v('name'), v('nap')).then(notify);
+		} }, _('Save'))
+	]) ]);
+}
+
+function deleteOnu(sn) {
+	if (confirm(_('Withdraw the authorization of %s? It goes back to the autofind table.').format(sn)))
+		callOnuDelete(sn).then(notify);
+}
+
+/* serials heard and not authorized */
+function renderAutofind(found) {
+	var list = (found && found.autofind) || [];
+	if (!list.length)
+		return E('p', {}, _('No unauthorized ONU heard'));
+	return E('table', { 'class': 'table' }, list.map(function(a) {
+		return E('tr', { 'class': 'tr' }, [ E('td', { 'class': 'td left' }, a.sn),
+			E('td', { 'class': 'td right' }, E('button', { 'class': 'btn cbi-button-add', 'click': function() {
+				editOnu({ sn: a.sn });
+			} }, _('Add'))) ]);
+	}));
 }
 
 function setPort(box, key, value) {
@@ -75,6 +127,10 @@ function renderPort(box, port) {
 		var cur = port[s[0]], cell;
 		if (cur == null)
 			cell = E('em', {}, _('not available on this PON MAC'));
+		else if (!s[2])
+			cell = E('input', { 'class': 'cbi-input-text', 'value': String(cur), 'change': function(ev) {
+				setPort(box, s[0], ev.target.value.trim());
+			} });
 		else
 			cell = E('select', { 'class': 'cbi-input-select', 'change': function(ev) {
 				setPort(box, s[0], ev.target.value);
@@ -85,7 +141,10 @@ function renderPort(box, port) {
 			}));
 		return E('tr', { 'class': 'tr' }, [ E('td', { 'class': 'td left', 'width': '33%' }, s[1]), E('td', { 'class': 'td left' }, cell) ]);
 	}).concat([ E('tr', { 'class': 'tr' }, [ E('td', { 'class': 'td left' }, _('Optics values')),
-		E('td', { 'class': 'td left' }, port.optics || '-') ]) ]));
+		E('td', { 'class': 'td left' }, port.optics || '-') ]),
+		E('tr', { 'class': 'tr' }, [ E('td', { 'class': 'td left' }, _('Uplink VLAN')),
+		E('td', { 'class': 'td left' }, port.uplink_vlan == 'transparent' ? _('transparent: each ONU\'s C-VLAN reaches the uplink tagged') :
+			port.uplink_vlan || '-') ]) ]));
 }
 
 /* the standing alarms of olt-alarms, one line each */
@@ -93,12 +152,12 @@ function renderAlarms(alarms) {
 	if (!alarms || !alarms.length)
 		return E('p', {}, _('No alarm'));
 	return E('ul', { 'class': 'alert-message warning' }, alarms.map(function(a) {
-		return E('li', {}, _('ONU %d: %s %s since %s').format(a.onu, a.alarm, a.value,
+		return E('li', {}, _('%s: %s %s since %s').format(a.nap != null ? _('NAP %s').format(a.nap) : _('ONU %d').format(a.onu), a.alarm, a.value,
 			new Date(a.since * 1000).toLocaleString()));
 	}));
 }
 
-function render(data, alarms) {
+function render(data, alarms, found) {
 	if (data.error)
 		return E('p', { 'class': 'alert-message warning' }, data.error);
 	var port = data.port || {}, onus = data.onus || [];
@@ -118,22 +177,23 @@ function render(data, alarms) {
 			port.wire || '?', onus.length, onus.filter(function(o) { return o.online; }).length,
 			port.us_frames || 0, port.ds_frames || 0, port.dropped || 0)),
 		E('h3', {}, _('Alarms')), renderAlarms(alarms && alarms.alarms),
-		table
+		table,
+		E('h3', {}, _('Autofind')), renderAutofind(found)
 	]);
 }
 
 return view.extend({
 	load: function() {
-		return Promise.all([ callOnus(), callAlarms(), callPort() ]);
+		return Promise.all([ callOnus(), callAlarms(), callPort(), callAutofind() ]);
 	},
 
 	render: function(data) {
-		var box = E('div', {}, render(data[0], data[1]));
+		var box = E('div', {}, render(data[0], data[1], data[3]));
 		var portBox = E('div', {});
 		portBox.appendChild(renderPort(portBox, data[2]));
 		poll.add(function() {
-			return Promise.all([ callOnus(), callAlarms() ]).then(function(fresh) {
-				box.replaceChildren(render(fresh[0], fresh[1]));
+			return Promise.all([ callOnus(), callAlarms(), callAutofind() ]).then(function(fresh) {
+				box.replaceChildren(render(fresh[0], fresh[1], fresh[2]));
 			});
 		}, 5);
 		return E('div', { 'class': 'cbi-map' }, [ E('h2', {}, _('PON port')), portBox, E('h2', {}, _('ONUs')), box ]);

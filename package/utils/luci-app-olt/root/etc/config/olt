@@ -2,3 +2,5 @@
 config pon 'pon1'
 
 config thresholds 'thresholds'
+
+# an added ONU: config onu 'onu_<SN>' with sn, vlan, and the tags name, nap (its splitter)

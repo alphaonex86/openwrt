@@ -11,11 +11,14 @@ limit() {
 	uci -q get "olt.thresholds.$1" || echo "$2"
 }
 
-mkdir -p "${OLT_ALARMS%/*}"
-touch "$OLT_ALARMS"
+mkdir -p "${OLT_ALARMS%/*}" "${OLT_BASELINE%/*}"
+touch "$OLT_ALARMS" "$OLT_BASELINE"
 while :; do
 	if [ -r "$OLT_TABLE" ]; then
-		awk -v now="$(date +%s)" -v hyst=1 \
+		# each tagged ONU's splitter: "<sn> <nap>"
+		uci -q show olt | sed -n "s/^olt\.onu_\([A-Za-z0-9]*\)\.nap='\(.*\)'$/\1 \2/p" > "$OLT_ALARMS.naps"
+		awk -v now="$(date +%s)" -v hyst=1 -v naps="$OLT_ALARMS.naps" -v base="$OLT_BASELINE" \
+			-v drift="$(limit onu_rx_drift 3)" -v nap_drift="$(limit nap_low 3)" \
 			-v onu_rx_low="$(limit onu_rx_low -27)" -v onu_rx_high="$(limit onu_rx_high -8)" \
 			-v onu_tx_low="$(limit onu_tx_low 0.5)" -v onu_tx_high="$(limit onu_tx_high 5)" \
 			-v olt_rx_low="$(limit olt_rx_low -28)" -v olt_rx_high="$(limit olt_rx_high -8)" \
@@ -28,10 +31,28 @@ while :; do
 			k = id " " name "_high"
 			if ((k in up ? v + 0 > hi - hyst : v + 0 > hi)) keep[k] = v
 		}
+		function median(a, n, c,   i, j, t, v) {
+			for (i = 1; i <= c; i++) v[i] = a[n, i] + 0
+			for (i = 2; i <= c; i++) {
+				t = v[i]
+				for (j = i - 1; j >= 1 && v[j] > t; j--) v[j + 1] = v[j]
+				v[j + 1] = t
+			}
+			return c % 2 ? v[(c + 1) / 2] : (v[c / 2] + v[c / 2 + 1]) / 2
+		}
 		BEGIN {
 			while ((getline line < state) > 0) {
 				split(line, f, " ")
 				up[f[1] " " f[2]] = f[3]
+			}
+			while ((getline line < naps) > 0) {
+				split(line, f, " ")
+				nap[f[1]] = f[2]
+			}
+			# each ONU baseline: its first onu_rx read after 10 min online, written once (flash)
+			while ((getline line < base) > 0) {
+				split(line, f, " ")
+				bl[f[1]] = f[2]
 			}
 		}
 		$1 == "onu" {
@@ -45,8 +66,32 @@ while :; do
 			judge($2, "onu_rx", kv["onu_rx_dbm"], onu_rx_low, onu_rx_high)
 			judge($2, "onu_tx", kv["onu_tx_dbm"], onu_tx_low, onu_tx_high)
 			judge($2, "olt_rx", kv["olt_rx_dbm"], olt_rx_low, olt_rx_high)
+			sn = kv["sn"]
+			rx = kv["onu_rx_dbm"]
+			if (kv["online"] != 1 || rx == "-" || rx == "")
+				next
+			if (!(sn in bl) && kv["up_s"] >= 600) {
+				bl[sn] = rx
+				print sn " " rx >> base
+			}
+			k = $2 " onu_rx_drift"
+			if (sn in bl && (k in up ? bl[sn] - rx > drift - hyst : bl[sn] - rx > drift)) keep[k] = rx
+			if (!(sn in nap))
+				next
+			n = nap[sn]
+			cur[n, ++cnt[n]] = rx
+			if (rx + 0 < onu_rx_low) low[n]++
+			if (sn in bl) bv[n, ++bc[n]] = bl[sn]
 		}
 		END {
+			# a splitter: half its online ONUs low, or its median below its baseline median
+			for (n in cnt) {
+				k = "nap:" n " nap_low"
+				m = median(cur, n, cnt[n])
+				d = bc[n] ? median(bv, n, bc[n]) - m : 0
+				if ((cnt[n] >= 2 && low[n] * 2 >= cnt[n]) || (k in up ? d > nap_drift - hyst : d > nap_drift))
+					keep[k] = m
+			}
 			printf "" > out
 			for (k in keep) {
 				since = k in up ? up[k] : now

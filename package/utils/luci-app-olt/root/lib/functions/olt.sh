@@ -3,7 +3,8 @@
 OLT_TABLE=${OLT_TABLE:-/proc/ponvirt_olt}
 OLT_ALARMS=${OLT_ALARMS:-/var/run/olt/alarms}
 OLT_PON_DEV=${OLT_PON_DEV:-pon0}
-OLT_PORT_KEYS="max_distance_km auth laser fec_ds onu_isolation"
+OLT_BASELINE=${OLT_BASELINE:-/etc/olt/rx_baseline}
+OLT_PORT_KEYS="max_distance_km auth vlan laser fec_ds onu_isolation"
 
 # olt_port_apply <key> <value>: one PON port setting to the PON MAC or the kernel bridge; refused: non-zero, why on stderr
 olt_port_apply() {
@@ -24,11 +25,27 @@ olt_port_apply() {
 		}
 		return 0
 		;;
-	max_distance_km|laser|fec_ds) ;;
+	max_distance_km|vlan|laser|fec_ds) ;;
 	*) echo "'$1' is not a PON port setting" >&2; return 1 ;;
 	esac
 	echo "set $1 $2" 2>/dev/null > "$OLT_TABLE" || {
 		echo "$1 $2: refused by the PON MAC (unknown value, or a control it lacks: see the kernel log)" >&2
+		return 1
+	}
+}
+
+# olt_onu_apply <sn> <vlan>: authorizes the serial on its C-VLAN (0: none) in the PON MAC
+olt_onu_apply() {
+	echo "add $1 $2" 2>/dev/null > "$OLT_TABLE" || {
+		echo "add $1 vlan $2: refused by the PON MAC (a serial not 4 letters + 8 hex digits, a VLAN over 4094, or no free ONU-ID)" >&2
+		return 1
+	}
+}
+
+# olt_onu_delete <sn>: withdraws the serial's authorization; it falls back to the autofind table
+olt_onu_delete() {
+	echo "delete $1" 2>/dev/null > "$OLT_TABLE" || {
+		echo "delete $1: the PON MAC never heard this serial" >&2
 		return 1
 	}
 }

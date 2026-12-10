@@ -1,10 +1,17 @@
 #!/bin/sh /etc/rc.common
 # SPDX-License-Identifier: GPL-2.0-or-later
-# UCI olt.pon1, the PON port settings, applied at boot and again when interface olt comes up (its bridge port resets)
+# UCI olt.pon1, the PON port settings, and every added ONU (config onu), applied at boot and again when interface olt comes up (its bridge port resets)
 START=96
 USE_PROCD=1
 
 . /lib/functions/olt.sh
+
+apply_onu() {
+	local sn vlan err
+	config_get sn "$1" sn
+	config_get vlan "$1" vlan 0
+	err=$(olt_onu_apply "$sn" "$vlan" 2>&1) || logger -t olt-port -p daemon.err "$err"
+}
 
 start_service() {
 	local key value err
@@ -12,6 +19,8 @@ start_service() {
 		value=$(uci -q get "olt.pon1.$key") || continue
 		err=$(olt_port_apply "$key" "$value" 2>&1) || logger -t olt-port -p daemon.err "$err"
 	done
+	config_load olt
+	config_foreach apply_onu onu
 }
 
 reload_service() {

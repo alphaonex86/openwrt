@@ -28,6 +28,7 @@ endef
 
 define Package/luci-app-olt/conffiles
 /etc/config/olt
+/etc/olt/rx_baseline
 endef
 
 define Build/Compile

@@ -239,7 +239,7 @@ static ssize_t mac_write(struct file *f, const char __user *ubuf, size_t len, lo
 	if (copy_from_user(buf, ubuf, len))
 		return -EFAULT;
 	spin_lock_bh(&mac->lock);
-	rc = gpon_olt_port_command(&mac->links[0].port, buf, len);
+	rc = gpon_olt_port_command(&mac->links[0].port, buf, len, jiffies_to_msecs(jiffies));
 	spin_unlock_bh(&mac->lock);
 	if (rc)
 		pr_info("%s: setting refused (%d): %.*s\n", mac->name, rc, (int)strcspn(buf, "\n"), buf);

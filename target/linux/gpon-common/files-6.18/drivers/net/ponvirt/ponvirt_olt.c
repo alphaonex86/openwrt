@@ -378,7 +378,7 @@ static ssize_t pvo_write(struct file *f, const char __user *ubuf, size_t len, lo
 	if (copy_from_user(buf, ubuf, len))
 		return -EFAULT;
 	spin_lock_bh(&pvo->lock);
-	rc = gpon_olt_port_command(&pvo->port, buf, len);
+	rc = gpon_olt_port_command(&pvo->port, buf, len, pvo_now());
 	spin_unlock_bh(&pvo->lock);
 	if (rc)
 		pr_info("ponvirt_olt: setting refused (%d): %.*s\n", rc, (int)strcspn(buf, "\n"), buf);

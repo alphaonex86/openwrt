@@ -23,9 +23,16 @@ onu_fields() {
 		case "$value" in -) key=- ;; esac
 		case "$key" in
 		-) ;;
+		sn)
+			json_add_string sn "$value"
+			# the operator's tags (UCI config onu, OLT-MANAGEMENT.md)
+			for key in name nap; do
+				tag=$(uci -q get "olt.onu_$value.$key") && json_add_string "$key" "$tag"
+			done
+			;;
 		online) json_add_boolean online "$value" ;;
 		tx|rx) json_add_int "omci_$key" "$value" ;;
-		gem|alloc|ups|losses|rtd|eqd|distance_m) json_add_int "$key" "$value" ;;
+		gem|alloc|vlan|ups|losses|rtd|eqd|distance_m) json_add_int "$key" "$value" ;;
 		up_s)
 			json_add_int uptime_s "$value"
 			[ "$value" -gt 0 ] && json_add_int last_up $((now - value))
@@ -54,7 +61,9 @@ no_table() {
 
 case "$1" in
 list)
-	echo '{ "onus": {}, "onu": { "id": 1 }, "alarms": {}, "port": {}, "port_set": { "key": "", "value": "" } }'
+	echo '{ "onus": {}, "onu": { "id": 1 }, "alarms": {}, "port": {}, "port_set": { "key": "", "value": "" },' \
+		'"autofind": {}, "onu_add": { "sn": "", "vlan": 0, "name": "", "nap": "" },' \
+		'"onu_set": { "sn": "", "vlan": 0, "name": "", "nap": "" }, "onu_delete": { "sn": "" } }'
 	;;
 call)
 	[ -r "$TABLE" ] || no_table
@@ -65,7 +74,11 @@ call)
 		json_add_array alarms
 		[ -r "$OLT_ALARMS" ] && while read -r onu alarm since value; do
 			json_add_object
-			json_add_int onu "$onu"
+			# the subject: an ONU-ID, or nap:<tag> for an alarm on a whole splitter
+			case "$onu" in
+			nap:*) json_add_string nap "${onu#nap:}" ;;
+			*) json_add_int onu "$onu" ;;
+			esac
 			json_add_string alarm "$alarm"
 			json_add_int since "$since"
 			json_add_string value "$value"
@@ -90,6 +103,11 @@ call)
 		done
 		hairpin=$(cat "/sys/class/net/$OLT_PON_DEV/brport/hairpin_mode" 2>/dev/null) &&
 			json_add_int onu_isolation $((1 - hairpin))
+		# what the uplink sees of each ONU's C-VLAN: an unfiltered bridge passes it tagged as it is
+		case $(cat "/sys/class/net/$OLT_PON_DEV/brport/bridge/bridge/vlan_filtering" 2>/dev/null) in
+		0) json_add_string uplink_vlan transparent ;;
+		1) json_add_string uplink_vlan filtered ;;
+		esac
 		json_dump
 		;;
 	port_set)
@@ -109,6 +127,71 @@ call)
 		else
 			json_add_string error "$err"
 		fi
+		json_dump
+		;;
+	autofind)
+		# serials heard and not authorized: what onu_add takes
+		json_init
+		json_add_array autofind
+		while read -r line; do
+			set -- $line
+			[ "$1 $3 $5 $6" = "onu sn link autofind" ] || continue
+			json_add_object
+			json_add_int id "$2"
+			json_add_string sn "$4"
+			json_close_object
+		done < "$TABLE"
+		json_close_array
+		json_dump
+		;;
+	onu_add|onu_set)
+		# onu_add authorizes a serial (vlan: the port's auto-add VLAN when absent); onu_set changes an added
+		# ONU's VLAN or tags; both kept in UCI config onu 'onu_<SN>' for the next boot (/etc/init.d/olt-port)
+		read -r input
+		json_load "$input"
+		json_get_var sn sn
+		json_get_var vlan vlan
+		json_get_var name name
+		json_get_var nap nap
+		json_init
+		section=olt.onu_$sn
+		err=
+		case "$sn$nap" in *[!A-Za-z0-9_-]*) err="sn and nap: letters, digits, _ and - only" ;; esac
+		[ -z "$err" ] && [ "$2" = onu_set ] && ! uci -q get "$section" >/dev/null && err="$sn was never added"
+		if [ -z "$err" ]; then
+			[ -n "$vlan" ] || vlan=$(uci -q get "$section.vlan") ||
+				vlan=$(sed -n 's/^pon .* vlan \([0-9]*\) .*/\1/p' "$TABLE")
+			err=$(olt_onu_apply "$sn" "$vlan" 2>&1)
+		fi
+		if [ -n "$err" ]; then
+			json_add_string error "$err"
+		elif uci set "$section=onu" && uci set "$section.sn=$sn" && uci set "$section.vlan=$vlan" &&
+			{ [ -z "$name" ] || uci set "$section.name=$name"; } &&
+			{ [ -z "$nap" ] || uci set "$section.nap=$nap"; } && uci commit olt; then
+			json_add_boolean ok 1
+		else
+			json_add_string error "$sn added, but not saved in /etc/config/olt"
+		fi
+		json_dump
+		;;
+	onu_delete)
+		read -r input
+		json_load "$input"
+		json_get_var sn sn
+		json_init
+		case "$sn" in
+		''|*[!A-Za-z0-9]*) json_add_string error "sn: letters and digits only" ;;
+		*)
+			if err=$(olt_onu_delete "$sn" 2>&1); then
+				uci -q delete "olt.onu_$sn"
+				uci commit olt
+				[ -f "$OLT_BASELINE" ] && sed -i "/^$sn /d" "$OLT_BASELINE"
+				json_add_boolean ok 1
+			else
+				json_add_string error "$err"
+			fi
+			;;
+		esac
 		json_dump
 		;;
 	onus)

@@ -67,10 +67,16 @@ void gpon_olt_port_tick(struct gpon_olt_port *port, u32 now_ms);
 int gpon_olt_port_slot_of_gem(const struct gpon_olt_port *port, u16 gem_port);
 bool gpon_olt_port_online(const struct gpon_olt_port *port, unsigned int slot);
 /* One PON port setting (OLT-MANAGEMENT.md): max_distance_km 20|40|60, auth 0 (manual) | 1 (auto), laser 0|1,
- * fec_ds 0|1. -> 0, -EINVAL for a key or value it does not know, -EOPNOTSUPP for a control this MAC lacks. */
+ * fec_ds 0|1, vlan 0..4094 (the auto-add VLAN). -> 0, -EINVAL for a key or value it does not know, -EOPNOTSUPP for a control this MAC lacks. */
 int gpon_olt_port_set(struct gpon_olt_port *port, const char *key, unsigned int value);
-/* "set <key> <value>" as one text line (the PON MAC's table file written) -> gpon_olt_port_set's result. */
-int gpon_olt_port_command(struct gpon_olt_port *port, const char *line, size_t len);
+/* Authorizes @sn on @vlan (0: none) -> its ONU-ID, or -errno; an ONU already provisioned on another VLAN is
+ * deactivated to be provisioned again. */
+int gpon_olt_port_add(struct gpon_olt_port *port, const u8 sn[8], u16 vlan, u32 now_ms);
+/* Withdraws @sn's authorization (deactivating it): it goes back to the autofind table. -> 0, -ENOENT */
+int gpon_olt_port_delete(struct gpon_olt_port *port, const u8 sn[8], u32 now_ms);
+/* One text line written to the PON MAC's table file: "set <key> <value>", "add <SN> <vlan>", "delete <SN>"
+ * -> 0 or -errno. */
+int gpon_olt_port_command(struct gpon_olt_port *port, const char *line, size_t len, u32 now_ms);
 /* -> the length of the port's settings line "pon <key> <value>...\n" ("-": a control this MAC lacks), cut to @size. */
 int gpon_olt_port_settings_show(const struct gpon_olt_port *port, char *buf, size_t size);
 /* -> the length of @slot's line in an OLT PON MAC's ONU table (one format for every MAC, newline included),

@@ -10,13 +10,18 @@ ccflags-y += -I$(srctree)/drivers/net/flowcore
 
 # OMCI capacities come from CONFIG_LUNA_GPON in the common header: the NIC and the responder share one ABI.
 obj-$(CONFIG_RTL9602C_ETH) += rtl9602c_eth.o luna_gmac_inherit.o
-obj-$(CONFIG_LUNA_GPON) += luna_gpon.o luna_ponmac.o
+obj-$(CONFIG_LUNA_GPON) += luna-gpon.o luna_ponmac.o
+# one module (luna_gpon bootargs keep their name), split by responsibility
+luna-gpon-y := luna_gpon.o luna_gpon_led.o luna_gpon_optic.o luna_gpon_datapath.o
 obj-$(CONFIG_LUNA_ETH) += luna_eth_switch.o luna_gmac_inherit.o
 obj-$(CONFIG_LUNA_ETH_MIB) += luna_eth_mib.o
 obj-$(CONFIG_LUNA_LOOP) += luna_loop.o
 # The datapath hot path keeps -O2 under the -Os kernel.
 CFLAGS_rtl9602c_eth.o += -O2
 CFLAGS_luna_gpon.o += -O2
+CFLAGS_luna_gpon_led.o += -O2
+CFLAGS_luna_gpon_optic.o += -O2
+CFLAGS_luna_gpon_datapath.o += -O2
 CFLAGS_luna_eth_switch.o += -O2
 CFLAGS_luna_ponmac.o += -O2
 obj-$(CONFIG_8139CP) += 8139cp.o

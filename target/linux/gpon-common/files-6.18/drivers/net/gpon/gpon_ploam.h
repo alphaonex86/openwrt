@@ -477,4 +477,9 @@ int gpon_ploam_poll_rei(struct gpon_ploam *o, u32 now_ms);
  * (an emergency stop is the OLT's to lift). */
 int gpon_ploam_rerange(struct gpon_ploam *o, u32 hold_ms, u32 now_ms);
 
+/* The event's name, NULL when the core gained an event no name was given to. */
+const char *gpon_ploam_ev_name(enum gpon_ploam_ev ev);
+/* The events that decide activation, spoken whatever the trace setting. */
+bool gpon_ploam_ev_is_decisive(enum gpon_ploam_ev ev);
+
 #endif /* GPON_PLOAM_H */

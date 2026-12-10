@@ -1151,3 +1151,69 @@ const char *gpon_ploam_init(struct gpon_ploam *o,
 	return NULL;			/* the table is complete */
 }
 
+/* The core's events, spoken out loud by every shell. */
+static const char * const gpon_ploam_ev_names[] = {
+	[GPON_PLOAM_EV_STATE]		= "state",
+	[GPON_PLOAM_EV_RERANGE_DONE]	= "rerange_done",
+	[GPON_PLOAM_EV_BOH]		= "boh",
+	[GPON_PLOAM_EV_DS]		= "ds",
+	[GPON_PLOAM_EV_O3_FEED_RESET]	= "o3_feed_reset",
+	[GPON_PLOAM_EV_ONU_ID]		= "onu_id",
+	[GPON_PLOAM_EV_CAM_READBACK]	= "cam_readback",
+	[GPON_PLOAM_EV_RANGING_TIME]	= "ranging_time",
+	[GPON_PLOAM_EV_DISABLE_SN]	= "disable_sn",
+	[GPON_PLOAM_EV_DEACT]		= "DEACT",
+	[GPON_PLOAM_EV_DEACT_KEEP_LOCK]	= "DEACT_keep_lock",
+	[GPON_PLOAM_EV_EXT_BURST]	= "ext_burst",
+	[GPON_PLOAM_EV_ACK]		= "ack",
+	[GPON_PLOAM_EV_ASSIGN_ALLOC]	= "assign_alloc",
+	[GPON_PLOAM_EV_DATA_TCONT]	= "data_tcont",
+	[GPON_PLOAM_EV_REQ_KEY]		= "req_key",
+	[GPON_PLOAM_EV_KEY_SENT]	= "key_sent",
+	[GPON_PLOAM_EV_REQ_PW]		= "req_pw",
+	[GPON_PLOAM_EV_KEY_SWITCH_ARM]	= "key_switch_arm",
+	[GPON_PLOAM_EV_KEY_SWITCH]	= "key_switch",
+	[GPON_PLOAM_EV_UNHANDLED]	= "UNHANDLED",
+	[GPON_PLOAM_EV_SN_REPROVISIONED] = "sn_reprovisioned",
+	[GPON_PLOAM_EV_O5_WATCHDOG]	= "O5_WATCHDOG",
+	[GPON_PLOAM_EV_LOS_RERANGE]	= "LOS_RERANGE",
+	[GPON_PLOAM_EV_KEEP_LOCK_GIVEUP] = "KEEP_LOCK_GIVEUP",
+	[GPON_PLOAM_EV_O3_UNHEARD]	= "O3_UNHEARD",
+	[GPON_PLOAM_EV_O5_UNGRANTED]	= "O5_UNGRANTED",
+	[GPON_PLOAM_EV_RERANGE_ASKED]	= "RERANGE_ASKED",
+};
+
+const char *gpon_ploam_ev_name(enum gpon_ploam_ev ev)
+{
+	if ((unsigned int)ev >= sizeof(gpon_ploam_ev_names) / sizeof(gpon_ploam_ev_names[0]))
+		return NULL;
+	return gpon_ploam_ev_names[ev];
+}
+
+/* The events that DECIDE activation, and therefore speak whatever `trace` says.
+ * Everything else is per-message chatter. */
+bool gpon_ploam_ev_is_decisive(enum gpon_ploam_ev ev)
+{
+	switch (ev) {
+	case GPON_PLOAM_EV_STATE:
+	case GPON_PLOAM_EV_DEACT:
+	case GPON_PLOAM_EV_DEACT_KEEP_LOCK:
+	case GPON_PLOAM_EV_KEEP_LOCK_GIVEUP:
+	case GPON_PLOAM_EV_O3_UNHEARD:
+	case GPON_PLOAM_EV_DISABLE_SN:
+	case GPON_PLOAM_EV_RANGING_TIME:
+	case GPON_PLOAM_EV_ONU_ID:
+	case GPON_PLOAM_EV_O5_WATCHDOG:
+	case GPON_PLOAM_EV_O5_UNGRANTED:
+	case GPON_PLOAM_EV_RERANGE_ASKED:
+	case GPON_PLOAM_EV_LOS_RERANGE:
+	case GPON_PLOAM_EV_SN_REPROVISIONED:
+	case GPON_PLOAM_EV_UNHANDLED:
+	/* a few per registration, and the identity an OLT may refuse us on */
+	case GPON_PLOAM_EV_REQ_PW:
+	case GPON_PLOAM_EV_REQ_KEY:
+		return true;
+	default:
+		return false;
+	}
+}

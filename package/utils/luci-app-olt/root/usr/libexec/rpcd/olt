@@ -354,6 +354,8 @@ call)
 			onu_fields $line
 			onu_ports "$id"
 			onu_wifi "$id"
+			# the management side's view of this ONU (its TR-069 ACS), when one is declared
+			acs=$(uci -q get olt.acs.view) && json_add_string acs "$acs"
 		else
 			json_add_string error "no ONU ${id}"
 		fi

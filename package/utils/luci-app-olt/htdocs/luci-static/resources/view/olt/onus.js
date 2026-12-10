@@ -107,7 +107,9 @@ function wifiTab(onu) {
 		rowsTable([ _('MAC address'), _('Host'), _('Signal'), _('RX Rate / TX Rate') ], clients.map(function(c) {
 			return [ c.mac, c.host || '-', c.signal_dbm != null ? signalIcon(c.signal_dbm) : '-',
 				c.rx_mbps != null ? '%d / %d Mbit/s'.format(c.rx_mbps, c.tx_mbps) : '-' ];
-		}), _('The ONU reports no WiFi client list over OMCI: its devices are in the Devices tab'))
+		}), _('The ONU reports no WiFi client list over OMCI: its devices are in the Devices tab')),
+		onu.acs ? E('p', {}, E('a', { 'href': onu.acs + '/onu/' + encodeURIComponent(onu.sn), 'target': '_blank' },
+			_('Its WiFi clients as the ONU tells its ACS (TR-069)'))) : ''
 	]);
 }
 

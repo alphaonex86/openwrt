@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/dts-v1/;
+
+#include "rtl8277c.dtsi"
+
+/ {
+	model = "HSGQ G01 (Realtek RTL8277C Taurus)";
+	compatible = "hsgq,g01", "realtek,taurus";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0x00 0x00 0x00 0x20000000>;	/* 512 MiB (stock kernel log) */
+	};
+};
+
+/* The SPI-NAND (W25N01GV, 128 MiB, 2 KiB pages, 128 KiB blocks): the stock U-Boot env's mtdparts. Our image is
+ * bank 1's volumes of ubi_device (ubi_DTB1, ubi_k1, ubi_r1); everything else is the vendor's. */
+&qspi {
+	nand@0 {
+		compatible = "spi-nand";
+		reg = <0x00>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <0x01>;
+			#size-cells = <0x01>;
+
+			partition@0 {
+				label = "boot";
+				reg = <0x0 0x200000>;
+				read-only;
+			};
+			partition@280000 {
+				label = "env";
+				reg = <0x280000 0x40000>;
+				read-only;
+			};
+			partition@2c0000 {
+				label = "env2";
+				reg = <0x2c0000 0x40000>;
+				read-only;
+			};
+			partition@300000 {
+				label = "static_conf";
+				reg = <0x300000 0x40000>;
+				read-only;
+			};
+			partition@340000 {
+				label = "ubi_device";
+				reg = <0x340000 0x7880000>;
+			};
+		};
+	};
+};

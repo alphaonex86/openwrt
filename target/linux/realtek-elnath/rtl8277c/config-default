@@ -1,0 +1,21 @@
+# rtl8277c subtarget kernel config overrides: four cores, no radio, and none of the RTL9607F ONU's NE/GPON/PCIe
+# drivers (the OLT's NE is not ported yet).
+CONFIG_NR_CPUS=4
+CONFIG_CMDLINE="console=ttyS0,115200 rootfstype=squashfs ubi.mtd=ubi_device ubi.block=0,ubi_r1 root=/dev/ubiblock0_6"
+# CONFIG_CORTINA_GPON is not set
+# CONFIG_CORTINA_NI is not set
+# CONFIG_CORTINA_NI_FLOWOFFLOAD is not set
+# CONFIG_GPON_FLOW_DIAG is not set
+# CONFIG_GPON_GEM_DIAG is not set
+# CONFIG_GPON_OLT_DIAG is not set
+# CONFIG_GPON_OMCI_DIAG is not set
+# CONFIG_PCIE_CORTINA is not set
+# CONFIG_CFG80211 is not set
+# CONFIG_MAC80211 is not set
+# CONFIG_WLAN is not set
+# CONFIG_RTW89 is not set
+# The olt-vm variant's virtio wire (build-openwrt.py): only the NIC, no other virtio device.
+# CONFIG_NSM is not set
+# CONFIG_PON_VIRT is not set
+# CONFIG_VIRTIO_BLK is not set
+# CONFIG_VIRTIO_DEBUG is not set

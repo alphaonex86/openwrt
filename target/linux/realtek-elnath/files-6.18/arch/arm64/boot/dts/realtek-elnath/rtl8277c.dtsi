@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/* The RTL8277C ("Taurus") SoC: four Cortex-A55, GICv3, the Cortina peripheral block. A board includes this and
+ * adds its model, RAM and flash. Addresses, interrupts and clocks are the stock firmware's device tree. */
+
+/ {
+	#address-cells = <0x02>;
+	#size-cells = <0x02>;
+	interrupt-parent = <&gic>;
+
+	reserved-memory {
+		#address-cells = <0x02>;
+		#size-cells = <0x02>;
+		ranges;
+
+		/* the NE's DMA pools (stock ddr_cache_buffer / ddr_noncache_buffer): kept off the allocator until our
+		 * NE driver owns them, since what the boot loader leaves running there is not read yet */
+		buf@bc48000 {
+			reg = <0x00 0x0bc48000 0x00 0x10000>;
+			no-map;
+		};
+
+		buf@9000000 {
+			reg = <0x00 0x09000000 0x00 0x16ee800>;
+			no-map;
+		};
+
+		/* BL31's TrustZone buffer and its SMC page */
+		tz_buffer@ffc0000 {
+			reg = <0x00 0x0ffc0000 0x00 0x40000>;
+			no-map;
+		};
+
+		tz_smc_buf@eeff000 {
+			reg = <0x00 0x0eeff000 0x00 0x1000>;
+			no-map;
+		};
+	};
+
+	psci {
+		compatible = "arm,psci-0.2";
+		method = "smc";
+	};
+
+	cpus {
+		#address-cells = <0x02>;
+		#size-cells = <0x00>;
+
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0x00 0x000>;
+			enable-method = "psci";
+		};
+
+		cpu@100 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0x00 0x100>;
+			enable-method = "psci";
+		};
+
+		cpu@200 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0x00 0x200>;
+			enable-method = "psci";
+		};
+
+		cpu@300 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0x00 0x300>;
+			enable-method = "psci";
+		};
+	};
+
+	timer {
+		compatible = "arm,armv8-timer";
+		/* secure, non-secure, virtual, hypervisor PPIs */
+		interrupts = <0x01 0x0d 0xff08>,
+			     <0x01 0x0e 0xff08>,
+			     <0x01 0x0b 0xff08>,
+			     <0x01 0x0a 0xff08>;
+	};
+
+	gic: interrupt-controller@4f8000000 {
+		compatible = "arm,gic-v3";
+		#interrupt-cells = <0x03>;
+		#redistributor-regions = <0x01>;
+		interrupt-controller;
+		reg = <0x04 0xf8000000 0x00 0x10000>,	/* GICD */
+		      <0x04 0xf8040000 0x00 0x80000>;	/* GICR */
+		interrupts = <0x01 0x09 0x04>;
+	};
+
+	apb_clk: g3-apb-pclk {
+		compatible = "fixed-clock";
+		#clock-cells = <0x00>;
+		clock-frequency = <125000000>;
+	};
+
+	uart0: serial@f43291b0 {
+		compatible = "cortina,serial";
+		reg = <0x00 0xf43291b0 0x00 0x30>;
+		interrupts = <0x00 0x04 0x04>;
+		clocks = <&apb_clk>;
+		clock-frequency = <125000000>;
+		status = "okay";
+	};
+
+	glb: syscon@f4320000 {
+		compatible = "cortina,glb", "syscon";
+		reg = <0x00 0xf4320000 0x00 0x1000>;
+	};
+
+	/* the expiry interrupt goes through a peripheral interrupt controller with no driver: not described (optional);
+	 * reset-on-timeout restarts the SoC by itself */
+	watchdog@f432901c {
+		compatible = "realtek,rtl8277c-wdt", "cortina,wdt";
+		reg = <0x00 0xf432901c 0x00 0x30>,
+		      <0x00 0xf43200c0 0x00 0x04>;
+		clocks = <&apb_clk>;
+		reset-on-timeout;
+		delay-reset = <0x86>;
+		status = "okay";
+	};
+
+	qspi: spi@f4324000 {
+		compatible = "cortina,ca-qspi";
+		reg = <0x04 0xf4324000 0x00 0x50>;
+		reg-names = "qspi-base";
+		#address-cells = <0x01>;
+		#size-cells = <0x00>;
+		spi-tx-bus-width = <0x01>;
+		spi-rx-bus-width = <0x01>;
+	};
+};

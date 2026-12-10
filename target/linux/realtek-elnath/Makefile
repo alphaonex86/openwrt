@@ -7,7 +7,7 @@ BOARD:=realtek-elnath
 BOARDNAME:=Realtek Elnath GPON ONU
 DEVICE_TYPE:=basic
 FEATURES:=ramdisk squashfs gpio fpu nand
-SUBTARGETS:=rtl9607f virt
+SUBTARGETS:=rtl9607f rtl8277c virt
 
 KERNEL_PATCHVER:=6.18
 

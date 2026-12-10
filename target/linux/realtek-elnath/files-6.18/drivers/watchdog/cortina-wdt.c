@@ -16,6 +16,7 @@
 #include <linux/moduleparam.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/spinlock.h>
 #include <linux/watchdog.h>
@@ -43,7 +44,9 @@
 
 /* GLOBAL_GLOBAL_CONFIG, the SoC reset glue (a single 32-bit ...
  * dev/MEASURED-cortina-wdt.c.md sec 2. */
-#define GLOBAL_CONFIG			0xc8	/* in the GLB syscon, shared with the PCIe glue */
+/* its offset in the GLB syscon (shared with the PCIe glue) is per chip: the match data */
+#define GLOBAL_CONFIG_RTL9607F		0xc8
+#define GLOBAL_CONFIG_RTL8277C		0xc0	/* the stock RTL8277C tree's second wdt reg, 0xf43200c0 */
 #define GLOBAL_WD_RESET_SUBSYS_ENABLE	BIT(4)
 #define GLOBAL_WD_RESET_PCIE		BIT(5)
 #define GLOBAL_WD_RESET_ALL_BLOCKS	BIT(6)
@@ -87,6 +90,7 @@ struct cortina_wdt {
 	struct watchdog_device	wdd;
 	void __iomem		*base;
 	struct regmap		*glb;
+	unsigned int		glb_config;
 	struct clk		*clk;
 	u32			prescaler;
 	u32			delay;
@@ -236,7 +240,7 @@ static const struct watchdog_ops cortina_wdt_ops = {
  * dev/MEASURED-cortina-wdt.c.md sec 8. */
 static int cortina_wdt_enable_soc_reset(struct cortina_wdt *wdt)
 {
-	return regmap_update_bits(wdt->glb, GLOBAL_CONFIG, GLOBAL_WD_RESET_ENABLES,
+	return regmap_update_bits(wdt->glb, wdt->glb_config, GLOBAL_WD_RESET_ENABLES,
 				  GLOBAL_WD_RESET_ENABLES);
 }
 
@@ -275,6 +279,7 @@ static int cortina_wdt_probe(struct platform_device *pdev)
 	wdt->reset = of_property_read_bool(dev->of_node, "reset-on-timeout");
 	if (wdt->reset) {
 		wdt->glb = syscon_regmap_lookup_by_compatible("cortina,glb");
+		wdt->glb_config = (uintptr_t)device_get_match_data(dev);
 		if (IS_ERR(wdt->glb))
 			return dev_err_probe(dev, PTR_ERR(wdt->glb),
 					     "reset-on-timeout needs the GLB syscon\n");
@@ -377,7 +382,8 @@ static int cortina_wdt_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id cortina_wdt_of_match[] = {
-	{ .compatible = "cortina,wdt" },
+	{ .compatible = "realtek,rtl8277c-wdt", .data = (void *)GLOBAL_CONFIG_RTL8277C },
+	{ .compatible = "cortina,wdt", .data = (void *)GLOBAL_CONFIG_RTL9607F },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, cortina_wdt_of_match);

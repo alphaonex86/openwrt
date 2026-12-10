@@ -21,6 +21,10 @@ pin_irq() { # irq cpu netdev
 wifi_cpu="$(uci -q get network.globals.irq_cpu_wifi)"
 eth_cpu="$(uci -q get network.globals.irq_cpu_eth)"
 [ -n "$wifi_cpu$eth_cpu" ] || exit 0
+cpus="$(grep -c ^processor /proc/cpuinfo)"
+# Ours hands a WiFi host's downstream to the WiFi driver inside the Ethernet NAPI (eth_cpu_host.h), unlike stock:
+# its WiFi IRQ (TX reclaim, RX) takes the next CPU, never the Ethernet one's.
+[ -n "$wifi_cpu" ] && [ "$wifi_cpu" = "$eth_cpu" ] && [ "$cpus" -gt 1 ] && wifi_cpu=$(( (eth_cpu + 1) % cpus ))
 for n in /sys/class/net/*; do
 	dev="${n##*/}"
 	[ -e "$n/device" ] && [ -z "$(ls -d "$n"/lower_* 2>/dev/null)" ] || continue
@@ -31,7 +35,6 @@ for n in /sys/class/net/*; do
 		[ -n "$irqs" ] || irqs="$(cat "$pci/irq" 2>/dev/null)"
 		[ -n "$irqs" ] || logger -t packet-steering "no IRQ found for $dev"
 		for irq in $irqs; do pin_irq "$irq" "$wifi_cpu" "$dev"; done
-		cpus="$(grep -c ^processor /proc/cpuinfo)"
 		rps="$(printf %x $(( ((1 << cpus) - 1) & ~(1 << wifi_cpu) )))"
 		for q in "$n"/queues/rx-*/rps_cpus; do
 			[ -e "$q" ] || continue

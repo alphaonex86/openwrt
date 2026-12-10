@@ -483,7 +483,11 @@ static void cortina_pcie0_hard_relock(struct cortina_pcie *cp)
 }
 
 /* pcie0 serdes-cfg-dataB (stock DTB rtl9607f.dts:1311): ...
- * dev/MEASURED-pcie-cortina.c.md sec 15. */
+ * dev/MEASURED-pcie-cortina.c.md sec 15.
+ * Stock writes this table into EVERY lane, at +lane * LANE_STRIDE (per-lane table
+ * array in the stock k0 probe). Lane 1 left at reset defaults is the suspected
+ * cause of pcie0 training Gen1 but failing the 5 GT/s rate change. 0x1xx is the
+ * PHY's Gen2 register page. */
 #define CA_SDS_SUBLANE_STRIDE	0x100
 
 static void cortina_pcie0_serdes_table(void __iomem *s)
@@ -538,10 +542,12 @@ static void cortina_pcie0_serdes_table(void __iomem *s)
 		{ 0x1c8, 0xf0f3 },
 		{ 0x124, 0x520c },	/* LAST, and deliberately out of address order */
 	};
-	int i;
+	int lane, i;
 
-	for (i = 0; i < ARRAY_SIZE(sublane_cfg); i++)
-		writel(sublane_cfg[i].val, s + sublane_cfg[i].off);
+	for (lane = 0; lane < S0_LANES; lane++)
+		for (i = 0; i < ARRAY_SIZE(sublane_cfg); i++)
+			writel(sublane_cfg[i].val,
+			       s + lane * CORTINA_PCIE_SERDES_LANE_STRIDE + sublane_cfg[i].off);
 }
 
 /* 2-lane (pcie0) / 1-lane (pcie2) LONG RX-cal, faithful replay of the golden

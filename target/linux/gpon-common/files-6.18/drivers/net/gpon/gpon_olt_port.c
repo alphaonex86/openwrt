@@ -5,6 +5,7 @@
 #include <linux/kernel.h>
 #include <linux/string.h>
 
+#include "gpon_omci_me.h"
 #include "gpon_olt_platform.h"	/* GPON_OLT_ID_MAX */
 #include "gpon_olt_port.h"
 #include "gpon_sn.h"
@@ -111,7 +112,9 @@ const char *gpon_olt_port_init(struct gpon_olt_port *port, const struct gpon_olt
 	port->n_eng = n_eng;
 	port->tmpl = *tmpl;
 	port->zero_touch = zero_touch;
+	port->laser = true;
 	gpon_olt_pon_init(&port->pon, &PORT_PLOAM, port);
+	gpon_olt_port_set(port, "max_distance_km", 20);
 	for (i = 0; i < n_eng; i++) {
 		prof = *tmpl;
 		prof.alloc_id = (u16)(tmpl->alloc_id + gpon_olt_onu_id(i));
@@ -119,6 +122,76 @@ const char *gpon_olt_port_init(struct gpon_olt_port *port, const struct gpon_olt
 		gpon_olt_omci_init(&eng[i], &PORT_OMCI, port, gpon_olt_onu_id(i), &prof);
 	}
 	return NULL;
+}
+
+int gpon_olt_port_set(struct gpon_olt_port *port, const char *key, unsigned int value)
+{
+	unsigned int i;
+	int rc;
+
+	if (value > 1 && strcmp(key, "max_distance_km"))
+		return -EINVAL;
+	if (!strcmp(key, "max_distance_km")) {
+		if (value != 20 && value != 40 && value != 60)
+			return -EINVAL;
+		port->max_distance_km = (u8)value;
+		port->pon.eqd_target = gpon_olt_rtd_bits(value * 1000u);
+		/* an ONU refused as out of range may fit now: it ranges again on its next serial */
+		for (i = 0; i < GPON_OLT_PON_ONUS; i++)
+			if (port->pon.onu[i].state == GPON_OLT_LINK_REJECTED &&
+			    port->pon.onu[i].down == GPON_OLT_DOWN_OUT_OF_RANGE)
+				port->pon.onu[i].state = GPON_OLT_LINK_FREE;
+		return 0;
+	}
+	if (!strcmp(key, "auth")) {
+		port->zero_touch = value;
+		return 0;
+	}
+	if (!strcmp(key, "laser")) {
+		if (!port->ops->laser)
+			return -EOPNOTSUPP;
+		rc = port->ops->laser(port->sh, value);
+		if (!rc)
+			port->laser = value;
+		return rc;
+	}
+	if (!strcmp(key, "fec_ds")) {
+		if (!port->ops->fec_ds)
+			return -EOPNOTSUPP;
+		rc = port->ops->fec_ds(port->sh, value);
+		if (!rc)
+			port->fec_ds = value;
+		return rc;
+	}
+	return -EINVAL;
+}
+
+int gpon_olt_port_command(struct gpon_olt_port *port, const char *line, size_t len)
+{
+	char key[24];
+	unsigned int n = 0, value = 0;
+	size_t i = 0;
+
+	if (len < 4 || memcmp(line, "set ", 4))
+		return -EINVAL;
+	for (i = 4; i < len && line[i] != ' ' && n + 1 < sizeof(key); i++)
+		key[n++] = line[i];
+	key[n] = 0;
+	if (!n || i >= len || line[i] != ' ' || ++i >= len)
+		return -EINVAL;
+	for (n = 0; i < len && line[i] >= '0' && line[i] <= '9' && n < 6; i++, n++)
+		value = value * 10 + (unsigned int)(line[i] - '0');
+	if (!n || (i < len && line[i] != '\n'))
+		return -EINVAL;
+	return gpon_olt_port_set(port, key, value);
+}
+
+int gpon_olt_port_settings_show(const struct gpon_olt_port *port, char *buf, size_t size)
+{
+	return scnprintf(buf, size, "pon max_distance_km %u auth %s laser %s fec_ds %s optics %s\n",
+			 port->max_distance_km, port->zero_touch ? "auto" : "manual",
+			 !port->ops->laser ? "-" : port->laser ? "1" : "0", !port->ops->fec_ds ? "-" : port->fec_ds ? "1" : "0",
+			 port->optics_modelled ? "modelled" : "measured");
 }
 
 int gpon_olt_port_authorize(struct gpon_olt_port *port, const u8 sn[8], const u8 *password)
@@ -148,6 +221,16 @@ void gpon_olt_port_us_ploam(struct gpon_olt_port *port, const u8 *m, unsigned in
 void gpon_olt_port_ranging_burst(struct gpon_olt_port *port, u8 onu_id, u32 rtd, u32 now_ms)
 {
 	gpon_olt_pon_ranging_burst(&port->pon, onu_id, rtd, now_ms);
+}
+
+void gpon_olt_port_olt_rx(struct gpon_olt_port *port, u8 onu_id, s16 cdbm)
+{
+	struct gpon_olt_link_rec *r = gpon_olt_pon_find(&port->pon, onu_id);
+
+	if (!r)
+		return;
+	r->olt_rx_cdbm = cdbm;
+	r->olt_rx_valid = true;
 }
 
 void gpon_olt_port_us_omci(struct gpon_olt_port *port, u16 gem_port, const u8 *pdu, unsigned int len,
@@ -194,21 +277,72 @@ bool gpon_olt_port_online(const struct gpon_olt_port *port, unsigned int slot)
 	return slot < port->n_eng && port->eng[slot].online;
 }
 
-int gpon_olt_port_show(const struct gpon_olt_port *port, unsigned int slot, char *buf, size_t size)
+/* An ONU's MIB string attribute as one printable token: up to its first NUL, a blank or unprintable octet as '_',
+ * "-" when the OLT holds none. */
+static const char *mib_word(const struct gpon_olt_omci *e, u16 class_id, u16 inst, u8 attr, char *out,
+			    unsigned int size)
+{
+	unsigned int i, n = 0;
+	u8 len;
+	const u8 *v = gpon_olt_mib_get(e, class_id, inst, attr, &len);
+
+	for (i = 0; v && i < len && v[i] && n + 1 < size; i++)
+		out[n++] = (v[i] > ' ' && v[i] < 0x7f) ? v[i] : '_';
+	while (n && out[n - 1] == '_')
+		n--;
+	if (!n)
+		out[n++] = '-';
+	out[n] = 0;
+	return out;
+}
+
+/* 0.01 dBm as "-19.25", "-" when not measured. */
+static const char *dbm_word(bool valid, s32 cdbm, char out[12])
+{
+	u32 a = cdbm < 0 ? (u32)-cdbm : (u32)cdbm;
+
+	if (!valid)
+		return "-";
+	snprintf(out, 12, "%s%u.%02u", cdbm < 0 ? "-" : "", a / 100, a % 100);
+	return out;
+}
+
+/* An ANI-G optical level (#10 received, #14 transmitted: signed, 0.002 dB, G.988 9.2.1) as dBm. */
+static const char *anig_dbm(const struct gpon_olt_omci *e, u8 attr, char out[12])
+{
+	int inst = gpon_olt_omci_anig(e);
+	u8 len = 0;
+	const u8 *v = inst >= 0 ? gpon_olt_mib_get(e, OMCI_ME_ANI_G, (u16)inst, attr, &len) : NULL;
+
+	return dbm_word(v && len == 2, (s16)((v ? v[0] : 0) << 8 | (v ? v[1] : 0)) / 5, out);
+}
+
+int gpon_olt_port_show(const struct gpon_olt_port *port, unsigned int slot, u32 now_ms, char *buf, size_t size)
 {
 	const struct gpon_olt_link_rec *r;
 	const struct gpon_olt_omci *e;
-	char sn[GPON_SN_TEXT_SIZE];
+	char sn[GPON_SN_TEXT_SIZE], vendor[8], version[16], eqid[24], onu_rx[12], onu_tx[12], olt_rx[12];
 
 	if (slot >= port->n_eng || !port->pon.onu[slot].used)
 		return 0;
 	r = &port->pon.onu[slot];
 	e = &port->eng[slot];
 	gpon_sn_format(r->sn, sn);
-	return scnprintf(buf, size, "onu %u sn %s link %s phase %s online %d gem %u alloc %u omci tx %u rx %u fail %s\n",
-			 gpon_olt_onu_id(slot), sn, gpon_olt_link_name(r->state), gpon_olt_phase_name(e->phase),
+	return scnprintf(buf, size, "onu %u sn %s link %s down %s phase %s online %d gem %u alloc %u omci tx %u rx %u fail %s"
+			 " up_s %u last_down %s down_s %d ups %u losses %u rtd %u eqd %u distance_m %u"
+			 " vendor %s version %s equipment_id %s onu_rx_dbm %s onu_tx_dbm %s olt_rx_dbm %s\n",
+			 gpon_olt_onu_id(slot), sn, gpon_olt_link_name(r->state),
+			 r->state != GPON_OLT_LINK_UP && r->down ? gpon_olt_down_name(r->down) : "-", gpon_olt_phase_name(e->phase),
 			 e->online, e->prof.gem_port, e->prof.alloc_id, e->tx, e->rx,
-			 e->fail.why ? gpon_olt_why_name(e->fail.why) : "-");
+			 e->fail.why ? gpon_olt_why_name(e->fail.why) : "-",
+			 r->state == GPON_OLT_LINK_UP ? (now_ms - r->since_ms) / 1000 : 0,
+			 r->lost_ms ? gpon_olt_down_name(r->last_down) : "-",
+			 r->lost_ms ? (int)((now_ms - r->lost_ms) / 1000) : -1, r->ups, r->losses, r->rtd, r->eqd,
+			 r->rtd ? gpon_olt_distance_m(r->rtd) : 0,
+			 mib_word(e, OMCI_ME_ONU_G, 0, 1, vendor, sizeof(vendor)),
+			 mib_word(e, OMCI_ME_ONU_G, 0, 2, version, sizeof(version)),
+			 mib_word(e, OMCI_ME_ONU2_G, 0, 1, eqid, sizeof(eqid)), anig_dbm(e, 10, onu_rx), anig_dbm(e, 14, onu_tx),
+			 dbm_word(r->olt_rx_valid, r->olt_rx_cdbm, olt_rx));
 }
 
 int gpon_olt_port_slot_of_gem(const struct gpon_olt_port *port, u16 gem_port)

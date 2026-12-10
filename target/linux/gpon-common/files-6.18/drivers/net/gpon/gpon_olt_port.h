@@ -27,6 +27,10 @@ struct gpon_olt_port_ops {
 	int (*ds_omci)(void *sh, u16 gem_port, const u8 *pdu, unsigned int len);
 	/* optional: a link change or an OMCI phase change, for the shell's log */
 	void (*event)(void *sh, u8 onu_id, const char *what, const char *detail);
+	/* optional: the downstream laser on or off; NULL: this MAC cannot switch it */
+	int (*laser)(void *sh, bool on);
+	/* optional: G.984.3 downstream FEC on or off; NULL: this MAC cannot */
+	int (*fec_ds)(void *sh, bool on);
 	gpon_unsup_fn unsupported;
 };
 
@@ -38,6 +42,10 @@ struct gpon_olt_port {
 	unsigned int n_eng;
 	struct gpon_olt_profile tmpl;	/* the service every ONU gets; its alloc_id and gem_port are the bases */
 	bool zero_touch;		/* authorize every serial heard (the operator's production flow) */
+	u8 max_distance_km;		/* the equalisation target's distance */
+	bool laser;
+	bool fec_ds;
+	bool optics_modelled;		/* the shell computes olt_rx from a model, it measures nothing */
 	u8 phase_seen[GPON_OLT_PON_ONUS];
 	u32 grant_ms;
 };
@@ -50,15 +58,25 @@ const char *gpon_olt_port_init(struct gpon_olt_port *port, const struct gpon_olt
 int gpon_olt_port_authorize(struct gpon_olt_port *port, const u8 sn[8], const u8 *password);
 void gpon_olt_port_us_ploam(struct gpon_olt_port *port, const u8 *m, unsigned int len, u32 now_ms);
 void gpon_olt_port_ranging_burst(struct gpon_olt_port *port, u8 onu_id, u32 rtd, u32 now_ms);
+/* the PON MAC measured @onu_id's upstream burst at @cdbm (0.01 dBm) */
+void gpon_olt_port_olt_rx(struct gpon_olt_port *port, u8 onu_id, s16 cdbm);
 void gpon_olt_port_us_omci(struct gpon_olt_port *port, u16 gem_port, const u8 *pdu, unsigned int len,
 			   u32 now_ms);
 void gpon_olt_port_tick(struct gpon_olt_port *port, u32 now_ms);
 /* -> the slot whose data GEM port is @gem_port and whose ONU is in service, or -1. */
 int gpon_olt_port_slot_of_gem(const struct gpon_olt_port *port, u16 gem_port);
 bool gpon_olt_port_online(const struct gpon_olt_port *port, unsigned int slot);
+/* One PON port setting (OLT-MANAGEMENT.md): max_distance_km 20|40|60, auth 0 (manual) | 1 (auto), laser 0|1,
+ * fec_ds 0|1. -> 0, -EINVAL for a key or value it does not know, -EOPNOTSUPP for a control this MAC lacks. */
+int gpon_olt_port_set(struct gpon_olt_port *port, const char *key, unsigned int value);
+/* "set <key> <value>" as one text line (the PON MAC's table file written) -> gpon_olt_port_set's result. */
+int gpon_olt_port_command(struct gpon_olt_port *port, const char *line, size_t len);
+/* -> the length of the port's settings line "pon <key> <value>...\n" ("-": a control this MAC lacks), cut to @size. */
+int gpon_olt_port_settings_show(const struct gpon_olt_port *port, char *buf, size_t size);
 /* -> the length of @slot's line in an OLT PON MAC's ONU table (one format for every MAC, newline included),
- * 0 for a slot never heard; the line is cut to @size. */
-int gpon_olt_port_show(const struct gpon_olt_port *port, unsigned int slot, char *buf, size_t size);
+ * 0 for a slot never heard; the line is cut to @size. Its fields: docs/reference/network/OLT-MANAGEMENT.md. */
+#define GPON_OLT_SHOW_LEN	400
+int gpon_olt_port_show(const struct gpon_olt_port *port, unsigned int slot, u32 now_ms, char *buf, size_t size);
 
 static inline u16 gpon_olt_port_gem(const struct gpon_olt_port *port, unsigned int slot)
 {

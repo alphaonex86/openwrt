@@ -1,0 +1,65 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The OLT's optics alarms: every period, each ONU's levels against UCI olt.thresholds (OLT-MANAGEMENT.md defaults),
+# 1 dB hysteresis; a raise or clear is one syslog line "olt-alarm <raise|clear> <onu> <alarm> <value>" and the
+# standing ones are $OLT_ALARMS ("<onu> <alarm> <since> <value>"), read by ubus "olt alarms".
+. /lib/functions/olt.sh
+
+PERIOD=${1:-60}	# 0: judge once and exit
+
+limit() {
+	uci -q get "olt.thresholds.$1" || echo "$2"
+}
+
+mkdir -p "${OLT_ALARMS%/*}"
+touch "$OLT_ALARMS"
+while :; do
+	if [ -r "$OLT_TABLE" ]; then
+		awk -v now="$(date +%s)" -v hyst=1 \
+			-v onu_rx_low="$(limit onu_rx_low -27)" -v onu_rx_high="$(limit onu_rx_high -8)" \
+			-v onu_tx_low="$(limit onu_tx_low 0.5)" -v onu_tx_high="$(limit onu_tx_high 5)" \
+			-v olt_rx_low="$(limit olt_rx_low -28)" -v olt_rx_high="$(limit olt_rx_high -8)" \
+			-v state="$OLT_ALARMS" -v out="$OLT_ALARMS.new" '
+		function judge(id, name, v, lo, hi,   k) {
+			if (v == "-" || v == "")
+				return
+			k = id " " name "_low"
+			if ((k in up ? v + 0 < lo + hyst : v + 0 < lo)) keep[k] = v
+			k = id " " name "_high"
+			if ((k in up ? v + 0 > hi - hyst : v + 0 > hi)) keep[k] = v
+		}
+		BEGIN {
+			while ((getline line < state) > 0) {
+				split(line, f, " ")
+				up[f[1] " " f[2]] = f[3]
+			}
+		}
+		$1 == "onu" {
+			delete kv
+			for (i = 3; i < NF; i += 2) {
+				if ($i == "omci") i++
+				kv[$i] = $(i + 1)
+			}
+			if (kv["down"] == "out-of-range") keep[$2 " out_of_range"] = kv["distance_m"]
+			else if (kv["link"] != "up") keep[$2 " los"] = kv["last_down"]
+			judge($2, "onu_rx", kv["onu_rx_dbm"], onu_rx_low, onu_rx_high)
+			judge($2, "onu_tx", kv["onu_tx_dbm"], onu_tx_low, onu_tx_high)
+			judge($2, "olt_rx", kv["olt_rx_dbm"], olt_rx_low, olt_rx_high)
+		}
+		END {
+			printf "" > out
+			for (k in keep) {
+				since = k in up ? up[k] : now
+				if (!(k in up)) print "raise " k " " keep[k]
+				print k " " since " " keep[k] > out
+			}
+			for (k in up)
+				if (!(k in keep)) print "clear " k
+		}' "$OLT_TABLE" | while read -r line; do
+			logger -t olt-alarm -p daemon.warn "$line"
+		done
+		mv "$OLT_ALARMS.new" "$OLT_ALARMS"
+	fi
+	[ "$PERIOD" = 0 ] && break
+	sleep "$PERIOD"
+done

@@ -1,0 +1,4 @@
+# The OLT's settings (docs: OLT-MANAGEMENT.md); a value absent is the PON MAC's or olt-alarms' default
+config pon 'pon1'
+
+config thresholds 'thresholds'

@@ -7,6 +7,8 @@
 #include <linux/printk.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
+#include <linux/string.h>
+#include <linux/uaccess.h>
 
 #include "gpon_olt_mac.h"
 
@@ -196,15 +198,18 @@ static int mac_show(struct seq_file *m, void *v)
 {
 	struct gpon_olt_mac *mac = m->private;
 	unsigned int i, k;
-	char line[192];
+	char line[GPON_OLT_SHOW_LEN];
+	u32 now = jiffies_to_msecs(jiffies);
 
 	(void)v;
 	spin_lock_bh(&mac->lock);
 	for (i = 0; i < mac->n_links; i++) {
 		const struct gpon_olt_mac_link *l = &mac->links[i];
 
+		if (gpon_olt_port_settings_show(&l->port, line, sizeof(line)))
+			seq_puts(m, line);
 		for (k = 0; k < l->port.n_eng; k++)
-			if (gpon_olt_port_show(&l->port, k, line, sizeof(line)))
+			if (gpon_olt_port_show(&l->port, k, now, line, sizeof(line)))
 				seq_puts(m, line);
 		seq_printf(m, "link %u ploam ds %llu busy %llu drop %llu us %llu ", i, l->ds_ploam, l->ploam_busy,
 			   l->ploam_drop, l->us_ploam);
@@ -218,6 +223,38 @@ static int mac_show(struct seq_file *m, void *v)
 	spin_unlock_bh(&mac->lock);
 	return 0;
 }
+
+/* a write is one "set <key> <value>" line (gpon_olt_port_command); with several links nothing names the one meant */
+static ssize_t mac_write(struct file *f, const char __user *ubuf, size_t len, loff_t *off)
+{
+	struct gpon_olt_mac *mac = pde_data(file_inode(f));
+	char buf[48];
+	int rc;
+
+	(void)off;
+	if (mac->n_links != 1)
+		return -EOPNOTSUPP;
+	if (len >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, len))
+		return -EFAULT;
+	spin_lock_bh(&mac->lock);
+	rc = gpon_olt_port_command(&mac->links[0].port, buf, len);
+	spin_unlock_bh(&mac->lock);
+	if (rc)
+		pr_info("%s: setting refused (%d): %.*s\n", mac->name, rc, (int)strcspn(buf, "\n"), buf);
+	return rc ? rc : (ssize_t)len;
+}
+
+static int mac_open(struct inode *inode, struct file *f)
+{
+	return single_open(f, mac_show, pde_data(inode));
+}
+
+static const struct proc_ops mac_proc_ops = {
+	.proc_open = mac_open, .proc_read = seq_read, .proc_lseek = seq_lseek, .proc_release = single_release,
+	.proc_write = mac_write,
+};
 
 int gpon_olt_mac_start(struct gpon_olt_mac *mac, struct device *dev, const char *name,
 		       const struct gpon_olt_mac_ops *ops, void *chip, unsigned int n_links, unsigned int n_onus,
@@ -252,7 +289,7 @@ int gpon_olt_mac_start(struct gpon_olt_mac *mac, struct device *dev, const char 
 		if (ops->dba_start && ops->dba_start(chip, i))
 			return dev_err_probe(dev, -EIO, "%s: link %u: the bandwidth allocator did not start\n", name, i);
 	}
-	if (!proc_create_single_data(name, 0444, NULL, mac_show, mac))
+	if (!proc_create_data(name, 0644, NULL, &mac_proc_ops, mac))
 		return dev_err_probe(dev, -ENOMEM, "/proc/%s not created\n", name);
 	timer_setup(&mac->tick, mac_tick, 0);
 	mac->running = true;

@@ -17,6 +17,7 @@ enum { LOCAL_PLAN = 1, LOCAL_GRAPH, LOCAL_ACS_DONE, LOCAL_ONLINE };
 #define F_ACS		0x04	/* part of the TR-069 push */
 #define F_TABLE		0x08	/* a Set of one table row, read back by Get next */
 #define F_AUDIT		0x10	/* a mismatch re-provisions instead of failing */
+#define F_OPTIONAL	0x20	/* a Get whose failure leaves its values unread, never fails the ONU */
 #define F_BAD		0x80	/* the builder could not lay the step out */
 
 /* Instances the OLT creates: one service per ONU. */
@@ -195,6 +196,16 @@ static bool mib_u32(const struct gpon_olt_omci *o, u16 class_id, u16 inst,
 	return true;
 }
 
+int gpon_olt_omci_anig(const struct gpon_olt_omci *o)
+{
+	unsigned int i;
+
+	for (i = 0; i < o->nmib; i++)
+		if (o->mib[i].class_id == OMCI_ME_ANI_G)
+			return o->mib[i].inst;
+	return -1;
+}
+
 /* ---- failures ----------------------------------------------------------- */
 
 static void next_step(struct gpon_olt_omci *o)
@@ -213,6 +224,11 @@ static void fault(struct gpon_olt_omci *o, u8 why, u8 attr, u32 want, u32 got)
 
 	o->pending = false;
 	o->sub = SUB_NONE;
+	if (s->flags & F_OPTIONAL) {
+		o->optional_miss++;
+		o->cur++;
+		return;
+	}
 	if (s->flags & F_ACS) {
 		o->acs = GPON_OLT_CHECK_FAIL;
 		o->acs_fail = f;
@@ -1112,6 +1128,7 @@ static void run_local(struct gpon_olt_omci *o, const struct gpon_olt_step *s,
 		o->online = true;
 		o->phase = GPON_OLT_PH_ONLINE;
 		o->audit_at = now + o->prof.audit_ms;
+		o->optics_at = now;
 		break;
 	}
 	if (o->phase != GPON_OLT_PH_FAILED)
@@ -1148,6 +1165,7 @@ void gpon_olt_profile_default(struct gpon_olt_profile *p)
 	p->acs_tag = 0xffff;
 	p->timeout_ms = 1000;
 	p->retries = 2;
+	p->optics_ms = 60000;
 }
 
 void gpon_olt_omci_init(struct gpon_olt_omci *o,
@@ -1270,6 +1288,16 @@ void gpon_olt_omci_tick(struct gpon_olt_omci *o, u32 now_ms)
 		get(o, GPON_OLT_PH_ONLINE, OMCI_ME_ONU_DATA, 0, OMCI_ATTR_BIT(1),
 		    F_AUDIT);
 		local(o, GPON_OLT_PH_ONLINE, LOCAL_ONLINE, 0);
+	} else if (o->online && !o->pending && o->cur >= o->nsteps && reached(now_ms, o->optics_at)) {
+		int anig = gpon_olt_omci_anig(o);
+
+		o->optics_at = now_ms + (o->prof.optics_ms ? o->prof.optics_ms : 0xffffffffu / 2);
+		if (anig >= 0) {
+			o->nsteps = 0;
+			o->cur = 0;
+			get(o, GPON_OLT_PH_ONLINE, OMCI_ME_ANI_G, (u16)anig,
+			    OMCI_ATTR_BIT(10) | OMCI_ATTR_BIT(14), F_OPTIONAL);
+		}
 	}
 	advance(o, now_ms);
 }
@@ -1280,8 +1308,10 @@ bool gpon_olt_omci_next_ms(const struct gpon_olt_omci *o, u32 *at)
 		*at = o->sent_ms + o->prof.timeout_ms;
 		return true;
 	}
-	if (o->online && o->prof.audit_ms) {
-		*at = o->audit_at;
+	if (o->online) {
+		*at = o->optics_at;
+		if (o->prof.audit_ms && (s32)(o->audit_at - *at) < 0)
+			*at = o->audit_at;
 		return true;
 	}
 	return false;

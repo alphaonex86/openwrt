@@ -19,10 +19,10 @@
 #include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/timer.h>
+#include <linux/uaccess.h>
 #include <linux/vmalloc.h>
 
 #include "gpon_olt_port.h"
-#include "gpon_sn.h"
 #include "ponvirt_wire.h"
 
 static char *wire = "eth1";
@@ -34,6 +34,18 @@ MODULE_PARM_DESC(onus, "ONUs this PON port serves (an OMCI engine each)");
 static ushort vlan = 100;
 module_param(vlan, ushort, 0444);
 MODULE_PARM_DESC(vlan, "the service VLAN every ONU's UNI is provisioned with (0: transparent)");
+static uint fibre_m = 1000;
+module_param(fibre_m, uint, 0444);
+MODULE_PARM_DESC(fibre_m, "the modelled fibre length to ONU-ID 0, in metres (a virtual PON has no timing)");
+static uint fibre_step_m = 250;
+module_param(fibre_step_m, uint, 0444);
+MODULE_PARM_DESC(fibre_step_m, "the modelled fibre added per ONU-ID, in metres");
+static int onu_tx_cdbm = 250;
+module_param(onu_tx_cdbm, int, 0444);
+MODULE_PARM_DESC(onu_tx_cdbm, "the modelled ONU launch power, 0.01 dBm (class B+: 0.5..5 dBm)");
+static uint split_loss_cdb = 1050;
+module_param(split_loss_cdb, uint, 0444);
+MODULE_PARM_DESC(split_loss_cdb, "the modelled splitter and connector loss, 0.01 dB (1:8: 10.5 dB)");
 
 #define PVO_TICK_MS	10
 #define PVO_MACS	256
@@ -48,6 +60,7 @@ struct pvo {
 	struct { u8 mac[ETH_ALEN]; u8 slot; bool used; } mac[PVO_MACS];
 	u32 lit_ms[GPON_OLT_PON_ONUS];	/* per slot, when its light was last seen; 0 = never (LOSi unarmed) */
 	u64 us_frames, ds_frames, wire_drop;
+	bool dark;			/* the downstream laser is off: nothing reaches the ODN */
 };
 
 static struct pvo *pvo;
@@ -71,9 +84,12 @@ static u16 pvo_get16(const u8 *d)
 /* A wire frame, broadcast as on a fibre: the kind, then @len octets of @a and @blen of @b. Under the lock. */
 static void pvo_emit(u8 kind, const u8 *a, unsigned int len, const u8 *b, unsigned int blen)
 {
-	struct sk_buff *skb = alloc_skb(LL_RESERVED_SPACE(pvo->wire) + ETH_HLEN + 1 + len + blen, GFP_ATOMIC);
+	struct sk_buff *skb;
 	u8 *d;
 
+	if (pvo->dark)
+		return;
+	skb = alloc_skb(LL_RESERVED_SPACE(pvo->wire) + ETH_HLEN + 1 + len + blen, GFP_ATOMIC);
 	if (!skb) {
 		pvo->wire_drop++;
 		return;
@@ -146,9 +162,16 @@ static void pvo_unsupported(void *sh, const char *kind, int cls, u32 val, const 
 	pr_info_ratelimited("ponvirt_olt: unsupported %s %d 0x%x (want %s)\n", kind, cls, val, want ? want : "-");
 }
 
+static int pvo_laser(void *sh, bool on)
+{
+	pvo->dark = !on;
+	return 0;
+}
+
+/* no .fec_ds: the virtual wire carries frames, not a coded bit stream */
 static const struct gpon_olt_port_ops pvo_ops = {
 	.ds_ploam = pvo_ds_ploam, .sn_grant = pvo_sn_grant, .ranging_grant = pvo_ranging_grant, .grant = pvo_grant,
-	.ds_omci = pvo_ds_omci, .event = pvo_event, .unsupported = pvo_unsupported,
+	.ds_omci = pvo_ds_omci, .event = pvo_event, .laser = pvo_laser, .unsupported = pvo_unsupported,
 };
 
 /* ---- the data path: which ONU sent an address ------------------------------------------- */
@@ -261,9 +284,15 @@ static void pvo_us(const u8 *d, unsigned int n, u32 now)
 			gpon_olt_port_us_ploam(&pvo->port, d + 1, GPON_OLT_PLOAM_US_LEN, now);
 		break;
 	case PV_RANGING_BURST:
-		/* the round trip vodn gives each ONU-ID: a fibre length per ONU, constant */
-		if (n >= 2)
-			gpon_olt_port_ranging_burst(&pvo->port, d[1], 100 + 40 * d[1], now);
+		/* a modelled fibre per ONU-ID, constant: fibre_m, then fibre_step_m more per ID */
+		if (n >= 2) {
+			u32 len_m = fibre_m + fibre_step_m * d[1];
+
+			gpon_olt_port_ranging_burst(&pvo->port, d[1], gpon_olt_rtd_bits(len_m), now);
+			/* 1310 nm upstream: 0.35 dB/km */
+			gpon_olt_port_olt_rx(&pvo->port, d[1],
+					     (s16)(onu_tx_cdbm - (int)split_loss_cdb - (int)(len_m * 35 / 1000)));
+		}
 		break;
 	case PV_US_OMCI:
 		if (n >= PV_GEM_HDR + GPON_OLT_OMCI_LEN)
@@ -322,27 +351,49 @@ static void pvo_tick(struct timer_list *t)
 /* /proc/ponvirt_olt: one line per ONU slot heard, read the same way by the host witness and a person. */
 static int pvo_show(struct seq_file *m, void *v)
 {
-	char sn[GPON_SN_TEXT_SIZE];
+	char line[GPON_OLT_SHOW_LEN];
+	u32 now = pvo_now();
 	unsigned int i;
 
 	spin_lock_bh(&pvo->lock);
 	seq_printf(m, "wire %s us %llu ds %llu drop %llu pon0 rx %lu tx %lu\n", wire, pvo->us_frames,
 		   pvo->ds_frames, pvo->wire_drop, pvo->pon->stats.rx_packets, pvo->pon->stats.tx_packets);
-	for (i = 0; i < pvo->port.n_eng; i++) {
-		const struct gpon_olt_link_rec *r = &pvo->port.pon.onu[i];
-		const struct gpon_olt_omci *e = &pvo->eng[i];
-
-		if (!r->used)
-			continue;
-		gpon_sn_format(r->sn, sn);
-		seq_printf(m, "onu %u sn %s link %s phase %s online %d gem %u alloc %u omci tx %u rx %u fail %s\n",
-			   gpon_olt_onu_id(i), sn, gpon_olt_link_name(r->state), gpon_olt_phase_name(e->phase),
-			   e->online, e->prof.gem_port, e->prof.alloc_id, e->tx, e->rx,
-			   e->fail.why ? gpon_olt_why_name(e->fail.why) : "-");
-	}
+	if (gpon_olt_port_settings_show(&pvo->port, line, sizeof(line)))
+		seq_puts(m, line);
+	for (i = 0; i < pvo->port.n_eng; i++)
+		if (gpon_olt_port_show(&pvo->port, i, now, line, sizeof(line)))
+			seq_puts(m, line);
 	spin_unlock_bh(&pvo->lock);
 	return 0;
 }
+
+/* a write is one "set <key> <value>" line: gpon_olt_port_command */
+static ssize_t pvo_write(struct file *f, const char __user *ubuf, size_t len, loff_t *off)
+{
+	char buf[48];
+	int rc;
+
+	if (len >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, len))
+		return -EFAULT;
+	spin_lock_bh(&pvo->lock);
+	rc = gpon_olt_port_command(&pvo->port, buf, len);
+	spin_unlock_bh(&pvo->lock);
+	if (rc)
+		pr_info("ponvirt_olt: setting refused (%d): %.*s\n", rc, (int)strcspn(buf, "\n"), buf);
+	return rc ? rc : (ssize_t)len;
+}
+
+static int pvo_open(struct inode *inode, struct file *f)
+{
+	return single_open(f, pvo_show, NULL);
+}
+
+static const struct proc_ops pvo_proc_ops = {
+	.proc_open = pvo_open, .proc_read = seq_read, .proc_lseek = seq_lseek, .proc_release = single_release,
+	.proc_write = pvo_write,
+};
 
 static int pvo_open_wire(void)
 {
@@ -394,6 +445,7 @@ static int __init ponvirt_olt_init(void)
 		pr_err("ponvirt_olt: the OLT port refused its %s\n", refused);
 		goto free_eng;
 	}
+	pvo->port.optics_modelled = true;	/* olt_rx: fibre_m, split_loss_cdb, onu_tx_cdbm */
 	rc = pvo_open_wire();
 	if (rc)
 		goto free_eng;
@@ -410,7 +462,7 @@ static int __init ponvirt_olt_init(void)
 		pr_err("ponvirt_olt: pon0 not registered (%d)\n", rc);
 		goto free_pon;
 	}
-	if (!proc_create_single("ponvirt_olt", 0444, NULL, pvo_show)) {
+	if (!proc_create("ponvirt_olt", 0644, NULL, &pvo_proc_ops)) {
 		pr_err("ponvirt_olt: /proc/ponvirt_olt not created\n");
 		rc = -ENOMEM;
 		goto unregister;

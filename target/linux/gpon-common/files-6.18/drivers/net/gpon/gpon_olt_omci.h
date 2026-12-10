@@ -98,6 +98,7 @@ struct gpon_olt_profile {
 	u8 retries;
 	bool mic_lenient;		/* count a bad MIC instead of dropping */
 	u32 audit_ms;			/* 0: no periodic MIB data sync audit */
+	u32 optics_ms;			/* 0: the ONU's optical levels (ANI-G #10, #14) are read once */
 };
 
 struct gpon_olt_omci_ops {
@@ -187,6 +188,8 @@ struct gpon_olt_omci {
 	u8 alarm_seq;
 	bool alarm_resync;
 	u32 audit_at;
+	u32 optics_at;
+	u32 optional_miss;	/* optional Gets the ONU did not answer */
 
 	u32 tx;
 	u32 rx;
@@ -219,6 +222,9 @@ void gpon_olt_omci_tick(struct gpon_olt_omci *o, u32 now_ms);
 bool gpon_olt_omci_next_ms(const struct gpon_olt_omci *o, u32 *at);
 const u8 *gpon_olt_mib_get(const struct gpon_olt_omci *o, u16 class_id,
 			   u16 inst, u8 attr, u8 *len);
+
+/* -> the ONU's first ANI-G instance in its uploaded MIB, -1 when it reported none. */
+int gpon_olt_omci_anig(const struct gpon_olt_omci *o);
 
 const char *gpon_olt_phase_name(unsigned int phase);
 const char *gpon_olt_why_name(unsigned int why);

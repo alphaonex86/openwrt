@@ -62,6 +62,7 @@ enum gpon_olt_down {
 	GPON_OLT_DOWN_DYING_GASP,
 	GPON_OLT_DOWN_DEACTIVATED,
 	GPON_OLT_DOWN_DISABLED,
+	GPON_OLT_DOWN_OUT_OF_RANGE,	/* ranged beyond the port's max logic distance */
 };
 
 struct gpon_olt_ploam_ops {
@@ -92,7 +93,28 @@ struct gpon_olt_link_rec {
 	u16 data_alloc;
 	u32 ups;
 	u32 losses;
+	u32 lost_ms;		/* when it last left UP; 0: never */
+	u8 last_down;		/* enum gpon_olt_down: why it last left UP */
+	bool olt_rx_valid;	/* the PON MAC measured this ONU's burst power */
+	s16 olt_rx_cdbm;	/* that power, 0.01 dBm */
 };
+
+/* G.984.3: an ONU answers 35 us after its grant, one upstream bit is 1/1.24416 GHz and light covers 0.2 m/ns in
+ * fibre, so one bit of round trip beyond the response is 0.080375 m = 643/8000 m of distance. */
+#define GPON_OLT_RESPONSE_BITS	43546u
+#define GPON_OLT_RTD_MAX_BITS	6000000u	/* 482 km: keeps the product in 32 bits */
+
+static inline u32 gpon_olt_distance_m(u32 rtd)
+{
+	u32 d = rtd > GPON_OLT_RESPONSE_BITS ? rtd - GPON_OLT_RESPONSE_BITS : 0;
+
+	return (d > GPON_OLT_RTD_MAX_BITS ? GPON_OLT_RTD_MAX_BITS : d) * 643u / 8000u;
+}
+
+static inline u32 gpon_olt_rtd_bits(u32 distance_m)
+{
+	return GPON_OLT_RESPONSE_BITS + distance_m * 8000u / 643u;
+}
 
 #define GPON_OLT_OWE_PORT	0x01
 #define GPON_OLT_OWE_ALLOC	0x02

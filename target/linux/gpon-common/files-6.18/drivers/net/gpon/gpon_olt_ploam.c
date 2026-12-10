@@ -114,6 +114,10 @@ static void set_link(struct gpon_olt_pon *p, struct gpon_olt_link_rec *r,
 {
 	bool notify = r->state != link;
 
+	if (r->state == GPON_OLT_LINK_UP && link != GPON_OLT_LINK_UP) {
+		r->lost_ms = now ? now : 1;
+		r->last_down = why;
+	}
 	r->state = link;
 	r->down = why;
 	r->since_ms = now;
@@ -391,7 +395,12 @@ void gpon_olt_pon_ranging_burst(struct gpon_olt_pon *p, u8 onu_id, u32 rtd,
 		return;
 	}
 	r->rtd = rtd;
-	r->eqd = p->eqd_target > rtd ? p->eqd_target - rtd : 0;
+	if (rtd > p->eqd_target) {
+		/* beyond the max logic distance no equalisation delay aligns it with the others */
+		deactivate(p, r, GPON_OLT_LINK_REJECTED, GPON_OLT_DOWN_OUT_OF_RANGE, now_ms);
+		return;
+	}
+	r->eqd = p->eqd_target - rtd;
 	build(m, onu_id, GPON_OLT_DS_RANGING);
 	m[3] = (u8)(r->eqd >> 24);
 	m[4] = (u8)(r->eqd >> 16);
@@ -531,7 +540,7 @@ const char *gpon_olt_down_name(unsigned int down)
 	static const char *const names[] = {
 		"none", "ranging-timeout", "password-timeout",
 		"password-mismatch", "ack-timeout", "los", "dying-gasp",
-		"deactivated", "disabled",
+		"deactivated", "disabled", "out-of-range",
 	};
 
 	return down < ARRAY_SIZE(names) ? names[down] : "?";

@@ -26,6 +26,10 @@ define Package/luci-app-olt/description
   the one source its SmartOLT management reads too.
 endef
 
+define Package/luci-app-olt/conffiles
+/etc/config/olt
+endef
+
 define Build/Compile
 endef
 
@@ -34,6 +38,13 @@ define Package/luci-app-olt/install
 	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/olt/onus.js $(1)/www/luci-static/resources/view/olt/onus.js
 	$(INSTALL_DIR) $(1)/usr/libexec/rpcd
 	$(INSTALL_BIN) ./root/usr/libexec/rpcd/olt $(1)/usr/libexec/rpcd/olt
+	$(INSTALL_DIR) $(1)/lib/functions $(1)/usr/sbin $(1)/etc/init.d
+	$(INSTALL_DATA) ./root/lib/functions/olt.sh $(1)/lib/functions/olt.sh
+	$(INSTALL_BIN) ./root/usr/sbin/olt-alarms $(1)/usr/sbin/olt-alarms
+	$(INSTALL_BIN) ./root/etc/init.d/olt-alarms $(1)/etc/init.d/olt-alarms
+	$(INSTALL_BIN) ./root/etc/init.d/olt-port $(1)/etc/init.d/olt-port
+	$(INSTALL_DIR) $(1)/etc/config
+	$(INSTALL_CONF) ./root/etc/config/olt $(1)/etc/config/olt
 	$(INSTALL_DIR) $(1)/usr/share/luci/menu.d
 	$(INSTALL_DATA) ./root/usr/share/luci/menu.d/luci-app-olt.json $(1)/usr/share/luci/menu.d/luci-app-olt.json
 	$(INSTALL_DIR) $(1)/usr/share/rpcd/acl.d

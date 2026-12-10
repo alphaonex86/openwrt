@@ -4,21 +4,37 @@
 # onus: the PON port and every ONU heard; onu: one ONU by id. Read from the PON MAC driver's table
 # (/proc/ponvirt_olt, one "onu ..." line per ONU); with no table it answers an error, never an empty list.
 . /usr/share/libubox/jshn.sh
+. /lib/functions/olt.sh
 
-TABLE=/proc/ponvirt_olt
+TABLE=$OLT_TABLE
 
-# onu <id> sn <sn> link <l> phase <p> online <0|1> gem <g> alloc <a> omci tx <t> rx <r> fail <why|->
+# onu <id> then <key> <value> pairs (gpon_olt_port_show; "omci tx <t> rx <r>" counts as two pairs); a key this
+# script does not know is passed on as a string, "-" is no value. Keys: docs/reference/network/OLT-MANAGEMENT.md.
 onu_fields() {
+	local now key value
+	now=$(date +%s)
 	json_add_int id "$2"
-	json_add_string sn "$4"
-	json_add_string link "$6"
-	json_add_string phase "$8"
-	json_add_boolean online "${10}"
-	json_add_int gem "${12}"
-	json_add_int alloc "${14}"
-	json_add_int omci_tx "${17}"
-	json_add_int omci_rx "${19}"
-	[ "${21}" = "-" ] || json_add_string fail "${21}"
+	shift 2
+	while [ $# -ge 2 ]; do
+		[ "$1" = omci ] && shift
+		key=$1 value=$2
+		shift 2
+		# no "continue" here: ash counts loops dynamically, it would skip the caller's next ONU line
+		case "$value" in -) key=- ;; esac
+		case "$key" in
+		-) ;;
+		online) json_add_boolean online "$value" ;;
+		tx|rx) json_add_int "omci_$key" "$value" ;;
+		gem|alloc|ups|losses|rtd|eqd|distance_m) json_add_int "$key" "$value" ;;
+		up_s)
+			json_add_int uptime_s "$value"
+			[ "$value" -gt 0 ] && json_add_int last_up $((now - value))
+			;;
+		down_s) [ "$value" -ge 0 ] && json_add_int last_down $((now - value)) ;;
+		last_down) json_add_string last_down_cause "$value" ;;
+		*) json_add_string "$key" "$value" ;;
+		esac
+	done
 }
 
 # wire <dev> us <n> ds <n> drop <n> pon0 rx <n> tx <n>
@@ -38,11 +54,63 @@ no_table() {
 
 case "$1" in
 list)
-	echo '{ "onus": {}, "onu": { "id": 1 } }'
+	echo '{ "onus": {}, "onu": { "id": 1 }, "alarms": {}, "port": {}, "port_set": { "key": "", "value": "" } }'
 	;;
 call)
 	[ -r "$TABLE" ] || no_table
 	case "$2" in
+	alarms)
+		# the standing alarms of olt-alarms: "<onu> <alarm> <since> <value>"
+		json_init
+		json_add_array alarms
+		[ -r "$OLT_ALARMS" ] && while read -r onu alarm since value; do
+			json_add_object
+			json_add_int onu "$onu"
+			json_add_string alarm "$alarm"
+			json_add_int since "$since"
+			json_add_string value "$value"
+			json_close_object
+		done < "$OLT_ALARMS"
+		json_close_array
+		json_dump
+		;;
+	port)
+		# the "pon <key> <value>..." settings line ("-": a control this PON MAC lacks, left out), the counters, the bridge
+		json_init
+		port_fields $(grep '^wire ' "$TABLE")
+		set -- $(grep '^pon ' "$TABLE")
+		[ $# -gt 0 ] && shift
+		while [ $# -ge 2 ]; do
+			case "$2" in
+			-) ;;
+			*[!0-9]*) json_add_string "$1" "$2" ;;
+			*) json_add_int "$1" "$2" ;;
+			esac
+			shift 2
+		done
+		hairpin=$(cat "/sys/class/net/$OLT_PON_DEV/brport/hairpin_mode" 2>/dev/null) &&
+			json_add_int onu_isolation $((1 - hairpin))
+		json_dump
+		;;
+	port_set)
+		# applied first, then kept in UCI olt.pon1 for the next boot (/etc/init.d/olt-port)
+		read -r input
+		json_load "$input"
+		json_get_var key key
+		json_get_var value value
+		json_init
+		if err=$(olt_port_apply "$key" "$value" 2>&1); then
+			uci -q get olt.pon1 >/dev/null || uci set olt.pon1=pon
+			if uci set "olt.pon1.$key=$value" && uci commit olt; then
+				json_add_boolean ok 1
+			else
+				json_add_string error "$key applied, but not saved in /etc/config/olt"
+			fi
+		else
+			json_add_string error "$err"
+		fi
+		json_dump
+		;;
 	onus)
 		json_init
 		json_add_object port

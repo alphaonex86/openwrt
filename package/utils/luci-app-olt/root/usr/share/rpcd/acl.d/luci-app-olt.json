@@ -1,13 +1,24 @@
 {
 	"luci-app-olt": {
-		"description": "Grant access to the OLT's ONU pages",
+		"description": "Grant access to the OLT's ONU pages and PON port settings",
 		"read": {
 			"ubus": {
 				"olt": [
 					"onus",
-					"onu"
+					"onu",
+					"alarms",
+					"port"
 				]
-			}
+			},
+			"uci": [ "olt" ]
+		},
+		"write": {
+			"ubus": {
+				"olt": [
+					"port_set"
+				]
+			},
+			"uci": [ "olt" ]
 		}
 	}
 }

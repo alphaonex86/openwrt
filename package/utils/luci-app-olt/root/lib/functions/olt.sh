@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The OLT PON MAC's ONU table: one "onu <id> <key> <value>..." line per ONU (keys: OLT-MANAGEMENT.md).
+OLT_TABLE=${OLT_TABLE:-/proc/ponvirt_olt}
+OLT_ALARMS=${OLT_ALARMS:-/var/run/olt/alarms}
+OLT_PON_DEV=${OLT_PON_DEV:-pon0}
+OLT_PORT_KEYS="max_distance_km auth laser fec_ds onu_isolation"
+
+# olt_port_apply <key> <value>: one PON port setting to the PON MAC or the kernel bridge; refused: non-zero, why on stderr
+olt_port_apply() {
+	case "$1" in
+	auth)
+		case "$2" in
+		auto) set -- auth 1 ;;
+		manual) set -- auth 0 ;;
+		*) echo "auth: auto or manual, not '$2'" >&2; return 1 ;;
+		esac
+		;;
+	onu_isolation)
+		case "$2" in 0|1) ;; *) echo "onu_isolation: 0 or 1, not '$2'" >&2; return 1 ;; esac
+		# every ONU of the port is behind the one bridge port: they reach each other only by hairpin
+		echo $((1 - $2)) 2>/dev/null > "/sys/class/net/$OLT_PON_DEV/brport/hairpin_mode" || {
+			echo "onu_isolation: $OLT_PON_DEV is not a bridge port" >&2
+			return 1
+		}
+		return 0
+		;;
+	max_distance_km|laser|fec_ds) ;;
+	*) echo "'$1' is not a PON port setting" >&2; return 1 ;;
+	esac
+	echo "set $1 $2" 2>/dev/null > "$OLT_TABLE" || {
+		echo "$1 $2: refused by the PON MAC (unknown value, or a control it lacks: see the kernel log)" >&2
+		return 1
+	}
+}

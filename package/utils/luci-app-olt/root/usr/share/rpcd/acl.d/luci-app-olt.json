@@ -1,0 +1,13 @@
+{
+	"luci-app-olt": {
+		"description": "Grant access to the OLT's ONU pages",
+		"read": {
+			"ubus": {
+				"olt": [
+					"onus",
+					"onu"
+				]
+			}
+		}
+	}
+}

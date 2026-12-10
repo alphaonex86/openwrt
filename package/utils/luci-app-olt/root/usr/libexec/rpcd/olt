@@ -1,0 +1,78 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# ubus `olt`: the OLT's ONU table, the one source of its LuCI pages and of its SmartOLT management.
+# onus: the PON port and every ONU heard; onu: one ONU by id. Read from the PON MAC driver's table
+# (/proc/ponvirt_olt, one "onu ..." line per ONU); with no table it answers an error, never an empty list.
+. /usr/share/libubox/jshn.sh
+
+TABLE=/proc/ponvirt_olt
+
+# onu <id> sn <sn> link <l> phase <p> online <0|1> gem <g> alloc <a> omci tx <t> rx <r> fail <why|->
+onu_fields() {
+	json_add_int id "$2"
+	json_add_string sn "$4"
+	json_add_string link "$6"
+	json_add_string phase "$8"
+	json_add_boolean online "${10}"
+	json_add_int gem "${12}"
+	json_add_int alloc "${14}"
+	json_add_int omci_tx "${17}"
+	json_add_int omci_rx "${19}"
+	[ "${21}" = "-" ] || json_add_string fail "${21}"
+}
+
+# wire <dev> us <n> ds <n> drop <n> pon0 rx <n> tx <n>
+port_fields() {
+	json_add_string wire "$2"
+	json_add_int us_frames "$4"
+	json_add_int ds_frames "$6"
+	json_add_int dropped "$8"
+}
+
+no_table() {
+	json_init
+	json_add_string error "no PON MAC table: $TABLE is missing"
+	json_dump
+	exit 0
+}
+
+case "$1" in
+list)
+	echo '{ "onus": {}, "onu": { "id": 1 } }'
+	;;
+call)
+	[ -r "$TABLE" ] || no_table
+	case "$2" in
+	onus)
+		json_init
+		json_add_object port
+		port_fields $(grep '^wire ' "$TABLE")
+		json_close_object
+		json_add_array onus
+		# no pipe: a piped loop runs in a subshell and its json_add calls are lost
+		while read -r line; do
+			case "$line" in onu\ *)
+				json_add_object
+				onu_fields $line
+				json_close_object
+			esac
+		done < "$TABLE"
+		json_close_array
+		json_dump
+		;;
+	onu)
+		read -r input
+		json_load "$input"
+		json_get_var id id
+		line=$(grep "^onu ${id:-x} " "$TABLE")
+		json_init
+		if [ -n "$line" ]; then
+			onu_fields $line
+		else
+			json_add_string error "no ONU ${id}"
+		fi
+		json_dump
+		;;
+	esac
+	;;
+esac

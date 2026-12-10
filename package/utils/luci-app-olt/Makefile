@@ -1,0 +1,43 @@
+#
+# Clean-room LuCI app: the OLT's ONU pages.
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+include $(TOPDIR)/rules.mk
+
+PKG_NAME:=luci-app-olt
+PKG_VERSION:=1
+PKG_RELEASE:=1
+PKG_LICENSE:=GPL-2.0-or-later
+PKG_MAINTAINER:=Confiared <brule.herman@confiared.com>
+
+include $(INCLUDE_DIR)/package.mk
+
+define Package/luci-app-olt
+  SECTION:=luci
+  CATEGORY:=LuCI
+  SUBMENU:=3. Applications
+  TITLE:=OLT pages: the ONU list and each ONU's view
+  DEPENDS:=+luci-base +rpcd
+  PKGARCH:=all
+endef
+
+define Package/luci-app-olt/description
+  The OLT's ONU list and per-ONU view, read from its ubus backend `olt`:
+  the one source its SmartOLT management reads too.
+endef
+
+define Build/Compile
+endef
+
+define Package/luci-app-olt/install
+	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/olt
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/olt/onus.js $(1)/www/luci-static/resources/view/olt/onus.js
+	$(INSTALL_DIR) $(1)/usr/libexec/rpcd
+	$(INSTALL_BIN) ./root/usr/libexec/rpcd/olt $(1)/usr/libexec/rpcd/olt
+	$(INSTALL_DIR) $(1)/usr/share/luci/menu.d
+	$(INSTALL_DATA) ./root/usr/share/luci/menu.d/luci-app-olt.json $(1)/usr/share/luci/menu.d/luci-app-olt.json
+	$(INSTALL_DIR) $(1)/usr/share/rpcd/acl.d
+	$(INSTALL_DATA) ./root/usr/share/rpcd/acl.d/luci-app-olt.json $(1)/usr/share/rpcd/acl.d/luci-app-olt.json
+endef
+
+$(eval $(call BuildPackage,luci-app-olt))

@@ -1,0 +1,17 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The OLT's management port (lan): its first Ethernet. 03_olt_bridge then leaves it out of the PON bridge.
+
+. /lib/functions/uci-defaults.sh
+
+board_config_update
+
+case "$(board_name)" in
+hsgq,g01)
+	ucidef_set_interface_lan eth0
+	;;
+esac
+
+board_config_flush
+
+exit 0

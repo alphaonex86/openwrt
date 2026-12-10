@@ -79,6 +79,23 @@ onu_ports() {
 	json_close_array
 }
 
+# the main SSID of each band the OLT manages ("wifi <onu> <band> enabled <e> state <s> why <w> ssid <rest of line>")
+onu_wifi() {
+	local tag onu band k1 enabled k2 state k3 why k4 ssid
+	json_add_array wifi
+	while read -r tag onu band k1 enabled k2 state k3 why k4 ssid; do
+		[ "$tag $onu" = "wifi $1" ] || continue
+		json_add_object
+		json_add_int band "$band"
+		json_add_string ssid "$ssid"
+		json_add_boolean enabled "$enabled"
+		json_add_string state "$state"
+		[ "$state" = fail ] && json_add_string why "$why"
+		json_close_object
+	done < "$TABLE"
+	json_close_array
+}
+
 # wire <dev> us <n> ds <n> drop <n> pon0 rx <n> tx <n>
 port_fields() {
 	json_add_string wire "$2"
@@ -98,7 +115,8 @@ case "$1" in
 list)
 	echo '{ "onus": {}, "onu": { "id": 1 }, "alarms": {}, "port": {}, "port_set": { "key": "", "value": "" },' \
 		'"autofind": {}, "onu_add": { "sn": "", "vlan": 0, "name": "", "nap": "" },' \
-		'"onu_set": { "sn": "", "vlan": 0, "name": "", "nap": "" }, "onu_delete": { "sn": "" } }'
+		'"onu_set": { "sn": "", "vlan": 0, "name": "", "nap": "" }, "onu_delete": { "sn": "" },' \
+		'"onu_wifi_set": { "sn": "", "band": 0, "ssid": "", "key": "", "enabled": true } }'
 	;;
 call)
 	[ -r "$TABLE" ] || no_table
@@ -209,6 +227,48 @@ call)
 		fi
 		json_dump
 		;;
+	onu_wifi_set)
+		# an added ONU's main SSID of one band (an empty ssid: left to the ONU); the key is write-only: empty keeps the
+		# stored one. Kept in UCI olt.onu_<SN>.wifi<band>_* and $OLT_WIFI_KEYS for the next boot (/etc/init.d/olt-port)
+		read -r input
+		json_load "$input"
+		json_get_var sn sn
+		json_get_var band band
+		json_get_var ssid ssid
+		json_get_var key key
+		json_get_var enabled enabled
+		json_init
+		section=olt.onu_$sn
+		err=
+		case "$sn" in ''|*[!A-Za-z0-9]*) err="sn: letters and digits only" ;; esac
+		case "$band" in 0|1) ;; *) err="band: 0 (2.4 GHz) or 1 (5 GHz)" ;; esac
+		[ -z "$err" ] && ! uci -q get "$section" >/dev/null && err="add $sn first: its WiFi is kept with it"
+		[ -z "$err" ] && [ -n "$ssid" ] && [ -z "$key" ] && key=$(olt_wifi_key "$sn" "$band")
+		[ -z "$err" ] && [ -n "$ssid" ] && [ -z "$key" ] && err="a key is needed: 8 to 24 characters"
+		[ "$enabled" = 1 ] || [ "$enabled" = true ] && enabled=1 || enabled=0
+		if [ -n "$err" ]; then
+			:
+		elif [ -z "$ssid" ]; then
+			err=$(olt_onu_wifi "$sn" "$band" clear 2>&1)
+		else
+			err=$(olt_onu_wifi "$sn" "$band" "$enabled" "$key" "$ssid" 2>&1)
+		fi
+		if [ -n "$err" ]; then
+			json_add_string error "$err"
+		else
+			# the key file: rewritten without this band's line, root only, then the new key appended
+			umask 077
+			mkdir -p "${OLT_WIFI_KEYS%/*}"
+			{ [ -r "$OLT_WIFI_KEYS" ] && grep -v "^$sn $band " "$OLT_WIFI_KEYS"; [ -z "$ssid" ] || echo "$sn $band $key"; } \
+				> "$OLT_WIFI_KEYS.new" && mv "$OLT_WIFI_KEYS.new" "$OLT_WIFI_KEYS" &&
+			if [ -z "$ssid" ]; then
+				uci -q delete "$section.wifi${band}_ssid"; uci -q delete "$section.wifi${band}_enabled"; uci commit olt
+			else
+				uci set "$section.wifi${band}_ssid=$ssid" && uci set "$section.wifi${band}_enabled=$enabled" && uci commit olt
+			fi && json_add_boolean ok 1 || json_add_string error "WiFi of $sn applied, but not saved"
+		fi
+		json_dump
+		;;
 	onu_delete)
 		read -r input
 		json_load "$input"
@@ -221,6 +281,7 @@ call)
 				uci -q delete "olt.onu_$sn"
 				uci commit olt
 				[ -f "$OLT_BASELINE" ] && sed -i "/^$sn /d" "$OLT_BASELINE"
+				[ -f "$OLT_WIFI_KEYS" ] && sed -i "/^$sn /d" "$OLT_WIFI_KEYS"
 				json_add_boolean ok 1
 			else
 				json_add_string error "$err"
@@ -255,6 +316,7 @@ call)
 		if [ -n "$line" ]; then
 			onu_fields $line
 			onu_ports "$id"
+			onu_wifi "$id"
 		else
 			json_add_string error "no ONU ${id}"
 		fi

@@ -82,11 +82,14 @@ int gpon_olt_port_settings_show(const struct gpon_olt_port *port, char *buf, siz
 /* -> the length of @slot's line in an OLT PON MAC's ONU table (one format for every MAC, newline included),
  * 0 for a slot never heard; the line is cut to @size. Its fields: docs/reference/network/OLT-MANAGEMENT.md. */
 #define GPON_OLT_SHOW_LEN	400
+#define GPON_OLT_COMMAND_LEN	96	/* one written line: the longest is "wifi" with a key and an SSID */
 int gpon_olt_port_show(const struct gpon_olt_port *port, unsigned int slot, u32 now_ms, char *buf, size_t size);
 
 /* -> the length of @slot's Ethernet UNI lines "uni <onu> <inst> admin <a> oper <o> config <c>\n" (G.988 9.5.1 attributes
  * 5, 6, 7 from the OLT's MIB copy, kept current by the ONU's AVCs; -1: not reported), cut to @size. */
 int gpon_olt_port_uni_show(const struct gpon_olt_port *port, unsigned int slot, char *buf, size_t size);
+/* "wifi <onu> <band> enabled <0|1> state <check|pending> why <why> ssid <ssid>" per band the OLT manages; never the key */
+int gpon_olt_port_wifi_show(const struct gpon_olt_port *port, unsigned int slot, char *buf, size_t size);
 
 static inline u16 gpon_olt_port_gem(const struct gpon_olt_port *port, unsigned int slot)
 {

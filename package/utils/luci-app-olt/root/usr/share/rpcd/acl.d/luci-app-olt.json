@@ -19,7 +19,8 @@
 					"port_set",
 					"onu_add",
 					"onu_set",
-					"onu_delete"
+					"onu_delete",
+					"onu_wifi_set"
 				]
 			},
 			"uci": [ "olt" ]

@@ -29,6 +29,7 @@ endef
 define Package/luci-app-olt/conffiles
 /etc/config/olt
 /etc/olt/rx_baseline
+/etc/olt/wifi_keys
 endef
 
 define Build/Compile

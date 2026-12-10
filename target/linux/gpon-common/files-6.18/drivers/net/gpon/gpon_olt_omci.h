@@ -60,6 +60,7 @@ enum gpon_olt_why {
 	GPON_OLT_WHY_TABLE,		/* a table read back lacks the row set */
 	GPON_OLT_WHY_PLAN,		/* the provisioning plan could not be built */
 	GPON_OLT_WHY_NO_TR069,		/* no TR-069 management server ME */
+	GPON_OLT_WHY_NO_WIFI,		/* no WiFi ME for the band in the upload */
 };
 
 enum gpon_olt_check {
@@ -77,6 +78,16 @@ struct gpon_olt_fail {
 	u16 inst;
 	u32 want;
 	u32 got;
+};
+
+#define GPON_OLT_WIFI_BANDS	2	/* 2.4 GHz, 5 GHz */
+#define GPON_OLT_WIFI_LEN	24	/* an SSID or a key, as the WiFi MEs hold it */
+
+/* The main SSID of one band; an empty ssid leaves the band as the ONU has it. */
+struct gpon_olt_wifi {
+	char ssid[GPON_OLT_WIFI_LEN + 1];
+	char key[GPON_OLT_WIFI_LEN + 1];	/* WPA2-PSK, write-only: never shown or logged */
+	bool enabled;
 };
 
 struct gpon_olt_profile {
@@ -99,6 +110,7 @@ struct gpon_olt_profile {
 	bool mic_lenient;		/* count a bad MIC instead of dropping */
 	u32 audit_ms;			/* 0: no periodic MIB data sync audit */
 	u32 optics_ms;			/* 0: the ONU's optical levels (ANI-G #10, #14) are read once */
+	struct gpon_olt_wifi wifi[GPON_OLT_WIFI_BANDS];
 };
 
 struct gpon_olt_omci_ops {
@@ -182,6 +194,9 @@ struct gpon_olt_omci {
 	struct gpon_olt_fail fail;
 	struct gpon_olt_fail acs_fail;
 	struct gpon_olt_fail table_fail;
+	u8 wifi;		/* enum gpon_olt_check */
+	bool wifi_due;		/* the profile's WiFi is sent once the ONU is online */
+	struct gpon_olt_fail wifi_fail;
 
 	struct gpon_olt_alarm alarm[GPON_OLT_ALARMS];
 	u8 nalarm;
@@ -225,6 +240,9 @@ const u8 *gpon_olt_mib_get(const struct gpon_olt_omci *o, u16 class_id,
 
 /* -> the ONU's first ANI-G instance in its uploaded MIB, -1 when it reported none. */
 int gpon_olt_omci_anig(const struct gpon_olt_omci *o);
+
+/* Set band @band's WiFi in the profile; an online ONU gets it at its next tick. */
+void gpon_olt_omci_wifi(struct gpon_olt_omci *o, unsigned int band, const struct gpon_olt_wifi *w);
 
 const char *gpon_olt_phase_name(unsigned int phase);
 const char *gpon_olt_why_name(unsigned int why);

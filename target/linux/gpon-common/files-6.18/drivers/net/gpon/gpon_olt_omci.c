@@ -10,7 +10,7 @@
 #include "gpon_olt_omci.h"
 
 enum { SUB_NONE, SUB_UPLOAD, SUB_ALARMS, SUB_READBACK, SUB_TABLE };
-enum { LOCAL_PLAN = 1, LOCAL_GRAPH, LOCAL_ACS_DONE, LOCAL_ONLINE };
+enum { LOCAL_PLAN = 1, LOCAL_GRAPH, LOCAL_ACS_DONE, LOCAL_ONLINE, LOCAL_WIFI_DONE };
 
 #define F_MDS		0x01	/* a success moves MIB data sync */
 #define F_READBACK	0x02	/* a Set is read back by Get */
@@ -18,6 +18,7 @@ enum { LOCAL_PLAN = 1, LOCAL_GRAPH, LOCAL_ACS_DONE, LOCAL_ONLINE };
 #define F_TABLE		0x08	/* a Set of one table row, read back by Get next */
 #define F_AUDIT		0x10	/* a mismatch re-provisions instead of failing */
 #define F_OPTIONAL	0x20	/* a Get whose failure leaves its values unread, never fails the ONU */
+#define F_WIFI		0x40	/* part of the WiFi push: a failure fails only it */
 #define F_BAD		0x80	/* the builder could not lay the step out */
 
 /* Instances the OLT creates: one service per ONU. */
@@ -233,6 +234,13 @@ static void fault(struct gpon_olt_omci *o, u8 why, u8 attr, u32 want, u32 got)
 		o->acs = GPON_OLT_CHECK_FAIL;
 		o->acs_fail = f;
 		while (o->cur < o->nsteps && (o->step[o->cur].flags & F_ACS))
+			o->cur++;
+		return;
+	}
+	if (s->flags & F_WIFI) {
+		o->wifi = GPON_OLT_CHECK_FAIL;
+		o->wifi_fail = f;
+		while (o->cur < o->nsteps && (o->step[o->cur].flags & F_WIFI))
 			o->cur++;
 		return;
 	}
@@ -574,6 +582,51 @@ static void plan_acs(struct gpon_olt_omci *o)
 	if (p->acs_tag != 0xffff)
 		put_num(s, 3, p->acs_tag);
 	local(o, GPON_OLT_PH_ACS, LOCAL_ACS_DONE, F_ACS);
+}
+
+/* The main SSID of each band the profile names, on the HSGQ per-SSID MEs 65385/65386 (G.988 has no
+ * WLAN ME); band b's main SSID is instance 4b, as the ONUs number them.  Always WPA2-PSK, never open. */
+static void plan_wifi(struct gpon_olt_omci *o)
+{
+	unsigned int b, planned = 0;
+	struct gpon_olt_step *s;
+
+	for (b = 0; b < GPON_OLT_WIFI_BANDS; b++) {
+		const struct gpon_olt_wifi *w = &o->prof.wifi[b];
+		u16 inst = (u16)(b * OMCI_WIFI_SSIDS);
+
+		if (!w->ssid[0])
+			continue;
+		if (mib_index(o, OMCI_ME_WLAN_COMMON, inst, 0) < 0 ||
+		    mib_index(o, OMCI_ME_WLAN_SECURITY, inst, 0) < 0) {
+			struct gpon_olt_fail f = {
+				.why = GPON_OLT_WHY_NO_WIFI, .class_id = OMCI_ME_WLAN_COMMON, .inst = inst, .want = 1,
+			};
+
+			o->wifi = GPON_OLT_CHECK_FAIL;
+			o->wifi_fail = f;
+			o->nsteps = 0;
+			return;
+		}
+		s = add(o, GPON_OLT_PH_ONLINE, OMCI_MT_SET, OMCI_ME_WLAN_COMMON, inst, F_MDS | F_READBACK | F_WIFI);
+		put_str(s, 3, w->ssid, text_len(w->ssid, GPON_OLT_WIFI_LEN));
+		put_num(s, 11, w->enabled);
+		s = add(o, GPON_OLT_PH_ONLINE, OMCI_MT_SET, OMCI_ME_WLAN_SECURITY, inst, F_MDS | F_READBACK | F_WIFI);
+		put_num(s, 1, 3);	/* WPA2 */
+		put_str(s, 2, w->key, text_len(w->key, GPON_OLT_WIFI_LEN));
+		planned++;
+	}
+	if (planned)
+		local(o, GPON_OLT_PH_ONLINE, LOCAL_WIFI_DONE, F_WIFI);
+}
+
+void gpon_olt_omci_wifi(struct gpon_olt_omci *o, unsigned int band, const struct gpon_olt_wifi *w)
+{
+	if (band >= GPON_OLT_WIFI_BANDS)
+		return;
+	o->prof.wifi[band] = *w;
+	o->wifi = GPON_OLT_CHECK_NONE;
+	o->wifi_due = true;
 }
 
 static void plan_service(struct gpon_olt_omci *o)
@@ -1124,6 +1177,9 @@ static void run_local(struct gpon_olt_omci *o, const struct gpon_olt_step *s,
 	case LOCAL_ACS_DONE:
 		o->acs = GPON_OLT_CHECK_PASS;
 		break;
+	case LOCAL_WIFI_DONE:
+		o->wifi = GPON_OLT_CHECK_PASS;
+		break;
 	case LOCAL_ONLINE:
 		o->online = true;
 		o->phase = GPON_OLT_PH_ONLINE;
@@ -1200,6 +1256,9 @@ void gpon_olt_omci_start(struct gpon_olt_omci *o, u32 now_ms)
 	o->confirm_attr = 0;
 	o->acs_fail = none;
 	o->table_fail = none;
+	o->wifi = GPON_OLT_CHECK_NONE;
+	o->wifi_fail = none;
+	o->wifi_due = true;	/* every provisioning sends the profile's WiFi again */
 	o->alarm_resync = false;
 	add(o, GPON_OLT_PH_RESET, OMCI_MT_MIB_RESET, OMCI_ME_ONU_DATA, 0, 0);
 	get(o, GPON_OLT_PH_IDENTITY, OMCI_ME_ONU_G, 0,
@@ -1288,6 +1347,11 @@ void gpon_olt_omci_tick(struct gpon_olt_omci *o, u32 now_ms)
 		get(o, GPON_OLT_PH_ONLINE, OMCI_ME_ONU_DATA, 0, OMCI_ATTR_BIT(1),
 		    F_AUDIT);
 		local(o, GPON_OLT_PH_ONLINE, LOCAL_ONLINE, 0);
+	} else if (o->online && !o->pending && o->cur >= o->nsteps && o->wifi_due) {
+		o->wifi_due = false;
+		o->nsteps = 0;
+		o->cur = 0;
+		plan_wifi(o);
 	} else if (o->online && !o->pending && o->cur >= o->nsteps && reached(now_ms, o->optics_at)) {
 		int anig = gpon_olt_omci_anig(o);
 
@@ -1332,7 +1396,7 @@ const char *gpon_olt_why_name(unsigned int why)
 	static const char *const names[] = {
 		"none", "timeout", "result", "echo", "readback", "mask", "mds",
 		"serial", "loid", "upload-size", "mib-full", "no-tcont",
-		"no-uni", "graph", "table", "plan", "no-tr069",
+		"no-uni", "graph", "table", "plan", "no-tr069", "no-wifi",
 	};
 
 	return why < ARRAY_SIZE(names) ? names[why] : "?";

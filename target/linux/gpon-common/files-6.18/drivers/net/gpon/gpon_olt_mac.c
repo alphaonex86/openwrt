@@ -213,6 +213,8 @@ static int mac_show(struct seq_file *m, void *v)
 				seq_puts(m, line);
 			if (gpon_olt_port_uni_show(&l->port, k, line, sizeof(line)))
 				seq_puts(m, line);
+			if (gpon_olt_port_wifi_show(&l->port, k, line, sizeof(line)))
+				seq_puts(m, line);
 		}
 		seq_printf(m, "link %u ploam ds %llu busy %llu drop %llu us %llu ", i, l->ds_ploam, l->ploam_busy,
 			   l->ploam_drop, l->us_ploam);
@@ -231,7 +233,7 @@ static int mac_show(struct seq_file *m, void *v)
 static ssize_t mac_write(struct file *f, const char __user *ubuf, size_t len, loff_t *off)
 {
 	struct gpon_olt_mac *mac = pde_data(file_inode(f));
-	char buf[48];
+	char buf[GPON_OLT_COMMAND_LEN];
 	int rc;
 
 	(void)off;
@@ -245,7 +247,7 @@ static ssize_t mac_write(struct file *f, const char __user *ubuf, size_t len, lo
 	rc = gpon_olt_port_command(&mac->links[0].port, buf, len, jiffies_to_msecs(jiffies));
 	spin_unlock_bh(&mac->lock);
 	if (rc)
-		pr_info("%s: setting refused (%d): %.*s\n", mac->name, rc, (int)strcspn(buf, "\n"), buf);
+		pr_info("%s: %.*s refused (%d)\n", mac->name, (int)strcspn(buf, " \n"), buf, rc);	/* the verb only: a line may hold a key */
 	return rc ? rc : (ssize_t)len;
 }
 

@@ -4,6 +4,7 @@ OLT_TABLE=${OLT_TABLE:-/proc/ponvirt_olt}
 OLT_ALARMS=${OLT_ALARMS:-/var/run/olt/alarms}
 OLT_PON_DEV=${OLT_PON_DEV:-pon0}
 OLT_BASELINE=${OLT_BASELINE:-/etc/olt/rx_baseline}
+OLT_WIFI_KEYS=${OLT_WIFI_KEYS:-/etc/olt/wifi_keys}	# "<sn> <band> <key>", root only: a key is never read back
 OLT_PORT_KEYS="max_distance_km auth vlan laser fec_ds onu_isolation"
 
 # olt_port_apply <key> <value>: one PON port setting to the PON MAC or the kernel bridge; refused: non-zero, why on stderr
@@ -40,6 +41,22 @@ olt_onu_apply() {
 		echo "add $1 vlan $2: refused by the PON MAC (a serial not 4 letters + 8 hex digits, a VLAN over 4094, or no free ONU-ID)" >&2
 		return 1
 	}
+}
+
+# olt_onu_wifi <sn> <band> <enabled> <key> <ssid> | olt_onu_wifi <sn> <band> clear: the main SSID of band 0 (2.4 GHz)
+# or 1 (5 GHz) of an ONU, WPA2-PSK, sent over OMCI; clear leaves the band to the ONU
+olt_onu_wifi() {
+	local line="wifi $1 $2 $3"
+	[ "$3" = clear ] || line="$line $4 $5"
+	echo "$line" 2>/dev/null > "$OLT_TABLE" || {
+		echo "wifi $1 band $2: refused by the PON MAC (band 0 or 1, a key of 8..24 characters without spaces, an SSID of 1..24 printable characters, a serial it heard)" >&2
+		return 1
+	}
+}
+
+# olt_wifi_key <sn> <band>: the stored key, else nothing
+olt_wifi_key() {
+	[ -r "$OLT_WIFI_KEYS" ] && sed -n "s/^$1 $2 //p" "$OLT_WIFI_KEYS"
 }
 
 # olt_onu_delete <sn>: withdraws the serial's authorization; it falls back to the autofind table

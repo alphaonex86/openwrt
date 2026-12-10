@@ -247,9 +247,68 @@ static unsigned int words(char *line, char **w, unsigned int max)
 	}
 }
 
+/* -> the next space-separated word of *@p, *@p moved past it and one separator */
+static char *next_word(char **p)
+{
+	char *w;
+
+	while (**p == ' ')
+		(*p)++;
+	w = *p;
+	while (**p && **p != ' ')
+		(*p)++;
+	if (**p)
+		*(*p)++ = 0;
+	return w;
+}
+
+/* @s: @min..@max characters, each printable ASCII from @lo */
+static bool printable(const char *s, size_t min, size_t max, char lo)
+{
+	size_t n = strlen(s), i;
+
+	for (i = 0; i < n; i++)
+		if (s[i] < lo || s[i] > '~')
+			return false;
+	return n >= min && n <= max;
+}
+
+/* "wifi <SN> <band> clear" | "wifi <SN> <band> <0|1> <key> <ssid to the end of the line>" */
+static int wifi_command(struct gpon_olt_port *port, char *p, u32 now_ms)
+{
+	struct gpon_olt_wifi wifi = { 0 };
+	unsigned int band, on;
+	char *sn_word, *band_word, *on_word, *key;
+	u8 sn[8];
+	int slot;
+
+	sn_word = next_word(&p);
+	band_word = next_word(&p);
+	on_word = next_word(&p);
+	if (gpon_sn_parse(sn_word, sn) || number(band_word, GPON_OLT_WIFI_BANDS - 1, &band))
+		return -EINVAL;
+	if (strcmp(on_word, "clear")) {
+		key = next_word(&p);
+		if (number(on_word, 1, &on) || !printable(key, 8, GPON_OLT_WIFI_LEN, '!') ||
+		    !printable(p, 1, GPON_OLT_WIFI_LEN, ' '))
+			return -EINVAL;
+		memcpy(wifi.ssid, p, strlen(p));	/* both checked to fit, after the zeroed end */
+		memcpy(wifi.key, key, strlen(key));
+		wifi.enabled = on;
+	} else if (*p) {
+		return -EINVAL;
+	}
+	slot = slot_of_sn(port, sn);
+	if (slot < 0)
+		return slot;
+	gpon_olt_omci_wifi(&port->eng[slot], band, &wifi);
+	gpon_olt_omci_tick(&port->eng[slot], now_ms);	/* an online ONU gets it now */
+	return 0;
+}
+
 int gpon_olt_port_command(struct gpon_olt_port *port, const char *line, size_t len, u32 now_ms)
 {
-	char buf[48], *w[3];
+	char buf[GPON_OLT_COMMAND_LEN], *w[3];
 	unsigned int n, value;
 	u8 sn[8];
 
@@ -257,6 +316,9 @@ int gpon_olt_port_command(struct gpon_olt_port *port, const char *line, size_t l
 		return -EINVAL;
 	memcpy(buf, line, len);
 	buf[len] = 0;
+	buf[strcspn(buf, "\n")] = 0;
+	if (!strncmp(buf, "wifi ", 5))
+		return wifi_command(port, buf + 5, now_ms);
 	n = words(buf, w, 3);
 	if (n == 3 && !strcmp(w[0], "set"))
 		return number(w[2], 0xffff, &value) ? -EINVAL : gpon_olt_port_set(port, w[1], value);
@@ -452,6 +514,24 @@ int gpon_olt_port_uni_show(const struct gpon_olt_port *port, unsigned int slot, 
 			n += scnprintf(buf + n, size - n, "uni %u %u admin %d oper %d config %d\n", gpon_olt_onu_id(slot),
 				       e->mib[i].inst, mib_byte(e, e->mib[i].inst, 5), mib_byte(e, e->mib[i].inst, 6),
 				       mib_byte(e, e->mib[i].inst, 7));
+	return n;
+}
+
+int gpon_olt_port_wifi_show(const struct gpon_olt_port *port, unsigned int slot, char *buf, size_t size)
+{
+	const struct gpon_olt_omci *e;
+	unsigned int b;
+	int n = 0;
+
+	if (slot >= port->n_eng || !port->pon.onu[slot].used)
+		return 0;
+	e = &port->eng[slot];
+	for (b = 0; b < GPON_OLT_WIFI_BANDS; b++)
+		if (e->prof.wifi[b].ssid[0])
+			n += scnprintf(buf + n, size - n, "wifi %u %u enabled %u state %s why %s ssid %s\n",
+				       gpon_olt_onu_id(slot), b, e->prof.wifi[b].enabled,
+				       e->wifi_due ? "pending" : gpon_olt_check_name(e->wifi),
+				       gpon_olt_why_name(e->wifi_fail.why), e->prof.wifi[b].ssid);
 	return n;
 }
 

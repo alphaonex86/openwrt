@@ -374,6 +374,8 @@ static int pvo_show(struct seq_file *m, void *v)
 			seq_puts(m, line);
 		if (gpon_olt_port_uni_show(&pvo->port, i, line, sizeof(line)))
 			seq_puts(m, line);
+		if (gpon_olt_port_wifi_show(&pvo->port, i, line, sizeof(line)))
+			seq_puts(m, line);
 	}
 	/* the devices behind each ONU, learned from its upstream frames */
 	for (i = 0; i < PVO_MACS; i++)
@@ -387,7 +389,7 @@ static int pvo_show(struct seq_file *m, void *v)
 /* a write is one "set <key> <value>" line: gpon_olt_port_command */
 static ssize_t pvo_write(struct file *f, const char __user *ubuf, size_t len, loff_t *off)
 {
-	char buf[48];
+	char buf[GPON_OLT_COMMAND_LEN];
 	int rc;
 
 	if (len >= sizeof(buf))
@@ -398,7 +400,7 @@ static ssize_t pvo_write(struct file *f, const char __user *ubuf, size_t len, lo
 	rc = gpon_olt_port_command(&pvo->port, buf, len, pvo_now());
 	spin_unlock_bh(&pvo->lock);
 	if (rc)
-		pr_info("ponvirt_olt: setting refused (%d): %.*s\n", rc, (int)strcspn(buf, "\n"), buf);
+		pr_info("ponvirt_olt: %.*s refused (%d)\n", (int)strcspn(buf, " \n"), buf, rc);	/* the verb only: a line may hold a key */
 	return rc ? rc : (ssize_t)len;
 }
 

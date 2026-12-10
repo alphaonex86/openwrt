@@ -7,10 +7,17 @@ USE_PROCD=1
 . /lib/functions/olt.sh
 
 apply_onu() {
-	local sn vlan err
+	local sn vlan err band ssid enabled
 	config_get sn "$1" sn
 	config_get vlan "$1" vlan 0
 	err=$(olt_onu_apply "$sn" "$vlan" 2>&1) || logger -t olt-port -p daemon.err "$err"
+	for band in 0 1; do
+		config_get ssid "$1" "wifi${band}_ssid"
+		[ -n "$ssid" ] || continue
+		config_get enabled "$1" "wifi${band}_enabled" 1
+		err=$(olt_onu_wifi "$sn" "$band" "$enabled" "$(olt_wifi_key "$sn" "$band")" "$ssid" 2>&1) ||
+			logger -t olt-port -p daemon.err "$err"
+	done
 }
 
 start_service() {

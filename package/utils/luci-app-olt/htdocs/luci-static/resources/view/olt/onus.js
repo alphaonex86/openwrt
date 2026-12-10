@@ -13,6 +13,7 @@ var callPortSet = rpc.declare({ object: 'olt', method: 'port_set', params: [ 'ke
 var callAutofind = rpc.declare({ object: 'olt', method: 'autofind' });
 var callOnuAdd = rpc.declare({ object: 'olt', method: 'onu_add', params: [ 'sn', 'vlan', 'name', 'nap' ] });
 var callOnuDelete = rpc.declare({ object: 'olt', method: 'onu_delete', params: [ 'sn' ] });
+var callOnuWifiSet = rpc.declare({ object: 'olt', method: 'onu_wifi_set', params: [ 'sn', 'band', 'ssid', 'key', 'enabled' ] });
 
 /* the PON port settings (OLT-MANAGEMENT.md): key, label, the values offered */
 var SETTINGS = [
@@ -33,8 +34,7 @@ var FIELDS = [
 	[ 'equipment_id', _('Equipment ID') ], [ 'last_up', _('Last up') ], [ 'last_down', _('Last down') ],
 	[ 'last_down_cause', _('Last down cause') ], [ 'ups', _('Times up') ], [ 'losses', _('Times lost') ],
 	[ 'omci_tx', _('OMCI sent') ], [ 'omci_rx', _('OMCI received') ], [ 'fail', _('Last failure') ],
-	[ 'rtd', _('Round trip (bits)') ], [ 'eqd', _('Equalisation delay (bits)') ], [ 'ssid', _('SSID') ],
-	[ 'band', _('Band') ], [ 'channel', _('Channel') ]
+	[ 'rtd', _('Round trip (bits)') ], [ 'eqd', _('Equalisation delay (bits)') ]
 ];
 
 function text(key, value) {
@@ -87,16 +87,48 @@ function signalIcon(dbm) {
 		E('img', { 'src': L.resource('icons/%s.png').format(icon) }), ' %d dBm'.format(dbm) ]);
 }
 
-function wifiTab(wifi) {
-	if (!wifi)
-		return E('em', {}, _('This ONU reports no WiFi to the OLT'));
+var BANDS = [ '2.4 GHz', '5 GHz' ];
+
+/* the main SSID of each band the OLT manages (OMCI), editable; the key is write-only */
+function wifiTab(onu) {
+	var wifi = onu.wifi || [], clients = [];
+	var rows = BANDS.map(function(name, band) {
+		var w = wifi.filter(function(x) { return x.band == band; })[0];
+		if (w && w.clients)
+			clients = clients.concat(w.clients);
+		return [ name, w ? w.ssid : E('em', {}, _('as the ONU has it')), w ? (w.enabled ? _('yes') : _('no')) : '-',
+			w ? w.state + (w.why ? ' (' + w.why + ')' : '') : '-',
+			E('button', { 'class': 'btn cbi-button-action', 'click': function() { editWifi(onu, band, w); } }, _('Edit')) ];
+	});
 	return E('div', {}, [
-		kvTable(wifi, [ 'ssid', 'band', 'channel' ]),
+		rowsTable([ _('Band'), _('SSID'), _('Enabled'), _('Sent to the ONU'), '' ], rows, ''),
 		E('h4', {}, _('Associated Stations')),
-		rowsTable([ _('MAC address'), _('Host'), _('Signal'), _('RX Rate / TX Rate') ], (wifi.clients || []).map(function(c) {
+		rowsTable([ _('MAC address'), _('Host'), _('Signal'), _('RX Rate / TX Rate') ], clients.map(function(c) {
 			return [ c.mac, c.host || '-', c.signal_dbm != null ? signalIcon(c.signal_dbm) : '-',
 				c.rx_mbps != null ? '%d / %d Mbit/s'.format(c.rx_mbps, c.tx_mbps) : '-' ];
-		}), _('No information available'))
+		}), _('The ONU reports no WiFi client list over OMCI: its devices are in the Devices tab'))
+	]);
+}
+
+function editWifi(onu, band, w) {
+	var ssid = E('input', { 'class': 'cbi-input-text', 'maxlength': 24, 'value': w ? w.ssid : '' });
+	var key = E('input', { 'class': 'cbi-input-password', 'type': 'password', 'maxlength': 24,
+		'placeholder': w ? _('unchanged') : _('8 to 24 characters') });
+	var on = E('input', { 'type': 'checkbox', 'checked': !w || w.enabled ? '' : null });
+	var row = function(title, input) {
+		return E('tr', { 'class': 'tr' }, [ E('td', { 'class': 'td left', 'width': '33%' }, title), E('td', { 'class': 'td left' }, input) ]);
+	};
+	ui.showModal(_('ONU %s WiFi %s').format(onu.sn, BANDS[band]), [
+		E('table', { 'class': 'table' }, [ row(_('SSID'), ssid), row(_('Key (WPA2)'), key), row(_('Enabled'), on) ]),
+		E('div', { 'class': 'right' }, [
+			E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Cancel')),
+			E('button', { 'class': 'btn cbi-button-remove', 'click': function() {
+				callOnuWifiSet(onu.sn, band, '', '', false).then(notify);
+			} }, _('Leave to the ONU')),
+			E('button', { 'class': 'btn cbi-button-positive', 'click': function() {
+				callOnuWifiSet(onu.sn, band, ssid.value, key.value, on.checked).then(notify);
+			} }, _('Save'))
+		])
 	]);
 }
 
@@ -111,7 +143,7 @@ function tabContent(onu, tab, alarms) {
 				u.speed_mbps ? '%d Mbit/s %s'.format(u.speed_mbps, u.duplex) : '-' ];
 		}), _('This ONU reported no Ethernet port'));
 	case 'wifi':
-		return wifiTab(onu.wifi);
+		return wifiTab(onu);
 	case 'devices':
 		return rowsTable([ _('MAC address'), _('Last seen') ], (onu.devices || []).map(function(d) {
 			return [ d.mac, _('%ds ago').format(d.age_s) ];

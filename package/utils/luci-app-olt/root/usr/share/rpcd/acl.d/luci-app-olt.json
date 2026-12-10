@@ -4,6 +4,7 @@
 		"read": {
 			"ubus": {
 				"olt": [
+					"ports",
 					"onus",
 					"onu",
 					"alarms",

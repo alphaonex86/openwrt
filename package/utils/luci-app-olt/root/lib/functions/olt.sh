@@ -3,11 +3,27 @@
 OLT_TABLE=${OLT_TABLE:-/proc/ponvirt_olt}
 OLT_ALARMS=${OLT_ALARMS:-/var/run/olt/alarms}
 OLT_PON_DEV=${OLT_PON_DEV:-pon0}
+# the PON ports are UCI config pon sections (pon1, pon2...), each with its PON MAC table and bridge port (options
+# table, dev); pon1 defaults to the two above
+OLT_TABLE0=$OLT_TABLE OLT_PON_DEV0=$OLT_PON_DEV
 OLT_BASELINE=${OLT_BASELINE:-/etc/olt/rx_baseline}
 OLT_WIFI_KEYS=${OLT_WIFI_KEYS:-/etc/olt/wifi_keys}	# "<sn> <band> <key>", root only: a key is never read back
 OLT_PORT_KEYS="max_distance_km auth vlan laser fec_ds onu_isolation"
 
-# olt_port_apply <key> <value>: one PON port setting to the PON MAC or the kernel bridge; refused: non-zero, why on stderr
+# olt_ports: the PON ports, pon1 first
+olt_ports() {
+	echo pon1
+	uci -q show olt | sed -n 's/^olt\.\([A-Za-z0-9_]*\)=pon$/\1/p' | grep -vx pon1
+}
+
+# olt_use_port <port>: points OLT_TABLE and OLT_PON_DEV at one PON port; not a port: non-zero
+olt_use_port() {
+	[ "$1" = pon1 ] || [ "$(uci -q get "olt.$1")" = pon ] || return 1
+	OLT_TABLE=$(uci -q get "olt.$1.table") || OLT_TABLE=$OLT_TABLE0
+	OLT_PON_DEV=$(uci -q get "olt.$1.dev") || OLT_PON_DEV=$OLT_PON_DEV0
+}
+
+# olt_port_apply <key> <value>: one setting of the port olt_use_port chose to the PON MAC or the kernel bridge; refused: non-zero, why on stderr
 olt_port_apply() {
 	case "$1" in
 	auth)

@@ -1,15 +1,17 @@
 #!/bin/sh /etc/rc.common
 # SPDX-License-Identifier: GPL-2.0-or-later
-# UCI olt.pon1, the PON port settings, and every added ONU (config onu), applied at boot and again when interface olt comes up (its bridge port resets)
+# UCI config pon, each PON port's settings, and every added ONU (config onu), applied at boot and again when interface olt comes up (its bridge port resets)
 START=96
 USE_PROCD=1
 
 . /lib/functions/olt.sh
 
 apply_onu() {
-	local sn vlan err band ssid enabled
+	local sn vlan err band ssid enabled port
 	config_get sn "$1" sn
 	config_get vlan "$1" vlan 0
+	config_get port "$1" port pon1
+	olt_use_port "$port" || { logger -t olt-port -p daemon.err "$sn: '$port' is not a PON port"; return 0; }
 	err=$(olt_onu_apply "$sn" "$vlan" 2>&1) || logger -t olt-port -p daemon.err "$err"
 	for band in 0 1; do
 		config_get ssid "$1" "wifi${band}_ssid"
@@ -21,10 +23,13 @@ apply_onu() {
 }
 
 start_service() {
-	local key value err
-	for key in $OLT_PORT_KEYS; do
-		value=$(uci -q get "olt.pon1.$key") || continue
-		err=$(olt_port_apply "$key" "$value" 2>&1) || logger -t olt-port -p daemon.err "$err"
+	local port key value err
+	for port in $(olt_ports); do
+		olt_use_port "$port" || continue
+		for key in $OLT_PORT_KEYS; do
+			value=$(uci -q get "olt.$port.$key") || continue
+			err=$(olt_port_apply "$key" "$value" 2>&1) || logger -t olt-port -p daemon.err "$port: $err"
+		done
 	done
 	config_load olt
 	config_foreach apply_onu onu

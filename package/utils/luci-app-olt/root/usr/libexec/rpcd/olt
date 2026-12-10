@@ -111,16 +111,77 @@ no_table() {
 	exit 0
 }
 
+# one PON port's row: its wire and counters, its settings ("pon <key> <value>...", "-": a control this PON MAC lacks,
+# left out), the bridge, and its ONUs: total, online, the weakest OLT RX among those online
+port_object() {
+	set -- $(grep '^wire ' "$TABLE")
+	[ $# -gt 0 ] && port_fields "$@"
+	set -- $(grep '^pon ' "$TABLE")
+	[ $# -gt 0 ] && shift
+	while [ $# -ge 2 ]; do
+		case "$2" in
+		-) ;;
+		*[!0-9]*) json_add_string "$1" "$2" ;;
+		*) json_add_int "$1" "$2" ;;
+		esac
+		shift 2
+	done
+	hairpin=$(cat "/sys/class/net/$OLT_PON_DEV/brport/hairpin_mode" 2>/dev/null) &&
+		json_add_int onu_isolation $((1 - hairpin))
+	# what the uplink sees of each ONU's C-VLAN: an unfiltered bridge passes it tagged as it is
+	case $(cat "/sys/class/net/$OLT_PON_DEV/brport/bridge/bridge/vlan_filtering" 2>/dev/null) in
+	0) json_add_string uplink_vlan transparent ;;
+	1) json_add_string uplink_vlan filtered ;;
+	esac
+	set -- $(awk '$1 == "onu" && !($5 == "link" && $6 == "autofind") { n++; on = 0; rx = ""
+		for (i = 3; i < NF; i++) { if ($i == "online" && $(i + 1) == "1") on = 1; if ($i == "olt_rx_dbm" && $(i + 1) != "-") rx = $(i + 1) }
+		if (on) { o++; if (rx != "" && (w == "" || rx + 0 < w + 0)) w = rx } }
+		END { printf "%d %d %s\n", n, o, (w == "" ? "-" : w) }' "$TABLE")
+	json_add_int onus "$1"
+	json_add_int online "$2"
+	[ "$3" = - ] || json_add_string worst_olt_rx_dbm "$3"
+}
+
 case "$1" in
 list)
-	echo '{ "onus": {}, "onu": { "id": 1 }, "alarms": {}, "port": {}, "port_set": { "key": "", "value": "" },' \
-		'"autofind": {}, "onu_add": { "sn": "", "vlan": 0, "name": "", "nap": "" },' \
-		'"onu_set": { "sn": "", "vlan": 0, "name": "", "nap": "" }, "onu_delete": { "sn": "" },' \
-		'"onu_wifi_set": { "sn": "", "band": 0, "ssid": "", "key": "", "enabled": true } }'
+	# "port": one PON port of UCI config pon (absent: pon1); ports lists them all
+	echo '{ "ports": {}, "onus": {}, "onu": { "port": "", "id": 1 }, "alarms": {}, "port": { "port": "" },' \
+		'"port_set": { "port": "", "key": "", "value": "" }, "autofind": { "port": "" },' \
+		'"onu_add": { "port": "", "sn": "", "vlan": 0, "name": "", "nap": "" },' \
+		'"onu_set": { "port": "", "sn": "", "vlan": 0, "name": "", "nap": "" }, "onu_delete": { "port": "", "sn": "" },' \
+		'"onu_wifi_set": { "port": "", "sn": "", "band": 0, "ssid": "", "key": "", "enabled": true } }'
 	;;
 call)
+	read -r input
+	json_load "$input"
+	json_get_var port port
+	port=${port:-pon1}
+	if ! olt_use_port "$port"; then
+		json_init
+		json_add_string error "'$port' is not a PON port (UCI config pon)"
+		json_dump
+		exit 0
+	fi
+	TABLE=$OLT_TABLE
 	[ -r "$TABLE" ] || no_table
 	case "$2" in
+	ports)
+		json_init
+		json_add_array ports
+		for port in $(olt_ports); do
+			olt_use_port "$port" && TABLE=$OLT_TABLE || TABLE=
+			json_add_object
+			json_add_string port "$port"
+			if [ -r "$TABLE" ]; then
+				port_object
+			else
+				json_add_string error "no PON MAC table: ${TABLE:-none} is missing"
+			fi
+			json_close_object
+		done
+		json_close_array
+		json_dump
+		;;
 	alarms)
 		# the standing alarms of olt-alarms: "<onu> <alarm> <since> <value>"
 		json_init
@@ -141,38 +202,19 @@ call)
 		json_dump
 		;;
 	port)
-		# the "pon <key> <value>..." settings line ("-": a control this PON MAC lacks, left out), the counters, the bridge
 		json_init
-		port_fields $(grep '^wire ' "$TABLE")
-		set -- $(grep '^pon ' "$TABLE")
-		[ $# -gt 0 ] && shift
-		while [ $# -ge 2 ]; do
-			case "$2" in
-			-) ;;
-			*[!0-9]*) json_add_string "$1" "$2" ;;
-			*) json_add_int "$1" "$2" ;;
-			esac
-			shift 2
-		done
-		hairpin=$(cat "/sys/class/net/$OLT_PON_DEV/brport/hairpin_mode" 2>/dev/null) &&
-			json_add_int onu_isolation $((1 - hairpin))
-		# what the uplink sees of each ONU's C-VLAN: an unfiltered bridge passes it tagged as it is
-		case $(cat "/sys/class/net/$OLT_PON_DEV/brport/bridge/bridge/vlan_filtering" 2>/dev/null) in
-		0) json_add_string uplink_vlan transparent ;;
-		1) json_add_string uplink_vlan filtered ;;
-		esac
+		json_add_string port "$port"
+		port_object
 		json_dump
 		;;
 	port_set)
-		# applied first, then kept in UCI olt.pon1 for the next boot (/etc/init.d/olt-port)
-		read -r input
-		json_load "$input"
+		# applied first, then kept in UCI olt.<port> for the next boot (/etc/init.d/olt-port)
 		json_get_var key key
 		json_get_var value value
 		json_init
 		if err=$(olt_port_apply "$key" "$value" 2>&1); then
-			uci -q get olt.pon1 >/dev/null || uci set olt.pon1=pon
-			if uci set "olt.pon1.$key=$value" && uci commit olt; then
+			uci -q get "olt.$port" >/dev/null || uci set "olt.$port=pon"
+			if uci set "olt.$port.$key=$value" && uci commit olt; then
 				json_add_boolean ok 1
 			else
 				json_add_string error "$key applied, but not saved in /etc/config/olt"
@@ -200,8 +242,6 @@ call)
 	onu_add|onu_set)
 		# onu_add authorizes a serial (vlan: the port's auto-add VLAN when absent); onu_set changes an added
 		# ONU's VLAN or tags; both kept in UCI config onu 'onu_<SN>' for the next boot (/etc/init.d/olt-port)
-		read -r input
-		json_load "$input"
 		json_get_var sn sn
 		json_get_var vlan vlan
 		json_get_var name name
@@ -218,7 +258,7 @@ call)
 		fi
 		if [ -n "$err" ]; then
 			json_add_string error "$err"
-		elif uci set "$section=onu" && uci set "$section.sn=$sn" && uci set "$section.vlan=$vlan" &&
+		elif uci set "$section=onu" && uci set "$section.sn=$sn" && uci set "$section.port=$port" && uci set "$section.vlan=$vlan" &&
 			{ [ -z "$name" ] || uci set "$section.name=$name"; } &&
 			{ [ -z "$nap" ] || uci set "$section.nap=$nap"; } && uci commit olt; then
 			json_add_boolean ok 1
@@ -230,8 +270,6 @@ call)
 	onu_wifi_set)
 		# an added ONU's main SSID of one band (an empty ssid: left to the ONU); the key is write-only: empty keeps the
 		# stored one. Kept in UCI olt.onu_<SN>.wifi<band>_* and $OLT_WIFI_KEYS for the next boot (/etc/init.d/olt-port)
-		read -r input
-		json_load "$input"
 		json_get_var sn sn
 		json_get_var band band
 		json_get_var ssid ssid
@@ -270,8 +308,6 @@ call)
 		json_dump
 		;;
 	onu_delete)
-		read -r input
-		json_load "$input"
 		json_get_var sn sn
 		json_init
 		case "$sn" in
@@ -291,29 +327,30 @@ call)
 		json_dump
 		;;
 	onus)
+		# every PON port's ONUs, each with its port
 		json_init
-		json_add_object port
-		port_fields $(grep '^wire ' "$TABLE")
-		json_close_object
 		json_add_array onus
-		# no pipe: a piped loop runs in a subshell and its json_add calls are lost
-		while read -r line; do
-			case "$line" in onu\ *)
-				json_add_object
-				onu_fields $line
-				json_close_object
-			esac
-		done < "$TABLE"
+		for port in $(olt_ports); do
+			olt_use_port "$port" && [ -r "$OLT_TABLE" ] || continue
+			# no pipe: a piped loop runs in a subshell and its json_add calls are lost
+			while read -r line; do
+				case "$line" in onu\ *)
+					json_add_object
+					json_add_string port "$port"
+					onu_fields $line
+					json_close_object
+				esac
+			done < "$OLT_TABLE"
+		done
 		json_close_array
 		json_dump
 		;;
 	onu)
-		read -r input
-		json_load "$input"
 		json_get_var id id
 		line=$(grep "^onu ${id:-x} " "$TABLE")
 		json_init
 		if [ -n "$line" ]; then
+			json_add_string port "$port"
 			onu_fields $line
 			onu_ports "$id"
 			onu_wifi "$id"

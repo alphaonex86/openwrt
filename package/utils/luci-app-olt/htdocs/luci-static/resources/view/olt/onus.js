@@ -6,10 +6,11 @@
 
 /* The ONU list, and each ONU's view, from ubus `olt` (the source the SmartOLT management reads too). */
 var callOnus = rpc.declare({ object: 'olt', method: 'onus' });
-var callOnu = rpc.declare({ object: 'olt', method: 'onu', params: [ 'id' ] });
+var callOnu = rpc.declare({ object: 'olt', method: 'onu', params: [ 'port', 'id' ] });
 var callAlarms = rpc.declare({ object: 'olt', method: 'alarms' });
-var callPort = rpc.declare({ object: 'olt', method: 'port' });
-var callPortSet = rpc.declare({ object: 'olt', method: 'port_set', params: [ 'key', 'value' ] });
+var callPorts = rpc.declare({ object: 'olt', method: 'ports' });
+var callPort = rpc.declare({ object: 'olt', method: 'port', params: [ 'port' ] });
+var callPortSet = rpc.declare({ object: 'olt', method: 'port_set', params: [ 'port', 'key', 'value' ] });
 var callAutofind = rpc.declare({ object: 'olt', method: 'autofind' });
 var callOnuAdd = rpc.declare({ object: 'olt', method: 'onu_add', params: [ 'sn', 'vlan', 'name', 'nap' ] });
 var callOnuDelete = rpc.declare({ object: 'olt', method: 'onu_delete', params: [ 'sn' ] });
@@ -24,10 +25,10 @@ var SETTINGS = [
 	[ 'fec_ds', _('Downstream FEC'), [ '1', '0' ] ],
 	[ 'onu_isolation', _('ONU isolation'), [ '1', '0' ] ]
 ];
-var LISTED = 11;	/* the list's columns: FIELDS up to the OLT RX */
+var LISTED = 12;	/* the list's columns: FIELDS up to the OLT RX */
 
 var FIELDS = [
-	[ 'id', _('ONU ID') ], [ 'sn', _('Serial number') ], [ 'name', _('Name') ], [ 'nap', _('NAP') ], [ 'link', _('Link') ], [ 'phase', _('OMCI phase') ],
+	[ 'port', _('PON port') ], [ 'id', _('ONU ID') ], [ 'sn', _('Serial number') ], [ 'name', _('Name') ], [ 'nap', _('NAP') ], [ 'link', _('Link') ], [ 'phase', _('OMCI phase') ],
 	[ 'online', _('Online') ], [ 'distance_m', _('Distance (m)') ], [ 'uptime_s', _('Uptime') ],
 	[ 'onu_rx_dbm', _('ONU RX (dBm)') ], [ 'olt_rx_dbm', _('OLT RX (dBm)') ], [ 'onu_tx_dbm', _('ONU TX (dBm)') ],
 	[ 'vlan', _('C-VLAN') ], [ 'gem', _('GEM port') ], [ 'alloc', _('Alloc-ID') ], [ 'vendor', _('Vendor') ], [ 'version', _('Version') ],
@@ -153,8 +154,8 @@ function tabContent(onu, tab, alarms) {
 	}
 }
 
-function showOnu(id) {
-	return Promise.all([ callOnu(id), callAlarms() ]).then(function(r) {
+function showOnu(port, id) {
+	return Promise.all([ callOnu(port, id), callAlarms() ]).then(function(r) {
 		var onu = r[0], tabs;
 		if (onu.error) {
 			ui.showModal(_('ONU %d').format(id), [ E('p', {}, onu.error),
@@ -220,31 +221,51 @@ function renderAutofind(found) {
 	}));
 }
 
-function setPort(box, key, value) {
-	return callPortSet(key, value).then(function(r) {
-		if (r.error)
-			ui.addNotification(null, E('p', {}, r.error), 'danger');
-		return callPort();
-	}).then(function(port) {
-		box.replaceChildren(renderPort(box, port));
-	});
+/* one row per PON port, like the G01's PON list; its settings open in a modal */
+function renderPorts(ports) {
+	return rowsTable([ _('PON port'), _('Wire'), _('Laser'), _('ONUs online / total'), _('Weakest OLT RX (dBm)'),
+		_('Frames up / down / dropped'), '' ], (ports || []).map(function(p) {
+		if (p.error)
+			return [ p.port, E('em', {}, p.error), '-', '-', '-', '-', '' ];
+		return [ p.port, p.wire || '-', p.laser == null ? '-' : (p.laser ? _('on') : _('off')),
+			'%d / %d'.format(p.online || 0, p.onus || 0), p.worst_olt_rx_dbm || '-',
+			'%d / %d / %d'.format(p.us_frames || 0, p.ds_frames || 0, p.dropped || 0),
+			E('button', { 'class': 'btn cbi-button-edit', 'click': function() { editPort(p.port); } }, _('Edit')) ];
+	}), _('No PON port'));
 }
 
-/* one select per setting; a control this PON MAC lacks is said so, never offered */
-function renderPort(box, port) {
+/* one select per setting, applied on change; a control this PON MAC lacks is said so, never offered */
+function editPort(name) {
+	var body = E('div', {}, E('em', { 'class': 'spinning' }, _('Loading')));
+	var refresh = function() {
+		return callPort(name).then(function(port) { body.replaceChildren(portSettings(name, port, refresh)); });
+	};
+	ui.showModal(_('PON port %s').format(name), [ body,
+		E('div', { 'class': 'right' }, E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Close'))) ]);
+	refresh();
+}
+
+function portSettings(name, port, refresh) {
 	if (port.error)
 		return E('p', { 'class': 'alert-message warning' }, port.error);
+	var set = function(key, value) {
+		return callPortSet(name, key, value).then(function(r) {
+			if (r.error)
+				ui.addNotification(null, E('p', {}, r.error), 'danger');
+			return refresh();
+		});
+	};
 	return E('table', { 'class': 'table' }, SETTINGS.map(function(s) {
 		var cur = port[s[0]], cell;
 		if (cur == null)
 			cell = E('em', {}, _('not available on this PON MAC'));
 		else if (!s[2])
 			cell = E('input', { 'class': 'cbi-input-text', 'value': String(cur), 'change': function(ev) {
-				setPort(box, s[0], ev.target.value.trim());
+				set(s[0], ev.target.value.trim());
 			} });
 		else
 			cell = E('select', { 'class': 'cbi-input-select', 'change': function(ev) {
-				setPort(box, s[0], ev.target.value);
+				set(s[0], ev.target.value);
 			} }, s[2].map(function(v) {
 				var o = E('option', { 'value': v }, v);
 				o.selected = String(cur) == v;
@@ -271,10 +292,10 @@ function renderAlarms(alarms) {
 function render(data, alarms, found) {
 	if (data.error)
 		return E('p', { 'class': 'alert-message warning' }, data.error);
-	var port = data.port || {}, onus = data.onus || [];
+	var onus = data.onus || [];
 	var rows = onus.map(function(onu) {
 		return FIELDS.slice(0, LISTED).map(function(f) { return text(f[0], onu[f[0]]); }).concat([
-			E('button', { 'class': 'btn cbi-button', 'click': ui.createHandlerFn(this, showOnu, onu.id) }, _('View'))
+			E('button', { 'class': 'btn cbi-button', 'click': ui.createHandlerFn(this, showOnu, onu.port, onu.id) }, _('View'))
 		]);
 	});
 	var table = E('table', { 'class': 'table' }, [
@@ -284,9 +305,6 @@ function render(data, alarms, found) {
 	]);
 	cbi_update_table(table, rows, E('em', {}, _('No ONU on the PON port')));
 	return E('div', {}, [
-		E('p', {}, _('PON port on %s: %d ONU(s), %d online; frames up %d, down %d, dropped %d').format(
-			port.wire || '?', onus.length, onus.filter(function(o) { return o.online; }).length,
-			port.us_frames || 0, port.ds_frames || 0, port.dropped || 0)),
 		E('h3', {}, _('Alarms')), renderAlarms(alarms && alarms.alarms),
 		table,
 		E('h3', {}, _('Autofind')), renderAutofind(found)
@@ -295,19 +313,19 @@ function render(data, alarms, found) {
 
 return view.extend({
 	load: function() {
-		return Promise.all([ callOnus(), callAlarms(), callPort(), callAutofind() ]);
+		return Promise.all([ callOnus(), callAlarms(), callPorts(), callAutofind() ]);
 	},
 
 	render: function(data) {
 		var box = E('div', {}, render(data[0], data[1], data[3]));
-		var portBox = E('div', {});
-		portBox.appendChild(renderPort(portBox, data[2]));
+		var portBox = E('div', {}, renderPorts(data[2].ports));
 		poll.add(function() {
-			return Promise.all([ callOnus(), callAlarms(), callAutofind() ]).then(function(fresh) {
+			return Promise.all([ callOnus(), callAlarms(), callAutofind(), callPorts() ]).then(function(fresh) {
 				box.replaceChildren(render(fresh[0], fresh[1], fresh[2]));
+				portBox.replaceChildren(renderPorts(fresh[3].ports));
 			});
 		}, 5);
-		return E('div', { 'class': 'cbi-map' }, [ E('h2', {}, _('PON port')), portBox, E('h2', {}, _('ONUs')), box ]);
+		return E('div', { 'class': 'cbi-map' }, [ E('h2', {}, _('PON ports')), portBox, E('h2', {}, _('ONUs')), box ]);
 	},
 
 	handleSave: null,

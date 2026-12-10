@@ -5,7 +5,8 @@
  * port, so the L3 engine routes its downstream flows; the row is given back when the bridge deletes the entry
  * (hostapd does at disassoc; ageing) or moves it onto the engine's port. Such a routed frame reaches the CPU through
  * the WAN port, already rewritten; it is handed to the bridge once conntrack proves it belongs to a flow we offloaded
- * (no descriptor bit tells it from a frame of the fibre). Anything else is left to the WAN netdev.
+ * (no descriptor bit tells it from a frame of the fibre), straight to the bridge port holding the host, as the engine
+ * would have: the bridge's own forward is not paid per frame. Anything else is left to the WAN netdev.
  */
 #ifndef ETH_CPU_HOST_H
 #define ETH_CPU_HOST_H
@@ -25,6 +26,18 @@
 struct eth_cpu_host_proven {
 	struct eth_l4_tuple	t;
 	unsigned long		until;
+	int			port;	/* ifindex of the bridge port holding its host, 0: unknown */
+	u32			gen;	/* of the port table it was read from */
+};
+
+/* host MAC -> the bridge port the FDB put it on; replaced whole by the ordered work, read under RCU */
+struct eth_cpu_host_ports {
+	struct rcu_head	rcu;
+	unsigned int	n;
+	struct {
+		u8	mac[ETH_ALEN];
+		int	ifindex;
+	} e[];
 };
 
 struct eth_cpu_host_ops {
@@ -41,6 +54,8 @@ struct eth_cpu_host {
 	struct eth_l2_taken	*row;		/* grown 8 by 8, touched only by the ordered work */
 	unsigned int		n;
 	int			br;		/* the bridge's ifindex, 0 before the first host */
+	struct eth_cpu_host_ports __rcu *ports;
+	u32			ports_gen;	/* bumped at each ports change: a proven flow reads its port again */
 	u32			hash_seed;	/* of a routed frame's skb->hash */
 	u32			fwd, miss, drop, err, proved;	/* proved: conntrack lookups */
 	struct eth_cpu_host_proven proven[ETH_CPU_HOST_PROVEN];	/* touched only by the RX poll */
@@ -55,7 +70,7 @@ struct eth_cpu_host {
 struct eth_cpu_host_ev {
 	struct work_struct	work;
 	struct eth_cpu_host	*h;
-	int			br;
+	int			br, port;
 	bool			present;
 	u8			mac[ETH_ALEN];
 };
@@ -93,12 +108,51 @@ static inline int eth_cpu_host_set(struct eth_cpu_host *h, const u8 *mac, bool p
 	return ret;
 }
 
+/* The ordered work only: copy on write, sized to the hosts present. */
+static inline int eth_cpu_host_port_set(struct eth_cpu_host *h, const u8 *mac, int ifindex)
+{
+	struct eth_cpu_host_ports *old = rcu_dereference_protected(h->ports, true), *new;
+	unsigned int i, n = 0;
+
+	new = kmalloc(struct_size(new, e, (old ? old->n : 0) + 1), GFP_KERNEL);
+	if (!new)
+		return -ENOMEM;
+	for (i = 0; old && i < old->n; i++)
+		if (!ether_addr_equal(old->e[i].mac, mac))
+			new->e[n++] = old->e[i];
+	if (ifindex) {
+		ether_addr_copy(new->e[n].mac, mac);
+		new->e[n++].ifindex = ifindex;
+	}
+	new->n = n;
+	rcu_assign_pointer(h->ports, new);
+	WRITE_ONCE(h->ports_gen, h->ports_gen + 1);
+	if (old)
+		kfree_rcu(old, rcu);
+	return 0;
+}
+
+static inline int eth_cpu_host_port_of(struct eth_cpu_host *h, const u8 *mac)
+{
+	struct eth_cpu_host_ports *p = rcu_dereference(h->ports);
+	unsigned int i;
+
+	for (i = 0; p && i < p->n; i++)
+		if (ether_addr_equal(p->e[i].mac, mac))
+			return p->e[i].ifindex;
+	return 0;
+}
+
 static inline void eth_cpu_host_work(struct work_struct *w)
 {
 	struct eth_cpu_host_ev *ev = container_of(w, struct eth_cpu_host_ev, work);
 	struct eth_cpu_host *h = ev->h;
 	int ret = eth_cpu_host_set(h, ev->mac, ev->present);
 
+	/* Without its port a host's frames take the bridge: slower, still delivered. */
+	if (eth_cpu_host_port_set(h, ev->mac, ret || !ev->present ? 0 : ev->port))
+		pr_warn_ratelimited("eth-cpu-host: %pM: port not recorded (-ENOMEM): its frames take the bridge\n",
+				    ev->mac);
 	if (ret) {
 		h->err++;
 		pr_warn_ratelimited("eth-cpu-host: %pM %s failed (%d): its downstream stays on the CPU path\n",
@@ -137,6 +191,7 @@ static inline int eth_cpu_host_event(struct notifier_block *nb, unsigned long ev
 	INIT_WORK(&ev->work, eth_cpu_host_work);
 	ev->h = h;
 	ev->br = br->ifindex;
+	ev->port = dev->ifindex;
 	ev->present = event == SWITCHDEV_FDB_ADD_TO_DEVICE && !eth_cpu_host_engine_port(h, dev);
 	ether_addr_copy(ev->mac, fi->addr);
 	queue_work(h->wq, &ev->work);
@@ -173,15 +228,39 @@ static inline bool eth_cpu_host_offloaded(struct eth_cpu_host *h, struct net_dev
 	return offloaded;
 }
 
+/* Into the port's own transmit, as the stack would after the bridge's forward. -> NET_XMIT_*. */
+static inline int eth_cpu_host_port_xmit(struct sk_buff *skb, struct net_device *port)
+{
+	const struct net_device_ops *ops = port->netdev_ops;
+	struct netdev_queue *txq;
+	netdev_tx_t rc = NETDEV_TX_BUSY;
+	u16 q = ops->ndo_select_queue ? ops->ndo_select_queue(port, skb, NULL) : 0;
+
+	if (q >= port->real_num_tx_queues)
+		q = 0;
+	skb_set_queue_mapping(skb, q);
+	txq = netdev_get_tx_queue(port, q);
+	local_bh_disable();	/* the queue lock is taken with softirqs off everywhere else */
+	__netif_tx_lock(txq, smp_processor_id());
+	if (!netif_xmit_frozen_or_stopped(txq))
+		rc = ops->ndo_start_xmit(skb, port);
+	__netif_tx_unlock(txq);
+	local_bh_enable();
+	if (dev_xmit_complete(rc))
+		return rc == NETDEV_TX_OK ? NET_XMIT_SUCCESS : NET_XMIT_DROP;
+	kfree_skb(skb);		/* a stopped queue: the bridge would have dropped it too */
+	return NET_XMIT_DROP;
+}
+
 /* -> true: a downstream frame the engine routed to a CPU-port host (skb->data at its Ethernet header), handed to
- * the bridge. */
+ * its bridge port, or to the bridge when the port is unknown. */
 static inline bool eth_cpu_host_rx(struct eth_cpu_host *h, struct sk_buff *skb)
 {
 	int ifindex = READ_ONCE(h->br);
 	struct eth_cpu_host_proven *p;
 	struct eth_l4_tuple l4;
-	struct net_device *br;
-	u32 hash;
+	struct net_device *br, *port;
+	u32 hash, gen;
 	int rc;
 
 	if (!ifindex)
@@ -192,6 +271,7 @@ static inline bool eth_cpu_host_rx(struct eth_cpu_host *h, struct sk_buff *skb)
 		goto pass;
 	hash = jhash_3words(l4.saddr, l4.daddr, (u32)l4.sport << 16 | l4.dport, h->hash_seed ^ l4.proto);
 	p = &h->proven[hash % ETH_CPU_HOST_PROVEN];
+	gen = READ_ONCE(h->ports_gen);
 	if (!eth_l4_tuple_equal(&p->t, &l4) || !time_before(jiffies, p->until)) {
 		if (!eth_cpu_host_offloaded(h, br, &l4)) {
 			h->miss++;
@@ -199,13 +279,22 @@ static inline bool eth_cpu_host_rx(struct eth_cpu_host *h, struct sk_buff *skb)
 		}
 		p->t = l4;
 		p->until = jiffies + ETH_CPU_HOST_PROVEN_FOR;
+		p->gen = gen - 1;	/* a new proof reads its port */
 	}
-	skb->dev = br;
+	if (p->gen != gen) {
+		p->port = eth_cpu_host_port_of(h, skb->data);
+		p->gen = gen;
+	}
+	port = p->port ? dev_get_by_index_rcu(dev_net(h->lan), p->port) : NULL;
+	if (port && (!(port->flags & IFF_UP) || netdev_master_upper_dev_get_rcu(port) != br))
+		port = NULL;
+	skb->dev = port ?: br;
 	skb_reset_mac_header(skb);
 	skb->protocol = htons(ETH_P_IP);
 	/* The tuple is in hand: without it the WiFi queue dissects and siphashes every frame again. */
 	skb_set_hash(skb, hash, PKT_HASH_TYPE_L4);
-	rc = dev_queue_xmit(skb);	/* once: net_xmit_eval() evaluates its argument twice */
+	/* once: net_xmit_eval() evaluates its argument twice */
+	rc = port ? eth_cpu_host_port_xmit(skb, port) : dev_queue_xmit(skb);
 	if (net_xmit_eval(rc))
 		h->drop++;
 	else
@@ -248,6 +337,8 @@ static inline int eth_cpu_host_stop(struct eth_cpu_host *h)
 	h->wq = NULL;
 	WRITE_ONCE(h->br, 0);
 	memset(h->proven, 0, sizeof(h->proven));
+	kfree_rcu(rcu_dereference_protected(h->ports, true), rcu);
+	RCU_INIT_POINTER(h->ports, NULL);
 	for (i = 0; i < h->n; i++)
 		if (h->row[i].taken)
 			ret = h->ops->give(h->ctx, &h->row[i]) ?: ret;

@@ -1294,21 +1294,7 @@ static u8 gpon_last_ds_type;
 static bool force_laser;
 module_param(force_laser, bool, 0444);
 MODULE_PARM_DESC(force_laser, "force US laser CW on (US_CFG FS_LON) — SerDes-TX emission diagnostic");
-/* rev-A bring-up US-TX SerDes CMU/PLL + TX-LA-LDO writes (part of the stock rev-A GPON mode-set
- * analog config) that our gpon_serdes_init OMITS. */
-static unsigned int serdes_modev1_tx;	/* default 0: TESTED (COM_REG02/03/08/24/25 applied+readback-confirmed) =
-					 * NO effect on US-TX burst (OLT still "Laser out", rxsid=0) and slightly
-					 * degraded DS (CMU shared) -> the omitted ModeV1 TX SerDes regs are NOT the
-					 * gap; reverted to off. Param kept for reference. */
-module_param(serdes_modev1_tx, uint, 0444);
-MODULE_PARM_DESC(serdes_modev1_tx, "1=apply the rev-A bring-up US-TX SerDes CMU/PLL + TXLA_LDOEN writes (no effect)");
 
-/* serdes_tx_xtra: 0 (default) = ORACLE-PARITY — do NOT set the 3 SerDes-TX serializer-path bits
- * (0x220a8[5:4], 0x2281c[14], 0x22a30[8]) that the LIVE stock-ref ONU leaves clear (it ranges +
- * bursts without them). 1 = restore the old behaviour (set them) for A/B if parity regresses ranging. */
-static unsigned int serdes_tx_xtra;
-module_param(serdes_tx_xtra, uint, 0644);
-MODULE_PARM_DESC(serdes_tx_xtra, "1=set legacy SerDes-TX D2A/clk-edge bits (stock=0; default 0=match stock)");
 /* serdes_cdr_reset: replicate the stock SerDes CDR-reset behavior (SDS_ANA_COM_REG08. */
 static bool serdes_cdr_reset = true;
 module_param(serdes_cdr_reset, bool, 0644);
@@ -1343,49 +1329,7 @@ static unsigned int gpon_cdr_stuck_tries;	/* consecutive attempts THIS episode *
 static unsigned int gpon_cdr_stuck_count;	/* diag: total wedges detected */
 static unsigned int gpon_cdr_stuck_fixed;	/* diag: wedges cleared by the toggle */
 static u32 gpon_gtc_ds_sts_last;		/* diag: last raw GTC DS status seen */
-/* serdes_stock_seq: 1 = the EXACT stock rev-A bring-up ORDER (reset first then config, single reset
- * bit, D2A/sample-clock bits SET. */
-static bool serdes_stock_seq;	/* default 0 = our gpon_serdes_init (stock order tested = no improvement) */
-module_param(serdes_stock_seq, bool, 0644);
-MODULE_PARM_DESC(serdes_stock_seq, "1=stock rev-A SerDes bring-up order (gpon_serdes_init_stock); 0=our gpon_serdes_init");
 
-/* family_lib: bring the SerDes up via the clean-room luna_ponmac family library (LUNA_CHIP_9602C
- * path) instead of the inline gpon_serdes_init(). */
-static bool family_lib = true;	/* default ON: the clean-room luna_ponmac family lib is the
-				 * 9602C SerDes boot bring-up. HW-validated (O5 10/10 over two 5-boot
-				 * runs, LAN ok, WAN leases at the analog rate) = equivalent to the
-				 * inline path (its 9602C op-tables are a faithful, exact-match
-				 * translation of gpon_serdes_init). luna_gpon.family_lib=0 = legacy inline. */
-module_param(family_lib, bool, 0644);
-MODULE_PARM_DESC(family_lib, "1=bring up SerDes via luna_ponmac family lib (9602C path, default); 0=inline gpon_serdes_init");
-/* serdes_postmode_perturb: the family-lib path performs TWO US-TX serializer edges AFTER GPON mode
- * is committed that stock rev-A does NOT (DIG_1D[16] reset-B re-sync + a post-mode serdesCdr_reset
- * pulse). */
-static bool serdes_postmode_perturb;	/* default false: skip post-mode perturbations (stock rev-A) */
-module_param(serdes_postmode_perturb, bool, 0644);
-MODULE_PARM_DESC(serdes_postmode_perturb, "1=do post-GPON-mode DIG_1D resync + serdesCdr_reset (legacy); 0=skip (stock rev-A, default)");
-/* serdes_sds_cfgrst: the family-lib SerDes reset pulse used to assert BOTH CMD_SDS_CFG_RST_PS
- * (bit7) and CMD_SDS_RST_PS (bit0) */
-static bool serdes_sds_cfgrst;	/* default false = stock bit0-only SDS reset */
-module_param(serdes_sds_cfgrst, bool, 0644);
-MODULE_PARM_DESC(serdes_sds_cfgrst, "1=legacy: also pulse CMD_SDS_CFG_RST_PS bit7 in the SDS reset; 0=stock bit0-only (default, the cold-start fix)");
-/* serdes_stock_analog: drive SDS_ANA_COM REG01 (0x22584)=0x73a4 + REG11 (0x225ac) RX_FILT_CONFIG=0
- * to EXACTLY match the live-stock post-reset values. */
-static bool serdes_stock_analog = true;
-module_param(serdes_stock_analog, bool, 0644);
-MODULE_PARM_DESC(serdes_stock_analog, "1=match live-stock SDS REG01=0x73a4 + REG11 RX_FILT=0 post-reset (default, the cold-start fix); 0=legacy");
-/* serdes_analog_postreset: program the FULL analog CMU/CDR golden table (COM_REG02/03/ 08/24/25
- * charge-pump/LDO/tank + GPON_REG46 CDR) AFTER the SDS reset (stock rev-A order) instead of before
- * it. */
-static bool serdes_analog_postreset = true;
-module_param(serdes_analog_postreset, bool, 0644);
-MODULE_PARM_DESC(serdes_analog_postreset, "1=program full analog CMU/CDR table AFTER the SDS reset (stock rev-A, default, the cold-start determinism fix); 0=legacy pre-reset");
-/* serdes_cmu_settle_ms: ms to wait after forcing the 125M ref clock and BEFORE releasing
- * the SerDes interface reset-B (which latches the TX serializer phase) — lets the TX CMU PLL
- * lock first. 0 = legacy. Candidate fix for the cold-start ~50% US-TX "Laser out" metastability. */
-static unsigned int serdes_cmu_settle_ms;
-module_param(serdes_cmu_settle_ms, uint, 0644);
-MODULE_PARM_DESC(serdes_cmu_settle_ms, "ms TX-CMU-lock settle between 125M ref force and reset-B release (0=legacy default)");
 /* serdes_txpll_relock: at the O1/O2->O3 edge, re-lock the TX CMU PLL by toggling the CMU enable
  * 1->0->1, then re-sync the SerDes word FIFO pointer. */
 static bool serdes_txpll_relock = true;
@@ -1412,22 +1356,6 @@ MODULE_PARM_DESC(bosa_i2c_restore_pad, "restore SOC_IO_MODE_EN[13]=0 (optical-SD
 static bool lan_keep_open = true;
 module_param(lan_keep_open, bool, 0644);
 MODULE_PARM_DESC(lan_keep_open, "keep LAN open from boot independent of GPON/WAN state (default 1); 0=legacy O5-gated");
-/* serdes_clkgate_rstb: gate the SerDes word clock (STOP_CLK=1) across the interface
- * reset-B release and un-gate LAST, so the word divider restarts on one defined edge
- * (defeats the async-reset-on-running-divider ~50% serializer-phase coin-flip). The
- * single highest-value cold-start fix candidate (ideation rank-1 fix). 0 = legacy. */
-static bool serdes_clkgate_rstb;
-module_param(serdes_clkgate_rstb, bool, 0644);
-MODULE_PARM_DESC(serdes_clkgate_rstb, "1=clock-gated (STOP_CLK) SerDes reset-B release, un-gate last (cold-start metastability fix candidate); 0=legacy free-running");
-/* serdes_skip_rstb_dance: Live debug confirmed WSDS_DIG_1D is ALREADY 0x1c000 (interface reset-B
- * released) at mode-set entry AND that the SDS reset (CMD_SDS_RST_PS bit0) does NOT clear it. */
-static bool serdes_skip_rstb_dance;
-module_param(serdes_skip_rstb_dance, bool, 0644);
-MODULE_PARM_DESC(serdes_skip_rstb_dance, "1=skip the c2_sds_rstb DIG_1D reset-B dance (already-released; gratuitous phase-latching pulse); 0=legacy dance");
-/* serdes_minimal_analog: our golden analog table does ~145 SerDes writes */
-static bool serdes_minimal_analog;
-module_param(serdes_minimal_analog, bool, 0644);
-MODULE_PARM_DESC(serdes_minimal_analog, "1=skip the golden-table writes stock omits (dup GPON banks + FIB bodies, ~134 writes) to match stock's minimal SerDes bring-up; 0=full golden table");
 /* bosa_before_serdes: CROSS-SUBSYSTEM ORDER fix candidate (cold-start ~50% determinism). */
 static bool bosa_before_serdes;
 module_param(bosa_before_serdes, bool, 0644);
@@ -3637,335 +3565,6 @@ id_done:
 		pr_err("luna-gpon: an RTL8290B answers, but its support is not built (CONFIG_GPON_OPTIC_RTL8290B): nothing written, laser stays off\n");
 }
 
-/* One per-rate/lane analog bank of the table below: 22 registers at 4-byte stride from `base`. */
-#define SDS_ANA_RATE_BANK(base, v24, v28, v2c, v30, v38, v3c, v40, v48, v4c, v50)	\
-	{ (base) + 0x00, 0x00000f00 }, { (base) + 0x04, 0x0000b8c6 },	\
-	{ (base) + 0x08, 0x0000a112 }, { (base) + 0x0c, 0x00004280 },	\
-	{ (base) + 0x10, 0x0000f53f }, { (base) + 0x14, 0x00004fdf },	\
-	{ (base) + 0x18, 0x00000001 }, { (base) + 0x1c, 0x0000309b },	\
-	{ (base) + 0x20, 0x0000225c }, { (base) + 0x24, (v24) },	\
-	{ (base) + 0x28, (v28) }, { (base) + 0x2c, (v2c) },	\
-	{ (base) + 0x30, (v30) }, { (base) + 0x34, 0x0000121e },	\
-	{ (base) + 0x38, (v38) }, { (base) + 0x3c, (v3c) },	\
-	{ (base) + 0x40, (v40) }, { (base) + 0x44, 0x00001012 },	\
-	{ (base) + 0x48, (v48) }, { (base) + 0x4c, (v4c) },	\
-	{ (base) + 0x50, (v50) }, { (base) + 0x54, 0x0000f000 }
-
-/* One FIB (fiber optical front-end) bank: the same 17 { off, val } pairs at 4-byte-register
- * granularity from `base`. */
-#define SDS_FIB_BANK(base)							\
-	{ (base) + 0x00, 0x00001940 }, { (base) + 0x04, 0x00006109 },	\
-	{ (base) + 0x08, 0x0000e001 }, { (base) + 0x0c, 0x00003290 },	\
-	{ (base) + 0x10, 0x000001a0 }, { (base) + 0x1c, 0x00000004 },	\
-	{ (base) + 0x3c, 0x00008000 }, { (base) + 0x40, 0x00000083 },	\
-	{ (base) + 0x48, 0x00005000 }, { (base) + 0x58, 0x00000001 },	\
-	{ (base) + 0x5c, 0x00004001 }, { (base) + 0x60, 0x00000004 },	\
-	{ (base) + 0x64, 0x0000326a }, { (base) + 0x6c, 0x0000115d },	\
-	{ (base) + 0x70, 0x000033fa }, { (base) + 0x74, 0x0000e46a },	\
-	{ (base) + 0x78, 0x0000071e }
-
-/* Full SerDes analog + WSDS configuration -- the operating point an ONU runs at O5. */
-static const struct { u32 off; u32 val; } sds_analog_golden[] __initconst = {
-	/* WSDS analog front + digital RX-path config */
-	{ 0x22000, 0x00000805 }, { 0x22008, 0x0000ffff }, { 0x2201c, 0x0000ffff },
-	{ 0x22020, 0x0000ffff }, { 0x22038, 0x00000900 }, { 0x22048, 0x000000ff },
-	{ 0x22050, 0x00022300 }, { 0x22054, 0x00022310 }, { 0x22058, 0x083d0100 },
-	{ 0x22060, 0x00000fff }, { 0x22064, 0x0000cf45 }, { 0x22068, 0x00000f45 },
-	/* SDS_ANA_MISC (RX-enable force, speed-select, force-SD) */
-	{ 0x22500, 0x00000030 }, { 0x22504, 0x00000030 }, { 0x22508, 0x00003000 },
-	/* SDS_ANA_COM (CMU, RX CDR front-end, filters, bias) */
-	{ 0x22580, 0x00003400 }, { 0x22584, 0x000073a4 }, { 0x22588, 0x00006df8 },
-	{ 0x2258c, 0x00008941 }, { 0x22590, 0x00008884 }, { 0x22594, 0x0000413f },
-	{ 0x22598, 0x00004fc0 }, { 0x2259c, 0x00005682 }, { 0x225a0, 0x00000713 },
-	{ 0x225a4, 0x000002f5 }, { 0x225a8, 0x00002793 }, { 0x225ac, 0x0000b000 },
-	{ 0x225b0, 0x00004848 }, { 0x225b4, 0x000000c8 }, { 0x225bc, 0x000008f2 },
-	{ 0x225c0, 0x00001042 }, { 0x225c4, 0x0000c391 }, { 0x225c8, 0x00006a00 },
-	{ 0x225cc, 0x00006600 }, { 0x225d0, 0x0000c000 },
-	/* 0x225d8 (COM_REG22 TX_AMP/EMP) is set later, in gpon_serdes_init's TX
-	 * section, to the rev-A (ModeV1) value 0x29 (TX_AMP=0x5, TX_EMP=0x1) via
-	 * field-writes. NOT a full write here so the upper bits keep their reset
-	 * state. (Boot default 0x39/TX_AMP=0x7 over-drives.) */
-	{ 0x225dc, 0x00000418 }, { 0x225e0, 0x00008001 }, { 0x225e4, 0x0000001f },
-	{ 0x225e8, 0x000011e4 }, { 0x225ec, 0x00009422 }, { 0x225f0, 0x00008502 },
-	{ 0x225f4, 0x00000ff0 }, { 0x225f8, 0x0000000a },
-	/* SDS_ANA_GPON (GPON-rate CDR/PLL/PCM config) */
-	SDS_ANA_RATE_BANK(0x22708,
-		/* +0x24 */ 0x00001061, /* +0x28 */ 0x0000110d,
-		/* +0x2c */ 0x00004854, /* +0x30 */ 0x000080c5,
-		/* +0x38 */ 0x0000307b, /* +0x3c */ 0x00000271,
-		/* +0x40 */ 0x00000271, /* +0x48 */ 0x0000f162,
-		/* +0x4c */ 0x00003026, /* +0x50 */ 0x0000a780),
-	/* SDS_ANA_GPON additional per-rate/lane banks (the RX path selects among
-	 * these; leaving them at reset starves the active RX/SD analog).
-	 * 0x22608 repeats the 0x22708 tuning exactly; 0x22688 and 0x22788 are
-	 * the two variant tunings, and the argument labels above make the
-	 * per-bank differences readable side by side. */
-	SDS_ANA_RATE_BANK(0x22608,
-		/* +0x24 */ 0x00001061, /* +0x28 */ 0x0000110d,
-		/* +0x2c */ 0x00004854, /* +0x30 */ 0x000080c5,
-		/* +0x38 */ 0x0000307b, /* +0x3c */ 0x00000271,
-		/* +0x40 */ 0x00000271, /* +0x48 */ 0x0000f162,
-		/* +0x4c */ 0x00003026, /* +0x50 */ 0x0000a780),
-	SDS_ANA_RATE_BANK(0x22688,
-		/* +0x24 */ 0x00001062, /* +0x28 */ 0x00002000,
-		/* +0x2c */ 0x00001050, /* +0x30 */ 0x000080c1,
-		/* +0x38 */ 0x0000107b, /* +0x3c */ 0x00000280,
-		/* +0x40 */ 0x00000280, /* +0x48 */ 0x0000f862,
-		/* +0x4c */ 0x00003938, /* +0x50 */ 0x00003100),
-	SDS_ANA_RATE_BANK(0x22788,
-		/* +0x24 */ 0x00001062, /* +0x28 */ 0x00002000,
-		/* +0x2c */ 0x00004850, /* +0x30 */ 0x000080c5,
-		/* +0x38 */ 0x0000103e, /* +0x3c */ 0x00000280,
-		/* +0x40 */ 0x00000280, /* +0x48 */ 0x0000f862,
-		/* +0x4c */ 0x00003938, /* +0x50 */ 0x0000b100),
-	/* FIB (fiber optical front-end) config — 4 identical banks (one macro,
-	 * see SDS_FIB_BANK above). This block powers and configures the optical
-	 * RX/SD path; leaving it at reset keeps the optical front-end down so
-	 * the signal-detect never asserts. FIB_REG0 (bank base) carries
-	 * FP_CFG_FIB_PDOWN at bit11, cleared separately below to turn fiber
-	 * power on. */
-	SDS_FIB_BANK(0x22c00),
-	SDS_FIB_BANK(0x22c80),
-	SDS_FIB_BANK(0x22d00),
-	SDS_FIB_BANK(0x22d80),
-};
-
-/* FIB_REG0 bank bases; FP_CFG_FIB_PDOWN (bit11) cleared = fiber power on. */
-#define FIB_REG0_PDOWN		BIT(11)
-static const u32 fib_reg0_banks[] __initconst = {
-	0x22c00, 0x22c80, 0x22d00, 0x22d80,
-};
-
-/* Bring up the PON SerDes so the GPON MAC core gets its line clock and the receiver recovers the
- * downstream bitstream. */
-static int gpon_serdes_init(void)	/* not __init: re-run on re-range from gpon_cdr_reset_worker */
-{
-	int i;
-
-	/* 1. */
-	sw_field(SDS_CFG, 4, 0, SDS_MODE_OFF);
-	sw_wr(WSDS_DIG_01, 0);				/* clear force-SDS dummy   */
-	sw_field(WSDS_DIG_00, 0, 0, 0);			/* STOP_CLK = 0            */
-
-	/* 2. */
-	for (i = 0; i < ARRAY_SIZE(sds_analog_golden); i++)
-		sw_wr(SDS(sds_analog_golden[i].off), sds_analog_golden[i].val);
-	for (i = 0; i < ARRAY_SIZE(fib_reg0_banks); i++)
-		sw_wr(SDS(fib_reg0_banks[i]),
-		      sw_rd(SDS(fib_reg0_banks[i])) & ~FIB_REG0_PDOWN);
-
-	/* 3. */
-	if (serdes_sds_cfgrst)
-		sw_field(SW_SOFTWARE_RST, 7, 7, 1);	/* legacy CMD_SDS_CFG_RST_PS */
-	sw_field(SW_SOFTWARE_RST, 0, 0, 1);		/* CMD_SDS_RST_PS          */
-	mdelay(10);
-
-	/* 4. Release all datapath soft-reset-B lines and force the 125M ref clock
-	 *    (golden WSDS_DIG_00 = 0xf30), then pulse the RX/TX interface reset-B
-	 *    lines (golden WSDS_DIG_1D = 0x1c000). Re-clear FIB power-down, which the
-	 *    reset re-asserts. */
-	sw_wr(WSDS_DIG_00, WSDS_DIG00_RUN);
-	sw_field(WSDS_DIG_1D, 15, 15, 0);		/* RX interface reset-B 0  */
-	sw_field(WSDS_DIG_1D, 16, 16, 0);		/* TX interface reset-B 0  */
-	sw_field(WSDS_DIG_1D, 14, 14, 1);		/* common interface rst-B  */
-	sw_field(WSDS_DIG_1D, 15, 15, 1);		/* RX interface reset-B 1  */
-	sw_field(WSDS_DIG_1D, 16, 16, 1);		/* TX interface reset-B 1  */
-	mdelay(10);
-	/* AND THIS RE-CLEAR TOO -- it is the one that UNDOES what the SDS reset just re-asserted,
-	 * so leaving it raw kept the optical front-end powered DOWN even after step 2 was fixed. */
-	for (i = 0; i < ARRAY_SIZE(fib_reg0_banks); i++)
-		sw_wr(SDS(fib_reg0_banks[i]),
-		      sw_rd(SDS(fib_reg0_banks[i])) & ~FIB_REG0_PDOWN);
-
-	/* 5. Burst-enable output; leave optical-LOS un-forced so the real RX front-
-	 *    end drives it (a working unit reaches O5 with FRC_OPTIC_LOS=0). */
-	sw_field(WSDS_DIG_18, 12, 12, 1);		/* BEN_OE = 1              */
-	sw_field(WSDS_DIG_18, 15, 15, 0);		/* OPTIC_LOS_SEL_EPON = 0  */
-	/* Do NOT force optic_los. */
-	sw_field(WSDS_DIG_18, 14, 14, 0);		/* CFG_FRC_OPTIC_LOS = 0   */
-	sw_field(WSDS_DIG_18, 13, 13, 0);		/* CFG_FRCV_OPTIC_LOS = 0  */
-
-	/* 6. */
-	sw_field(SDS_ANA_COM_REG12, 14, 14, 0x1);	/* RX_SEL_CDR_AFEN = 1     */
-	mdelay(10);
-	sw_field(SDS_ANA_MISC_REG01, 7, 5, 0x1);	/* SPDSEL_VAL = GPON rate  */
-	sw_field(SDS_ANA_MISC_REG01, 4, 4, 0x1);	/* SPDSEL force on         */
-	sw_field(SDS_ANA_MISC_REG00, 4, 4, 0x1);	/* FRC_RX_EN_ON = 1        */
-	sw_field(SDS_ANA_MISC_REG00, 5, 5, 0x0);	/* FRC_RX_EN_VAL 0 ...     */
-	sw_field(SDS_ANA_MISC_REG00, 5, 5, 0x1);	/* ... -> 1 (start CDR)    */
-	mdelay(50);
-	sw_field(WSDS_DIG_02, 10, 10, 0x0);		/* EN_PDOWN_BEN = 0        */
-	sw_field(WSDS_DIG_03, 6, 4, 0x0);		/* CFG_TXDIS_SEL_DLY = 0: the RTL9602C
-							 * burst-mode TX-disable timing requires
-							 * 0; 0x2 mis-times the burst TX-disable
-							 * -> "Laser out". */
-	sw_field(WSDS_DIG_03, 3, 0, 0x0);		/* CFG_D2ANLOG_SEL = 0 (TX data path) */
-	/* FORCE_BEN (SDS 0x220e4) BEN_FORCE_MODE[0]=0: let the GTC framer drive the burst-enable
-	 * (laser gate). */
-	sw_field(SDS(0x220e4), 0, 0, 0x0);
-
-	/* 6a-ModeV1. */
-	if (serdes_modev1_tx) {
-		sw_wr(SDS(0x22588), 0x6df8);		/* SDS_ANA_COM_REG02 TX CMU/PLL */
-		sw_wr(SDS_ANA_COM_REG03, 0x8941);	/* SDS_ANA_COM_REG03 TX CMU (0x2258c) */
-		sw_wr(SDS_ANA_COM_REG08, 0x0713);		/* SDS_ANA_COM_REG08 */
-		sw_wr(SDS(0x225e4), 0x001f);		/* SDS_ANA_COM_REG25 */
-		sw_wr(SDS(0x225e0), 0x8001);		/* SDS_ANA_COM_REG24 REG_TXLA_LDOEN */
-		pr_info("luna-gpon: ModeV1 TX SerDes applied: COM_REG02=0x%04x 03=0x%04x 08=0x%04x 24=0x%04x 25=0x%04x\n",
-			sw_rd(SDS(0x22588)) & 0xffff, sw_rd(SDS_ANA_COM_REG03) & 0xffff,
-			sw_rd(SDS_ANA_COM_REG08) & 0xffff, sw_rd(SDS(0x225e0)) & 0xffff, sw_rd(SDS(0x225e4)) & 0xffff);
-	}
-
-	/* 6b. */
-	sw_field(SDS(0x220a8), 5, 4, serdes_tx_xtra ? 0x3 : 0x0);	/* WSDS_DIG_1E D2A interconnect (stock=0) */
-	sw_field(SDS(0x2281c), 14, 14, serdes_tx_xtra ? 0x1 : 0x0);	/* SDS_REG7 SP_CFG_NEG_CLKWR_A2D (stock=0) */
-	sw_field(SDS(0x22a30), 8, 8, serdes_tx_xtra ? 0x1 : 0x0);	/* SDS_EXT_REG12 SEP_CFG_NEG_CLKRD_D2A (stock=0) */
-
-	/* TX drive level: REG_TX_AMP=0x5, REG_TX_EMP=0x1, the rev-A drive this board requires. */
-	sw_field(SDS(0x225d8), 5, 3, 0x5);			/* SDS_ANA_COM_REG22 REG_TX_AMP = 0x5 */
-	sw_field(SDS(0x225d8), 2, 0, 0x1);			/* SDS_ANA_COM_REG22 REG_TX_EMP = 0x1 */
-
-	/* 7a. */
-	sw_field(SDS_ANA_MISC_REG02, 13, 13, 0x1);	/* signal-detect value=1   */
-	sw_field(SDS_ANA_MISC_REG02, 12, 12, 0x1);	/* force signal-detect     */
-	mdelay(10);
-
-	/* 7b. Finally select GPON mode — the very last step, with the RX fully armed
-	 *     (CFG_SDS_MODE switches to GPON only here). */
-	sw_field(SDS_CFG, 4, 0, SDS_MODE_GPON);
-	mdelay(50);
-
-	/* TX-interface reset-B re-sync: with the D2A mux + sample clocks already set before
-	 * mode-entry (step 6b). */
-	sw_field(WSDS_DIG_1D, 16, 16, 0);
-	mdelay(2);
-	sw_field(WSDS_DIG_1D, 16, 16, 1);
-	mdelay(10);
-
-	/* SerDes CDR-lock pulse -- the stock CDR-reset our init OMITTED. */
-	if (serdes_cdr_reset) {
-		u32 cdr = sw_rd(SDS_ANA_COM_REG12);
-
-		sw_wr(SDS_ANA_COM_REG12, cdr ^ BIT(15));
-		mdelay(10);
-		sw_wr(SDS_ANA_COM_REG12, cdr);
-		/* PRINT THE ADDRESS THAT WAS WRITTEN, NOT THE ONE THE 9602C */
-		pr_info("luna-gpon: serdesCdr_reset pulse (COM_REG12 @ 0x%05x bit15), restored=0x%08x\n",
-			SDS_ANA_COM_REG12, cdr);
-	}
-
-	sw_field(WSDS_DIG_00, 0, 0, 0);			/* keep MAC clock ungated  */
-
-	pr_info("luna-gpon: SDS cfg=0x%08x dig00=0x%08x dig1d=0x%08x fib21=0x%08x fib_reg0=0x%08x\n",
-		sw_rd(SDS_CFG), sw_rd(WSDS_DIG_00), sw_rd(WSDS_DIG_1D),
-		sw_rd(FIB_EXT_REG21), sw_rd(SDS(0x22c00)));
-
-	for (i = 0; i < SDS_LOCK_POLL_MAX; i++) {
-		if (sw_rd(FIB_EXT_REG21) & SDS_ANALOG_READY)
-			return 0;
-		udelay(200);
-	}
-	return -ETIMEDOUT;
-}
-
-/* Stock rev-A GPON SerDes bring-up ORDER as observed from the stock device, with OUR golden analog
- * overlay applied in that order. */
-static int __init gpon_serdes_init_stock(void)
-{
-	/* offsets absent from our #define block - all confirmed via the chip register map */
-	const u32 WSDS_DIG_1Eo         = 0x220a8;
-	const u32 SDS_REG7o            = 0x2281c;
-	const u32 SDS_EXT_REG12o       = 0x22a30;
-	const u32 SDS_ANA_COM_REG02o   = 0x22588;
-	const u32 SDS_ANA_COM_REG19o   = 0x225cc;
-	const u32 SDS_ANA_COM_REG24o   = 0x225e0;
-	const u32 SDS_ANA_COM_REG25o   = 0x225e4;
-	const u32 SDS_ANA_1P25G_REG46o = 0x226b8;
-	const u32 SDS_ANA_EPON_REG46o  = 0x227b8;
-	int i;
-
-	/* === stock step 1: serdes mode -> illegal (0x1f) === */
-	sw_field(SDS_CFG, 4, 0, SDS_MODE_OFF);		/* CFG_SDS_MODE = 0x1f     */
-
-	/* === stock step 2: no force sds === */
-	sw_wr(WSDS_DIG_01, 0);				/* WSDS_DIG_01 = 0         */
-
-	/* === stock step 3: RESET FIRST - pulse ONLY CMD_SDS_RST_PS (bit0).
-	 * Stock does NOT touch CMD_SDS_CFG_RST_PS (bit7) here. === */
-	sw_field(SW_SOFTWARE_RST, 0, 0, 1);		/* CMD_SDS_RST_PS = 1      */
-	mdelay(10);					/* 10ms settle             */
-
-	/* === stock step 4: BEN on === */
-	sw_field(WSDS_DIG_18, 12, 12, 1);		/* BEN_OE = 1              */
-
-	/* === stock step 5: rev-A else-branch - adjust
-	 * TX_Burst's Burst Mode Sequence === */
-	sw_field(WSDS_DIG_03, 6, 4, 0x0);		/* CFG_TXDIS_SEL_DLY = 0   */
-	sw_field(WSDS_DIG_03, 3, 0, 0x0);		/* CFG_D2ANLOG_SEL   = 0   */
-
-	/* OUR golden analog overlay + fiber power-on, applied AFTER */
-	for (i = 0; i < ARRAY_SIZE(sds_analog_golden); i++)
-		sw_wr(SDS(sds_analog_golden[i].off), sds_analog_golden[i].val);
-	for (i = 0; i < ARRAY_SIZE(fib_reg0_banks); i++)
-		sw_wr(SDS(fib_reg0_banks[i]),
-		      sw_rd(SDS(fib_reg0_banks[i])) & ~FIB_REG0_PDOWN);	/* fiber on */
-
-	/* stock step 6: the inlined rev-A bring-up analog config. */
-	sw_wr(SDS_ANA_COM_REG02o, 0x6df8);	/* COM_REG02 (CMU/LDO/ISTANK) */
-	sw_wr(SDS_ANA_COM_REG03, 0x8941);	/* COM_REG03 (0x2258c)        */
-	sw_wr(SDS_ANA_COM_REG08, 0x0713);	/* COM_REG08 (0x225a0)        */
-	sw_wr(SDS_ANA_COM_REG25o, 0x1f);	/* COM_REG25                  */
-
-	/* WSDS_DIG_1E[5]=CFG_ANALOG2D_SEL, [4]=CFG_D2ANLOG_INF_SEL - stock SETs
-	 * these =1 (opposite of our oracle-parity path which clears them). */
-	sw_field(WSDS_DIG_1Eo, 5, 5, 0x1);	/* CFG_ANALOG2D_SEL = 1       */
-	sw_field(WSDS_DIG_1Eo, 4, 4, 0x1);	/* CFG_D2ANLOG_INF_SEL = 1    */
-
-	sw_wr(SDS_ANA_COM_REG24o, 0x8001);	/* COM_REG24 (REG_TXLA_LDOEN) */
-
-	/* --- ### RX ### (ASIC, !FPGA) --- */
-	sw_wr(SDS_ANA_1P25G_REG46o, 0x80c5);	/* FIB1G Rx 1.25 KP/KI        */
-	sw_wr(SDS_ANA_EPON_REG46o,  0x80c5);	/* EPON  Rx 1.25 KP/KI        */
-	sw_wr(SDS_ANA_GPON_REG46,   0x80c5);	/* GPON  Rx 2.488 KP/KI       */
-
-	sw_field(SDS_ANA_COM_REG12, 14, 14, 0x1);	/* REG_RX_SEL_CDR_AFEN = 1   */
-	sw_field(SDS_ANA_COM_REG11,  7,  0, 0x0);	/* REG_RX_FILT_CONFIG = 0    */
-	sw_field(SDS_ANA_COM_REG19o, 14, 14, 0x1);	/* REG_CDR_RESET_MANUAL = 1  */
-	sw_field(SDS_ANA_COM_REG19o, 10, 10, 0x1);	/* REG_CDR_EN_LPF_MANUAL = 1 */
-
-	/* ### RX_EN toggle ### MISC_REG00: FRC_RX_EN_ON[4], FRC_RX_EN_VAL[5] */
-	sw_wr(SDS_ANA_MISC_REG00, 0x10);	/* RX_EN force on, val=0       */
-	sw_wr(SDS_ANA_MISC_REG00, 0x30);	/* RX_EN val 0->1 (start CDR)  */
-
-	mdelay(50);				/* 50ms settle                 */
-
-	sw_field(WSDS_DIG_02, 10, 10, 0x0);	/* REG_EN_PDOWN_BEN = 0        */
-
-	/* TX-data sample clocks - stock SETs these =1. */
-	sw_field(SDS_REG7o,      14, 14, 0x1);	/* SP_CFG_NEG_CLKWR_A2D = 1   */
-	sw_field(SDS_EXT_REG12o,  8,  8, 0x1);	/* SEP_CFG_NEG_CLKRD_D2A = 1  */
-	/* === end ModeV1 analog config === */
-
-	/* === stock step 7: serdes mode -> GPON (0x8) === */
-	sw_field(SDS_CFG, 4, 0, SDS_MODE_GPON);		/* CFG_SDS_MODE = 0x8      */
-
-	/* === stock step 8 (!FPGA): force ber notify [13:12] = 0x3 === */
-	sw_field(SDS_ANA_MISC_REG02, 13, 13, 0x1);	/* FRC_BER_NOTIFY_VAL = 1  */
-	sw_field(SDS_ANA_MISC_REG02, 12, 12, 0x1);	/* FRC_BER_NOTIFY_ON  = 1  */
-
-	pr_info("luna-gpon: stock rev-A SerDes init done: SDS_CFG=0x%08x DIG18=0x%08x MISC02=0x%08x fib21=0x%08x\n",
-		sw_rd(SDS_CFG), sw_rd(WSDS_DIG_18), sw_rd(SDS_ANA_MISC_REG02),
-		sw_rd(FIB_EXT_REG21));
-
-	/* Local readiness gate (not part of the stock sequence) - mirrors gpon_serdes_init tail. */
-	for (i = 0; i < SDS_LOCK_POLL_MAX; i++) {
-		if (sw_rd(FIB_EXT_REG21) & SDS_ANALOG_READY)
-			return 0;
-		udelay(200);
-	}
-	return -ETIMEDOUT;
-}
-
 /*
  * Wait (bounded) for the GPON MAC to report RST_DONE after the SerDes sequence
  * has issued the SDS+MAC reset. Returns 0 on RST_DONE, -ETIMEDOUT otherwise.
@@ -4249,14 +3848,12 @@ void rtl9602c_datapath_tables_init(void)
 
 	/* 8) ponmac_init: PON-IP scheduler + OMCI egress steering */
 	sw_field(DYNGASP_CTRL, 3, 3, 1);			/* DYNGASP_CMP_INV, bit 3 on all three dies */
-	if (serdes_stock_analog) {
+	{
 		/* Match live-stock post-reset SDS_ANA: REG01 (0x22584)=0x73a4 (BEN_TTL_OUT bit14=1,
 		 * BENLA_LDOVREF[0]=0) + REG11 (0x225ac) RX_FILT_CONFIG=0. */
 		sw_field(SDS(0x22584), 14, 14, 1);		/* REG01 REG_BEN_TTL_OUT = 1 (stock 0x73a4) */
 		sw_field(SDS(0x22584),  0,  0, 0);		/* REG01 BENLA_LDOVREF[0] = 0 (stock) */
 		sw_field(SDS(0x225ac),  7,  0, 0);		/* REG11 RX_FILT_CONFIG = 0 (stock)   */
-	} else {
-		sw_field(SDS(0x22584), 0, 0, 1);		/* legacy: BENLA_LDOVREF[0] = 1       */
 	}
 	pi_field(PI_PON_BW_THRES, 29, 16, 5);			/* PON_BW_THRES last     */
 	pi_field(PI_PON_BW_THRES, 13, 0, 5);			/* PON_BW_THRES runt     */
@@ -8428,12 +8025,6 @@ static void gpon_fsm_set_state(u8 st)
 
 /* Process-context worker for the stock SerDes CDR-reset (invert SDS_ANA_COM_REG12 bit15, hold 10
  * ms, restore). */
-static bool full_serdes_reinit;	/* default OFF: A/B 2026-06-15 found re-running the full
-				 * gpon_serdes_init on re-range BREAKS the GPON (0/5 boots, link never
-				 * reaches O5 — the CMU/SDS reset races the FSM re-acquisition). Keep the
-				 * light CDR pulse instead. Do NOT enable. */
-module_param(full_serdes_reinit, bool, 0644);
-MODULE_PARM_DESC(full_serdes_reinit, "re-range: re-run full gpon_serdes_init (BROKEN, default off) vs light CDR pulse");
 static void gpon_cdr_reset_worker(struct work_struct *w)
 {
 	if (!READ_ONCE(luna_activation_ready))
@@ -8442,11 +8033,6 @@ static void gpon_cdr_reset_worker(struct work_struct *w)
 
 	if (!serdes_cdr_reset)
 		return;
-	if (full_serdes_reinit) {
-		gpon_serdes_init();	/* full analog re-init: fresh lock attempt */
-		luna_log("re-range FULL serdes re-init\n");
-		return;
-	}
 	/* The DS GTC runs on the recovered clock: while the CDR is reset, neither the
 	 * GPON interrupt nor the tick (luna_fsm_lock) may read it. */
 	if (luna_gpon_irq)
@@ -9934,14 +9520,6 @@ static int __init rtl9602c_gpon_init(void)
 		else if (is_9603cvd)
 			pr_info("luna-gpon: sc_ldo_init skipped (%s: 0x3c/0x40/0x44 are IO_GPIO_EN here, not SC_IND_*)\n",
 				swc->chip);
-		luna_c2_postmode_perturb = serdes_postmode_perturb;	/* A/B: skip the post-GPON-mode US-TX perturbations (default = skip, stock rev-A) */
-		luna_c2_sds_cfgrst = serdes_sds_cfgrst;	/* A/B: SDS reset = stock bit0-only (default) vs legacy bit7+bit0 */
-		luna_c2_stock_analog = serdes_stock_analog;	/* A/B: match live-stock SDS REG01/REG11 post-reset (default) */
-		luna_c2_analog_postreset = serdes_analog_postreset;	/* A/B: program full analog CMU/CDR table AFTER the SDS reset (stock rev-A, default) = cold-start determinism */
-		luna_c2_cmu_settle_ms = serdes_cmu_settle_ms;	/* A/B: TX-CMU-lock settle before reset-B (cold-start metastability candidate) */
-		luna_c2_clkgate_rstb = serdes_clkgate_rstb;	/* A/B: clock-gated reset-B release (rank-1 cold-start fix candidate) */
-		luna_c2_skip_rstb_dance = serdes_skip_rstb_dance;	/* A/B: skip the gratuitous DIG_1D reset-B pulse (already released) */
-		luna_c2_minimal_analog = serdes_minimal_analog;	/* A/B: skip the over-configure golden-table writes (match stock's minimal set) */
 		/* CROSS-SUBSYSTEM ORDER (bosa_before_serdes): stage the external BOSA RX
 		 * analog and settle BEFORE the SoC SerDes bring-up, matching stock, so the
 		 * CMU locks against a settled front-end. The duplicate bosa_probe() and
@@ -9957,48 +9535,33 @@ static int __init rtl9602c_gpon_init(void)
 			pr_info("luna-gpon: BOSA RX up + %ums settle BEFORE SerDes (stock order)\n",
 				bosa_settle_ms);
 		}
-		if (family_lib) {
-			/* Clean-room family lib. RTL9607C = c7 SerDes of the measured rev;
-			 * RTL9602C = rev-A. Same ops for both (same SWCORE base; the lib never
-			 * touches the 9607C I2C-indirect decode hole). */
-			if (is_9607c)
-				sret = luna_ponmac_mode_set(LUNA_CHIP_9607C, rtl9607c_rev,
-							       LUNA_SUBTYPE_NONE,
-							       &rtl9602c_r960_ops);
-			else if (is_9603cvd)
-				/* rev/subtype are ignored by this chip's path -- one SerDes
-				 * variant for every rev (luna_ponmac.c:786). */
-				sret = luna_ponmac_mode_set(LUNA_CHIP_9603CVD, LUNA_REV_A,
-							       LUNA_SUBTYPE_NONE,
-							       &rtl9602c_r960_ops);
-			else
-				sret = luna_ponmac_mode_set(LUNA_CHIP_9602C, LUNA_REV_A,
-							       LUNA_SUBTYPE_NONE,
-							       &rtl9602c_r960_ops);
-			via = is_9607c ? "family-lib 9607C"
-			    : is_9603cvd ? "family-lib 9603CVD" : "family-lib 9602C";
-			/* Stability fallback if the lib path ever fails to bring the analog
-			 * ready. It MUST NOT fire on the 9603CVD: the inline bring-up IS the
-			 * 9602C recipe, so "falling back" would resume writing 0x1E000 low,
-			 * into EXTG_ACTYPE on a working LAN path. */
-			if (sret && !is_9607c && !is_9603cvd) {
-				pr_warn("luna-gpon: family-lib SerDes not ready (0x%08x) -> inline fallback\n",
-					sw_rd(FIB_EXT_REG21));
-				sret = gpon_serdes_init();
-				via = "inline fallback";
-			}
-		} else if (is_9603cvd) {
-			/* Same reason, and the guard was missing on this path:
-			 * gpon_serdes_init{,_stock}() ARE the 9602C recipe, and their golden
-			 * table writes ~0x226xx, which on the 9603CVD is inside the switch's
-			 * EXTG_ACTYPE match table. Refuse instead of corrupting a live LAN. */
-			sret = -ENOTSUPP;
-			via = "REFUSED (family_lib=0 has no 9603CVD SerDes recipe)";
-			pr_err("luna-gpon: family_lib=0 is not available on %s -- the inline SerDes bring-up is the RTL9602C register recipe\n",
-			       swc->chip);
-		} else {
-			sret = serdes_stock_seq ? gpon_serdes_init_stock() : gpon_serdes_init();
-			via = serdes_stock_seq ? "stock rev-A order" : "GPON mode";
+		/* Clean-room family lib. RTL9607C = c7 SerDes of the measured rev;
+		 * RTL9602C = rev-A. Same ops for both (same SWCORE base; the lib never
+		 * touches the 9607C I2C-indirect decode hole). */
+		if (is_9607c)
+			sret = luna_ponmac_mode_set(LUNA_CHIP_9607C, rtl9607c_rev,
+						       LUNA_SUBTYPE_NONE,
+						       &rtl9602c_r960_ops);
+		else if (is_9603cvd)
+			/* rev/subtype are ignored by this chip's path -- one SerDes
+			 * variant for every rev (luna_ponmac.c:786). */
+			sret = luna_ponmac_mode_set(LUNA_CHIP_9603CVD, LUNA_REV_A,
+						       LUNA_SUBTYPE_NONE,
+						       &rtl9602c_r960_ops);
+		else
+			sret = luna_ponmac_mode_set(LUNA_CHIP_9602C, LUNA_REV_A,
+						       LUNA_SUBTYPE_NONE,
+						       &rtl9602c_r960_ops);
+		via = is_9607c ? "family-lib 9607C"
+		    : is_9603cvd ? "family-lib 9603CVD" : "family-lib 9602C";
+		/* Stability fallback if the 9602C analog is not ready: run the same recipe
+		 * once more. Never on the 9603CVD/9607C, whose paths have no such retry. */
+		if (sret && !is_9607c && !is_9603cvd) {
+			pr_warn("luna-gpon: SerDes not ready (0x%08x) -> second bring-up\n",
+				sw_rd(FIB_EXT_REG21));
+			sret = luna_ponmac_mode_set(LUNA_CHIP_9602C, LUNA_REV_A,
+						    LUNA_SUBTYPE_NONE, &rtl9602c_r960_ops);
+			via = "family-lib 9602C, second run";
 		}
 
 		if (sret)

@@ -68,12 +68,4 @@ int luna_ponmac_mode_set(enum luna_chip chip, int rev, int subtype,
 struct seq_file;
 void luna_c7_diag(const struct luna_ops *o, struct seq_file *s);
 
-extern int luna_c2_postmode_perturb;
-extern int luna_c2_sds_cfgrst;
-extern int luna_c2_stock_analog;
-extern int luna_c2_analog_postreset;
-extern int luna_c2_cmu_settle_ms;
-extern int luna_c2_clkgate_rstb;
-extern int luna_c2_skip_rstb_dance;
-extern int luna_c2_minimal_analog;
 #endif /* _LUNA_PONMAC_H */

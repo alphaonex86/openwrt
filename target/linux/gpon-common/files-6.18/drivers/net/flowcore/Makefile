@@ -9,7 +9,7 @@ obj-$(CONFIG_CORTINA_GPON) += cortina_gpon_logic.o
 obj-$(CONFIG_CORTINA_NI) += cortina_ni_rx_logic.o cortina_ni_tx_logic.o
 obj-$(CONFIG_CORTINA_NI_FLOWOFFLOAD) += cortina_ni_flowoffload_logic.o \
 	cortina_l3fe_logic.o
-obj-$(CONFIG_LUNA_GPON) += luna_gpon_logic.o luna_ponmac_logic.o
+obj-$(CONFIG_LUNA_GPON) += luna_gpon_logic.o
 obj-$(CONFIG_GPON_OPTIC_RTL8290B) += rtl8290b_cal_logic.o rtl8290b_startup_logic.o
 obj-$(CONFIG_RTL9602C_ETH) += rtl9602c_l34_logic.o
 # Under BOTH Luna Ethernet gates: taroko sets only RTL9602C_ETH, interaptiv only LUNA_ETH.

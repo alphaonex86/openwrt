@@ -1,0 +1,94 @@
+{
+ "hostname": "ZXAN",
+ "sys_descr": "C320 Version V2.1.0 Software, Copyright (c) by ZTE Corporation Compiled",
+ "sys_object_id": "1.3.6.1.4.1.3902.1082.1001.320.2.1",
+ "sys_contact": "",
+ "sys_location": "",
+ "enable_password": "zxr10",
+ "uptime_s": 541440,
+ "pon_tx_dbm": 4.23,
+ "users": [
+  {
+   "name": "zte",
+   "password": "zte",
+   "privilege": 1
+  }
+ ],
+ "cards": [
+  {
+   "slot": 1,
+   "kind": "pon",
+   "cfg_type": "GTGO",
+   "real_type": "GTGOG",
+   "ports": 8,
+   "hard": "V1.0.0",
+   "soft": "V2.1.0",
+   "status": "INSERVICE",
+   "cpu": 11,
+   "mem": 26,
+   "phymem": 512,
+   "temp": 38
+  },
+  {
+   "slot": 3,
+   "kind": "power",
+   "cfg_type": "PRAM",
+   "real_type": "PRAM",
+   "ports": 3,
+   "hard": "V1.0.0",
+   "soft": "V1.01",
+   "status": "INSERVICE",
+   "cpu": 0,
+   "mem": 0,
+   "phymem": 0,
+   "temp": 37
+  },
+  {
+   "slot": 4,
+   "kind": "control",
+   "cfg_type": "SMXA",
+   "real_type": "SMXA",
+   "ports": 3,
+   "hard": "V1.0.0",
+   "soft": "V2.1.0",
+   "status": "INSERVICE",
+   "cpu": 8,
+   "mem": 25,
+   "phymem": 2048,
+   "temp": 43
+  }
+ ],
+ "uplinks": [
+  {
+   "name": "gei_1/4/1",
+   "speed_mbps": 1000,
+   "up": false
+  },
+  {
+   "name": "xgei_1/4/2",
+   "speed_mbps": 10000,
+   "up": true
+  },
+  {
+   "name": "gei_1/4/3",
+   "speed_mbps": 1000,
+   "up": false
+  }
+ ],
+ "tcont_profiles": [
+  {
+   "name": "default",
+   "type": 1,
+   "fbw": 10000,
+   "abw": 0,
+   "mbw": 0
+  }
+ ],
+ "traffic_profiles": [
+  {
+   "name": "default",
+   "sir": 10000000,
+   "pir": 10000000
+  }
+ ]
+}

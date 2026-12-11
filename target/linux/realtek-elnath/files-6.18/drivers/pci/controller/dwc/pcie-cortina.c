@@ -133,7 +133,8 @@ struct cortina_pcie {
 	struct phy *phy[CORTINA_PCIE_MAX_LANES];
 
 	struct irq_domain *intx_domain;
-	bool link_trained;		/* only a trained link is reset on link-down */
+	bool link_trained;		/* only a link settled in L0 is reset on link-down */
+	struct work_struct relink_work;	/* link-down recovery, out of IRQ context */
 
 	/* SerDes PHY init table, applied to every lane at LANE_STRIDE offsets */
 	struct cortina_serdes_cfg *cfg;
@@ -421,16 +422,14 @@ static void s0_wr_all(void __iomem *s, int lanes, u32 o, u32 val)
 		}
 }
 
-/* Bounded poll of 0x7c bit4 (cal-done) on sub-lane 0 of `base`. */
-static void s0_poll_caldone(void __iomem *s, u32 base)
+/* Bounded poll of lane 0's 0x7c bit4 (offset_ok): valid only under the 0x194 debug select. */
+static void s0_poll_caldone(struct cortina_pcie *cp, void __iomem *s, int step)
 {
-	int i;
+	u32 v;
 
-	for (i = 0; i < 50000; i++) {
-		if (readl(s + base + CORTINA_SERDES_BER_STAT) & CORTINA_SERDES_CALDONE)
-			return;
-		usleep_range(10, 20);
-	}
+	if (readl_poll_timeout(s + CORTINA_SERDES_BER_STAT, v, v & CORTINA_SERDES_CALDONE, 20, 200000))
+		dev_warn(cp->pci.dev, "SerDes cal step %d: offset_ok never set (7c=%08x), cal goes on\n",
+			 step, v);
 }
 
 /* 0x0c[5:1] = 0x7c[4:0], both sub-lanes of one lane. */
@@ -566,24 +565,21 @@ static void cortina_pcie_long_cal(struct cortina_pcie *cp, void __iomem *s,
 	s0_wr_all(s, lanes, 0x40, 0x194);	/*  7 */
 	s0_rmw_all(s, lanes, 0xbc, 0, 0x400);	/*  8 set b10 */
 	s0_rmw_all(s, lanes, 0x6c, 0x60, 0);	/*  9 clr b5,b6 */
-	s0_poll_caldone(s, 0);
+	s0_poll_caldone(cp, s, 9);
 	s0_rmw_all(s, lanes, 0x6c, 0x60, 0x20);	/* 10 */
-	s0_poll_caldone(s, 0);
+	s0_poll_caldone(cp, s, 10);
 	s0_rmw_all(s, lanes, 0x08, 0x200, 0);	/* 11 clr b9 */
 	s0_rmw_all(s, lanes, 0x6c, 0x60, 0);	/* 12 */
-	s0_wr_all(s, lanes, 0x40, 0x1a4);	/* 13 */
-	s0_poll_caldone(s, 0);
+	s0_wr_all(s, lanes, 0x40, 0x1a4);	/* 13: 0x7c now holds a code, bit4 is data: no poll */
 	s0_cap_0c(s, 0);			/* 14 lane0 capture 0x0c */
 	s0_rmw_all(s, lanes, 0x6c, 0x60, 0x20);	/* 15a re-strobe */
-	s0_poll_caldone(s, 0);
 	if (lanes > 1)
 		s0_cap_0c(s, 1);		/* 15b lane1 capture 0x0c */
 	s0_rmw_all(s, lanes, 0x24, 0, 0x10);	/* 16 set b4 */
 	s0_rmw_all(s, lanes, 0x34, 0x40, 0);	/* 17 clr b6 */
 	s0_rmw_all(s, lanes, 0xbc, 0x400, 0);	/* 18 clr b10 */
 	s0_rmw_all(s, lanes, 0x6c, 0x60, 0);	/* 19 */
-	s0_wr_all(s, lanes, 0x40, 0x0c);	/* 20 */
-	s0_poll_caldone(s, 0);
+	s0_wr_all(s, lanes, 0x40, 0x0c);	/* 20: code select, no poll */
 	s0_cap_2c(s, lanes);			/* 21+22 capture 0x2c */
 	s0_rmw_all(s, lanes, 0x34, 0x2000, 0);	/* 23 clr b13 */
 
@@ -595,7 +591,6 @@ static void cortina_pcie_long_cal(struct cortina_pcie *cp, void __iomem *s,
 
 		writel(readl(s + b + 0x28) & ~0x60, s + b + 0x28); usleep_range(10, 20);
 		writel(readl(s + b + 0x2c) | 0x10, s + b + 0x2c);  usleep_range(10, 20);
-		s0_poll_caldone(s, b);
 		c = (readl(s + b + CORTINA_SERDES_BER_STAT) >> 9) & 0x7f;
 		writel((readl(s + b + 0x90) & ~0x7f) | c, s + b + 0x90); usleep_range(10, 20);
 		writel(readl(s + b + 0x28) | 0x60, s + b + 0x28);  usleep_range(10, 20);
@@ -768,25 +763,41 @@ static bool cortina_pcie_link_up(struct dw_pcie *pci)
 	return !!(cortina_glbl_readl(cp, CA_PCIE_PM_STATUS) & CA_PM_RDLH_LINK_UP);
 }
 
+/* Link-up comes before the directed Gen2 change: only 100 ms in a row in L0 (bound 2 s) is trained. */
+static int cortina_pcie_train(struct dw_pcie *pci)
+{
+	int tries, stable = 0;
+
+	cortina_glbl_writel(to_cortina_pcie(pci), CA_CORE_LTSSM_ENABLE, CA_PCIE_CORE_CONFIG);
+	for (tries = 0; tries < 200 && stable < 10; tries++, msleep(10))
+		stable = cortina_pcie_get_ltssm(pci) == DW_PCIE_LTSSM_L0 ? stable + 1 : 0;
+	return stable < 10 ? -ETIMEDOUT : 0;
+}
+
 static int cortina_pcie_start_link(struct dw_pcie *pci)
 {
 	struct cortina_pcie *cp = to_cortina_pcie(pci);
-	bool up;
+	int ret;
 
-	if (!dw_pcie_link_up(pci)) {
-		cortina_glbl_writel(cp, CA_CORE_LTSSM_ENABLE, CA_PCIE_CORE_CONFIG);
-		/* An untrained link fails host init here: the DWC core would enumerate it anyway. */
-		if (read_poll_timeout(cortina_pcie_link_up, up, up,
-				      PCIE_LINK_WAIT_SLEEP_MS * USEC_PER_MSEC,
-				      PCIE_LINK_WAIT_MAX_RETRIES * PCIE_LINK_WAIT_SLEEP_MS * USEC_PER_MSEC,
-				      false, pci)) {
-			dev_err(pci->dev, "link did not train (LTSSM 0x%x): controller released\n",
-				cortina_pcie_get_ltssm(pci));
-			cortina_glbl_writel(cp, 0, CA_PCIE_CORE_CONFIG);	/* LTSSM off */
-			cortina_glbl_writel(cp, 0, CA_PCIE_GLBL_INT_EN0);	/* line quiet */
-			cortina_glbl_writel(cp, ~0, CA_PCIE_GLBL_INT0);
-			return -ENODEV;
-		}
+	ret = cortina_pcie_train(pci);
+	if (ret && pci->max_link_speed != 1) {
+		dev_warn(pci->dev, "link not stable in L0 at Gen%d (LTSSM 0x%x): retraining at Gen1\n",
+			 pci->max_link_speed, cortina_pcie_get_ltssm(pci));
+		cortina_glbl_writel(cp, 0, CA_PCIE_CORE_CONFIG);	/* LTSSM off, no reset held */
+		pci->max_link_speed = 1;
+		dw_pcie_dbi_ro_wr_en(pci);
+		dw_pcie_setup(pci);	/* LNKCAP SLS + LNKCTL2 TLS to 2.5 GT/s */
+		dw_pcie_dbi_ro_wr_dis(pci);
+		ret = cortina_pcie_train(pci);
+	}
+	/* An untrained link fails host init here: the DWC core would enumerate it anyway. */
+	if (ret) {
+		dev_err(pci->dev, "link did not train (LTSSM 0x%x): controller released\n",
+			cortina_pcie_get_ltssm(pci));
+		cortina_glbl_writel(cp, 0, CA_PCIE_CORE_CONFIG);	/* LTSSM off */
+		cortina_glbl_writel(cp, 0, CA_PCIE_GLBL_INT_EN0);	/* line quiet */
+		cortina_glbl_writel(cp, ~0, CA_PCIE_GLBL_INT0);
+		return -ENODEV;
 	}
 	WRITE_ONCE(cp->link_trained, true);
 
@@ -801,6 +812,16 @@ static void cortina_pcie_stop_link(struct dw_pcie *pci)
 	usleep_range(100, 200);
 	cortina_glbl_writel(cp, 0, CA_PCIE_CORE_CONFIG);
 	usleep_range(100, 200);
+}
+
+/* A settled link went down: pulse the link-down reset, then train again (never leave it held). */
+static void cortina_pcie_relink_work(struct work_struct *work)
+{
+	struct cortina_pcie *cp = container_of(work, struct cortina_pcie, relink_work);
+
+	cortina_pcie_stop_link(&cp->pci);
+	WRITE_ONCE(cp->link_trained, !cortina_pcie_train(&cp->pci));
+	dev_err(cp->pci.dev, "link-down recovery: %s\n", cp->link_trained ? "back in L0" : "link not back");
 }
 
 static const struct dw_pcie_ops cortina_dw_pcie_ops = {
@@ -1046,11 +1067,12 @@ static irqreturn_t cortina_pcie_irq_handler(int irq, void *arg)
 		}
 	}
 
-	/* Training passes through link-down: a reset then stops it and hangs the DBI reads. */
+	/* Training passes through link-down: a reset held then stops it and hangs the DBI reads. */
 	if ((val & CA_INT_LINK_DOWN) && READ_ONCE(cp->link_trained)) {
 		dev_err(cp->pci.dev, "Link down (LTSSM 0x%x)\n",
 			cortina_pcie_get_ltssm(&cp->pci));
-		cortina_glbl_writel(cp, CA_CORE_LINK_DOWN_RST, CA_PCIE_CORE_CONFIG);
+		WRITE_ONCE(cp->link_trained, false);
+		schedule_work(&cp->relink_work);
 	}
 
 	/* Write-1-to-clear the latched glue status. */
@@ -1264,6 +1286,7 @@ static int cortina_pcie_probe(struct platform_device *pdev)
 	cp->pci.dev = dev;
 	cp->pci.ops = &cortina_dw_pcie_ops;
 	cp->pci.pp.ops = &cortina_pcie_host_ops;
+	INIT_WORK(&cp->relink_work, cortina_pcie_relink_work);
 	platform_set_drvdata(pdev, cp);
 
 	ret = cortina_pcie_map_regions(pdev, cp);
@@ -1334,6 +1357,8 @@ static void cortina_pcie_remove(struct platform_device *pdev)
 	struct cortina_pcie *cp = platform_get_drvdata(pdev);
 
 	proc_remove(cp->dbg_pde);
+	WRITE_ONCE(cp->link_trained, false);
+	cancel_work_sync(&cp->relink_work);
 	dw_pcie_host_deinit(&cp->pci.pp);
 }
 

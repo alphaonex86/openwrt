@@ -1,5 +1,6 @@
 # The QEMU virt machine replaces the SoC: its UART, PCIe host, RTC and virtio NICs on, the Cortina drivers off.
 CONFIG_CMDLINE="earlycon console=ttyAMA0,115200 cfg80211.ieee80211_regdom=BO"
+CONFIG_CMDLINE_FROM_BOOTLOADER=y
 # CONFIG_CMDLINE_FORCE is not set
 CONFIG_SERIAL_AMBA_PL011=y
 CONFIG_SERIAL_AMBA_PL011_CONSOLE=y

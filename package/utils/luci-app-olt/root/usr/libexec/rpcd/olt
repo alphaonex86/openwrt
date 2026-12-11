@@ -212,8 +212,10 @@ call)
 		json_get_var key key
 		json_get_var value value
 		json_init
+		# a key never set keeps the PON MAC's own value: setting that same value is no change either
+		prev=$(uci -q get "olt.$port.$key" || awk -v k="$key" '$1 == "pon" { for (i = 2; i < NF; i++) if ($i == k) print $(i + 1) }' "$TABLE")
 		if err=$(olt_port_apply "$key" "$value" 2>&1); then
-			if olt_uci_keep "olt.$port" pon "$key=$value"; then
+			if [ "$prev" = "$value" ] || olt_uci_keep "olt.$port" pon "$key=$value"; then
 				json_add_boolean ok 1
 			else
 				json_add_string error "$key applied, but not saved in /etc/config/olt"

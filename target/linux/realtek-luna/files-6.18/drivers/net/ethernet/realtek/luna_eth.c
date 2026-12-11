@@ -2762,8 +2762,8 @@ static int luna_eth_probe(struct platform_device *pdev)
 	/* gpon0: the WAN data-GEM netdev (clean-room nas0-equivalent). Shares ep's RX/TX
 	 * rings + NAPI (owned by eth0); RX is demux'd by ingress port (PON port 2 -> gpon0)
 	 * and US frames steer to GPON_DATA_FLOW. Its MAC is the WAN identity = board MAC +
-	 * model offset (stock nas0_0 = base+3); see luna_wan_mac. */
-	{
+	 * model offset (stock nas0_0 = base+3); see luna_wan_mac. A VM's ponvirt owns gpon0 instead. */
+	if (!IS_ENABLED(CONFIG_PON_VIRT)) {
 		struct net_device *wan = devm_alloc_etherdev(dev, sizeof(struct luna_eth *));
 		u8 wmac[ETH_ALEN];
 

@@ -14,6 +14,9 @@
 #include <linux/module.h>
 #include <linux/netdevice.h>
 #include <linux/of.h>
+#include <linux/of_address.h>
+#include <linux/of_irq.h>
+#include <linux/platform_device.h>
 #include <linux/proc_fs.h>
 #include <linux/random.h>
 #include <linux/rtnetlink.h>
@@ -394,10 +397,38 @@ static int pv_declare_panel(void)
 	return 0;
 }
 
-static int pv_open_wire(void)
+/* A board machine's wire node: created here, after every board NIC took its name, never before. */
+static int pv_board_wire(void)
 {
+	struct device_node *np = of_find_compatible_node(NULL, NULL, "virt,ponvirt-wire");
+	struct platform_device *pd;
+	struct resource res[2] = {};
 	int rc;
 
+	if (!np)
+		return 0;
+	rc = of_address_to_resource(np, 0, &res[0]);
+	res[1].start = res[1].end = irq_of_parse_and_map(np, 0);
+	res[1].flags = IORESOURCE_IRQ;
+	of_node_put(np);
+	if (rc || !res[1].start) {
+		pr_err("ponvirt: the wire node has no %s\n", rc ? "reg" : "interrupt");
+		return rc ?: -EINVAL;
+	}
+	pd = platform_device_register_simple("virtio-mmio", PLATFORM_DEVID_AUTO, res, ARRAY_SIZE(res));
+	if (IS_ERR(pd)) {
+		pr_err("ponvirt: the wire's virtio-mmio device not created (%ld)\n", PTR_ERR(pd));
+		return PTR_ERR(pd);
+	}
+	return 0;
+}
+
+static int pv_open_wire(void)
+{
+	int rc = pv_board_wire();
+
+	if (rc)
+		return rc;
 	pv->wire = dev_get_by_name(&init_net, wire);
 	if (!pv->wire) {
 		pr_err("ponvirt: no NIC %s: the virtual ODN is unreachable\n", wire);

@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The crash trace window (2026-08-20): the kernel writes its dying words here, read back from /sys/fs/pstore on
+ * the next boot. Included only by boards whose RAM backs 0x06000000 (crash_trace.py --probe verifies containment
+ * and refuses a region crossing a hole): mid-DRAM, below U-Boot's relocation, above the kernel. Not no-map:
+ * pstore/ram memremaps it. DRAM survives a warm reset, so this answers a panic or a watchdog bite, never a power cut.
+ */
+
+#include "luna_onu_nor.dtsi"
+
+/ {
+	reserved-memory {
+		ramoops@6000000 {
+			compatible = "ramoops";
+			reg = <0x06000000 0x00020000>;	/* 128 KiB */
+			record-size  = <0x00004000>;	/*  16 KiB per oops/panic */
+			console-size = <0x00010000>;	/*  64 KiB rolling console */
+		};
+	};
+};

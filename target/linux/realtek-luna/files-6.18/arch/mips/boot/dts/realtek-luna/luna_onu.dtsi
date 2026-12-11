@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* What every Luna ONU board declares alike (dts_share_guard.py): the reset key; each board adds its gpios. */
+
+/ {
+	keys {
+		compatible = "gpio-keys-polled";
+		poll-interval = <100>;
+
+		button-reset {
+			label = "reset";
+			linux,code = <0x198>;	/* KEY_RESTART */
+		};
+	};
+};

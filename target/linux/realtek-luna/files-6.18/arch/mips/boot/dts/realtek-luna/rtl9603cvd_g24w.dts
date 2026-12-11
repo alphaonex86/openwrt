@@ -51,6 +51,7 @@
 /dts-v1/;
 
 #include "rtl9603cvd.dtsi"
+#include "luna_onu_ramoops.dtsi"
 
 / {
 	model = "LANLY G24W (RTL9603CVD)";
@@ -100,12 +101,7 @@
 
 	/* The reset button: GPIO 39, pressed = low (its stock device tree, bank 1 line 7). */
 	keys {
-		compatible = "gpio-keys-polled";
-		poll-interval = <100>;
-
 		button-reset {
-			label = "reset";
-			linux,code = <0x198>;	/* KEY_RESTART */
 			gpios = <&gpio1 7 1>;	/* active low */
 		};
 	};
@@ -156,43 +152,11 @@
 	 * that kernel's own reservations (it prints "42004K reserved").
 	 */
 	memory@0 {
-		device_type = "memory";
 		reg = <0x00000000 0x06c00000>,	/* 108 MiB below the PBO DL hole */
 		      <0x07000000 0x00f00000>;	/*  15 MiB between the two holes */
 	};
 
-	/*
-	 * ★ CRASH TRACE (2026-08-20).  A reserved DRAM window the kernel writes
-	 * its dying words into, read back from /sys/fs/pstore on the NEXT boot.
-	 *
-	 * WHY HERE AND NOT IN A SHARED .dtsi: the address must land in real RAM on
-	 * THIS board, and the boards on this target do not share a memory map --
-	 * the X111W has one 128 MiB span, the G24W has two with PBO DL holes
-	 * between them.  One shared constant would put a panic into unbacked
-	 * address space on one of them, and every CONFIG_ symbol would still read
-	 * enabled.  It sits beside the memory node above so the two are checked
-	 * together; `crash_trace.py --probe` verifies containment and REFUSES a
-	 * region that crosses a hole.
-	 *
-	 * 0x06000000 is mid-DRAM on purpose: the kernel loads low and U-Boot
-	 * relocates itself to the top, so neither runs through it.
-	 *
-	 * NOT `no-map`: pstore/ram memremaps this window, and carving it out of the
-	 * linear map is what breaks that.  DRAM contents survive a warm reset, so
-	 * this answers a panic or a watchdog bite -- never a power cut.
-	 */
 	reserved-memory {
-		#address-cells = <1>;
-		#size-cells = <1>;
-		ranges;
-
-		ramoops@6000000 {
-			compatible = "ramoops";
-			reg = <0x06000000 0x00020000>;	/* 128 KiB */
-			record-size  = <0x00004000>;	/*  16 KiB per oops/panic */
-			console-size = <0x00010000>;	/*  64 KiB rolling console */
-		};
-
 		/* Stock's PON packet pools are the two holes above (its live PON-IP
 		 * registers, four stock boots 2026-09-02 .. 10-24: MSTBASE_DS
 		 * 0x06c00000, MSTBASE_US 0x07f00000). Ours allocated 1 MiB each from
@@ -264,10 +228,6 @@
 		 * child address space that does not exist.
 		 */
 		partitions {
-			compatible = "fixed-partitions";
-			#address-cells = <1>;
-			#size-cells = <1>;
-
 			/*
 			 * SIZES and NAMES are MEASURED from /proc/mtd.
 			 *
@@ -288,25 +248,8 @@
 			 * sits ABOVE r0 -- an overlay appended after the rootfs
 			 * would collide with it.
 			 */
-			partition@0 {
-				label = "boot";
-				reg = <0x000000 0x040000>;	/* 256K */
-				read-only;
-			};
-			partition@40000 {
-				label = "env";
-				reg = <0x040000 0x002000>;	/* 8K -- U-Boot env */
-				read-only;
-			};
-			partition@42000 {
-				label = "env2";
-				reg = <0x042000 0x002000>;	/* 8K -- U-Boot env backup */
-				read-only;
-			};
 			partition@44000 {
-				label = "config";
 				reg = <0x044000 0x040000>;	/* 256K */
-				read-only;
 			};
 			partition@84000 {
 				label = "k0";
@@ -337,7 +280,6 @@
  * LED_EN/IO_LED_EN capture enables. */
 /* US then DS, as luna_gpon reads them. */
 &gpon {
-	memory-region = <&pbo_us>, <&pbo_ds>;
 	realtek,pon-led = <15>;
 	realtek,los-led = <9>;
 	realtek,port-leds = <17 1>, <5 2>, <4 3>, <13 4>;

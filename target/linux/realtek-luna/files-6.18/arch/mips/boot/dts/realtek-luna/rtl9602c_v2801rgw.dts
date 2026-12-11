@@ -2,6 +2,7 @@
 /dts-v1/;
 
 #include "rtl9602c.dtsi"
+#include "luna_onu_nor.dtsi"
 
 / {
 	model = "VSOL V2801RGW (RTL9602C, LAN bring-up)";
@@ -20,7 +21,6 @@
 	};
 
 	memory@0 {
-		device_type = "memory";
 		reg = <0x00000000 0x02f00000>, <0x03000000 0x00f00000>;
 	};
 
@@ -29,10 +29,6 @@
 	 * Without the DS pool the DS PBO runs on 32 SRAM pages, which wedged Q0 on the
 	 * X111W (3 of 20 cold boots, 2026-10-24). */
 	reserved-memory {
-		#address-cells = <1>;
-		#size-cells = <1>;
-		ranges;
-
 		pbo_ds: stock-reserved@2f00000 {
 			no-map;
 			reg = <0x02f00000 0x00100000>;
@@ -46,12 +42,7 @@
 
 	/* The reset button: GPIO 38, pressed = low (its stock kernel's push-button read). */
 	keys {
-		compatible = "gpio-keys-polled";
-		poll-interval = <100>;
-
 		button-reset {
-			label = "reset";
-			linux,code = <0x198>;	/* KEY_RESTART */
 			gpios = <&gpio1 6 1>;	/* active low */
 		};
 	};
@@ -77,7 +68,6 @@
 	/* Panel map from the stock kernel (board_01_led_init, pon_led_*_spec_type_00,
 	 * libmib set_los_led_state): PON index 6, LOS index 10, the copper port's
 	 * lamp index 5 on switch port 1 (type 2). */
-	memory-region = <&pbo_us>, <&pbo_ds>;
 	realtek,pon-led = <6>;
 	realtek,los-led = <10>;
 	realtek,port-leds = <5 2>;
@@ -101,29 +91,8 @@
 	reg = <0x14000000 0x800000>, <0x18001200 0x10>;
 
 	partitions {
-		compatible = "fixed-partitions";
-		#address-cells = <1>;
-		#size-cells = <1>;
-
-		partition@0 {
-			label = "boot";
-			reg = <0x000000 0x040000>;	/* 256K */
-			read-only;
-		};
-		partition@40000 {
-			label = "env";
-			reg = <0x040000 0x002000>;	/* 8K */
-			read-only;
-		};
-		partition@42000 {
-			label = "env2";
-			reg = <0x042000 0x002000>;	/* 8K */
-			read-only;
-		};
 		partition@44000 {
-			label = "config";
 			reg = <0x044000 0x05c000>;	/* 368K, the identity */
-			read-only;
 		};
 		partition@a0000 {
 			label = "k0";

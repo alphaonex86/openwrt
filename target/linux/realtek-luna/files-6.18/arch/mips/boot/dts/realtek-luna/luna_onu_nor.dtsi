@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* The Luna ONUs on the vendor SPI-NOR layout and stock's PON packet pools: each board adds its RAM spans, its
+ * pbo_us/pbo_ds reserved nodes, its config size and the partitions after it (their order is the MTD index). */
+
+#include "luna_onu.dtsi"
+
+/ {
+	memory@0 {
+		device_type = "memory";
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+	};
+
+	/* US then DS, as luna_gpon reads them. */
+	gpon {
+		memory-region = <&pbo_us>, <&pbo_ds>;
+	};
+
+	flash@14000000 {
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "boot";
+				reg = <0x000000 0x040000>;	/* 256K */
+				read-only;
+			};
+			partition@40000 {
+				label = "env";
+				reg = <0x040000 0x002000>;	/* 8K */
+				read-only;
+			};
+			partition@42000 {
+				label = "env2";
+				reg = <0x042000 0x002000>;	/* 8K */
+				read-only;
+			};
+			partition@44000 {
+				label = "config";
+				read-only;
+			};
+		};
+	};
+};

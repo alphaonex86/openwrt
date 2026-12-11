@@ -2,6 +2,7 @@
 /dts-v1/;
 
 #include "rtl9602c.dtsi"
+#include "luna_onu_nor.dtsi"
 
 /* The RTL9601D runs the RTL9602C platform map: its own stock kernel (k1, Linux
  * 2.6.30.9) programs the same UART, INTC, timer, watchdog, UMSAR and NIC blocks
@@ -21,15 +22,10 @@
 
 	/* Own stock map: two spans; the hole after each is a PON packet pool. */
 	memory@0 {
-		device_type = "memory";
 		reg = <0x00000000 0x016ff000>, <0x01800000 0x006ff000>;
 	};
 
 	reserved-memory {
-		#address-cells = <1>;
-		#size-cells = <1>;
-		ranges;
-
 		/* The two holes are stock's PON packet pools (its live PON-IP
 		 * registers: MSTBASE_DS 0x016ff000, MSTBASE_US 0x01eff000). */
 		pbo_ds: stock-reserved@16ff000 {
@@ -45,12 +41,7 @@
 
 	/* The reset button: GPIO 19, pressed = low (its stock kernel sets it as an input and reads it). */
 	keys {
-		compatible = "gpio-keys-polled";
-		poll-interval = <100>;
-
 		button-reset {
-			label = "reset";
-			linux,code = <0x198>;	/* KEY_RESTART */
 			gpios = <&gpio0 19 1>;	/* active low */
 		};
 	};
@@ -85,29 +76,8 @@
 	reg = <0x14000000 0x800000>, <0x18001200 0x10>;
 
 	partitions {
-		compatible = "fixed-partitions";
-		#address-cells = <1>;
-		#size-cells = <1>;
-
-		partition@0 {
-			label = "boot";
-			reg = <0x000000 0x040000>;
-			read-only;
-		};
-		partition@40000 {
-			label = "env";
-			reg = <0x040000 0x002000>;
-			read-only;
-		};
-		partition@42000 {
-			label = "env2";
-			reg = <0x042000 0x002000>;
-			read-only;
-		};
 		partition@44000 {
-			label = "config";
 			reg = <0x044000 0x03c000>;
-			read-only;
 		};
 		partition@80000 {
 			label = "k0";
@@ -130,7 +100,6 @@
  * 1 (type 2); its kernel's GPON spec inits configure 6 and its "others" (LOS)
  * spec inits 15, the layout whose LOS lamp is 10 on the V2801RGW. */
 &gpon {
-	memory-region = <&pbo_us>, <&pbo_ds>;
 	realtek,pon-led = <6>;
 	realtek,los-led = <15>;
 	realtek,port-leds = <1 2>;

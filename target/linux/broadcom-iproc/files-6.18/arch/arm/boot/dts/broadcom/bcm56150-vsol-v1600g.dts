@@ -7,6 +7,7 @@
 
 #include <dt-bindings/gpio/gpio.h>
 #include "bcm-hr2.dtsi"
+#include "bcm-iproc-olt.dtsi"
 
 / {
 	compatible = "vsol,v1600g", "brcm,bcm56150", "brcm,hr2";
@@ -16,13 +17,7 @@
 		serial0 = &uart0;
 	};
 
-	chosen {
-		bootargs = "earlycon";
-		stdout-path = "serial0:115200n8";
-	};
-
 	memory@60000000 {
-		device_type = "memory";
 		reg = <0x60000000 0x1f000000>;
 	};
 

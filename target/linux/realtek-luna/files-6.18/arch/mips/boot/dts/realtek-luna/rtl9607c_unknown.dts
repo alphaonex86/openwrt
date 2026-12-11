@@ -2,6 +2,7 @@
 /dts-v1/;
 
 #include "rtl9607c.dtsi"
+#include "luna_onu.dtsi"
 
 / {
 	model = "UNKNOWN UNKNOWN (RTL9607C, console bring-up)";
@@ -39,12 +40,7 @@
 	 * LED board hooks): every button reads pressed = low; the power lamp is lit
 	 * high, the others low. GPIO 20 (its phone lamp) is left out. */
 	keys {
-		compatible = "gpio-keys-polled";
-		poll-interval = <100>;
-
 		button-reset {
-			label = "reset";
-			linux,code = <0x198>;	/* KEY_RESTART */
 			gpios = <&gpio1 5 1>;	/* GPIO 37 */
 		};
 

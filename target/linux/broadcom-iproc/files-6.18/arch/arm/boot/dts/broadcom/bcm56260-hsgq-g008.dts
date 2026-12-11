@@ -8,6 +8,7 @@
 /dts-v1/;
 
 #include "bcm-hr2.dtsi"
+#include "bcm-iproc-olt.dtsi"
 
 /delete-node/ &uart0;
 /delete-node/ &uart1;
@@ -34,13 +35,7 @@
 		serial0 = &uart0;
 	};
 
-	chosen {
-		bootargs = "earlycon";
-		stdout-path = "serial0:115200n8";
-	};
-
 	memory@60000000 {
-		device_type = "memory";
 		reg = <0x60000000 0x20000000>;
 	};
 };

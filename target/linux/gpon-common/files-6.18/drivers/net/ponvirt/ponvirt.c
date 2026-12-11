@@ -35,14 +35,85 @@
 static char *wire = "eth1";
 module_param(wire, charp, 0444);
 MODULE_PARM_DESC(wire, "the NIC whose far end is the virtual ODN");
-static char *sn = "XPON00000001";
-module_param(sn, charp, 0444);
-MODULE_PARM_DESC(sn, "this virtual unit's G.984.3 serial number, AAAAhhhhhhhh");
+static char *sn = "";	/* none: silent on the PON until gpon_provision writes the unit's own */
+static u8 pv_sn_next[GPON_SN_BYTES];		/* the serial last written, applied with the identity */
+static int pv_sn_param_set(const char *val, const struct kernel_param *kp);
+static const struct kernel_param_ops pv_sn_ops = {
+	.set = pv_sn_param_set,
+	.get = param_get_charp,
+};
+module_param_cb(sn, &pv_sn_ops, &sn, 0644);
+MODULE_PARM_DESC(sn, "this virtual unit's G.984.3 serial number, AAAAhhhhhhhh; gpon_provision writes the unit's own");
 static unsigned long panel_fdt;
 module_param(panel_fdt, ulong, 0444);
 MODULE_PARM_DESC(panel_fdt, "physical address of a flattened tree whose /omci-uni is the panel (0: the live tree)");
 
 #define PV_FDT_MAX	SZ_64K
+#define PV_ID_SETTLE_MS	1000	/* gpon_provision writes the fields one by one: apply them once quiet */
+
+/* The unit's OMCI identity, as luna_gpon takes it (onu_<name>, gpon_provision from the unit's MIB):
+ * an OLT reads it only at a fresh MIB, so a change re-ranges. */
+static struct omci_identity pv_id;
+static bool pv_id_set, pv_id_dirty;
+static unsigned long pv_id_at;
+static DEFINE_SPINLOCK(pv_id_lock);
+static char *onu_omci_id[OMCI_ID_FIELDS];
+
+/* A unit's own serial (gpon_provision, from its factory partition) replaces the boot one: a re-range, as on silicon. */
+static int pv_sn_param_set(const char *val, const struct kernel_param *kp)
+{
+	u8 parsed[GPON_SN_BYTES];
+	char text[GPON_SN_TEXT_LEN + 2];
+	int ret;
+
+	strscpy(text, val, sizeof(text));	/* an echo's newline is no part of the serial */
+	if (gpon_sn_parse(strim(text), parsed) || !gpon_sn_is_set(parsed))
+		return -EINVAL;
+	ret = param_set_charp(val, kp);	/* before slab it keeps val itself: never a stack copy */
+	if (ret)
+		return ret;
+	spin_lock_bh(&pv_id_lock);
+	if (memcmp(pv_sn_next, parsed, sizeof(parsed))) {
+		memcpy(pv_sn_next, parsed, sizeof(parsed));
+		pv_id_dirty = true;
+		pv_id_at = jiffies;
+	}
+	spin_unlock_bh(&pv_id_lock);
+	return 0;
+}
+
+static int pv_id_param_set(const char *val, const struct kernel_param *kp)
+{
+	enum omci_id_field f = (char **)kp->arg - onu_omci_id;
+	struct omci_identity was;
+	int ret;
+
+	if (!omci_id_set_str(NULL, f, val))
+		return -EINVAL;
+	ret = param_set_charp(val, kp);
+	if (ret)
+		return ret;
+	spin_lock_bh(&pv_id_lock);
+	if (!pv_id_set)
+		omci_id_default(&pv_id);
+	was = pv_id;
+	pv_id_set = true;
+	omci_id_set_str(&pv_id, f, val);
+	if (memcmp(&was, &pv_id, sizeof(was))) {
+		pv_id_dirty = true;
+		pv_id_at = jiffies;
+	}
+	spin_unlock_bh(&pv_id_lock);
+	return 0;
+}
+static const struct kernel_param_ops pv_id_ops = {
+	.set = pv_id_param_set,
+	.get = param_get_charp,
+};
+#define PV_ID_PARAM(id, name, member, numeric)				\
+	module_param_cb(onu_##name, &pv_id_ops, &onu_omci_id[OMCI_ID_##id], 0644); \
+	MODULE_PARM_DESC(onu_##name, "OMCI identity " #name " (the unit's MIB value; unset = the build default)");
+OMCI_ID_LIST(PV_ID_PARAM)
 
 #define PV_TICK_MS	20
 
@@ -267,6 +338,29 @@ static void pv_light(u32 now)
 	pv_emit(PV_US_LIGHT, &pv->p.onu_id, 1, NULL, 0);
 }
 
+/* Under pv->lock: a settled identity change goes into the model, then a fresh MIB at the OLT. */
+static void pv_id_apply(u32 now)
+{
+	bool apply;
+
+	spin_lock(&pv_id_lock);
+	apply = pv_id_dirty && time_after(jiffies, pv_id_at + msecs_to_jiffies(PV_ID_SETTLE_MS));
+	if (apply) {
+		pv_id_dirty = false;
+		if (pv_id_set)
+			pv->onu->id = pv_id;
+		memcpy(pv->sn, pv_sn_next, sizeof(pv->sn));
+	}
+	spin_unlock(&pv_id_lock);
+	if (!apply)
+		return;
+	gpon_ploam_set_sn(&pv->p, pv->sn);
+	omci_onu_reinit(pv->onu, pv->sn, get_random_u8());
+	pv->omcc = false;
+	if (gpon_ploam_rerange(&pv->p, PV_ID_SETTLE_MS, now))
+		pr_info("ponvirt: the unit's serial or OMCI identity changed: re-ranging for a fresh MIB\n");
+}
+
 static void pv_tick(struct timer_list *t)
 {
 	u32 now = pv_now();
@@ -274,6 +368,7 @@ static void pv_tick(struct timer_list *t)
 
 	spin_lock_bh(&pv->lock);
 	gpon_ploam_tick(&pv->p);
+	pv_id_apply(now);
 	los = pv_ds_los(now, &pv->heard_ms, &pv->tick_ms);
 	gpon_ploam_poll_los(&pv->p, los, los, now);
 	pv_light(now);
@@ -457,14 +552,16 @@ static int __init ponvirt_init(void)
 		return -ENOMEM;
 	spin_lock_init(&pv->lock);
 	skb_queue_head_init(&pv->out);
-	if (gpon_sn_parse(sn, pv->sn)) {
-		pr_err("ponvirt: sn '%s' is not AAAAhhhhhhhh\n", sn);
-		return -EINVAL;
-	}
 	rc = pv_open_wire();
 	if (rc)
 		return rc;
+	spin_lock_bh(&pv_id_lock);
+	memcpy(pv->sn, pv_sn_next, sizeof(pv->sn));	/* the command line's, parsed by its setter; else none */
 	omci_onu_init(pv->onu, pv->sn, get_random_u8());
+	if (pv_id_set)
+		pv->onu->id = pv_id;
+	pv_id_dirty = false;
+	spin_unlock_bh(&pv_id_lock);
 	pv->wan.lock = &pv->lock;
 	pv->wan.tx = pv_wan_tx;
 	rc = gpon_soft_wan_init(&pv->wan, pv->onu, NULL);
@@ -488,7 +585,7 @@ static int __init ponvirt_init(void)
 	dev_add_pack(&pv->pt);
 	timer_setup(&pv->tick, pv_tick, 0);
 	mod_timer(&pv->tick, jiffies + msecs_to_jiffies(PV_TICK_MS));
-	pr_info("ponvirt: ONU %s on %s, WAN gpon0\n", sn, wire);
+	pr_info("ponvirt: ONU %s on %s, WAN gpon0\n", gpon_sn_is_set(pv->sn) ? sn : "(no serial yet: silent)", wire);
 	return 0;
 }
 late_initcall(ponvirt_init);

@@ -11,7 +11,8 @@ RTK=/usr/sbin/rtk_factory
 ENVFILE=/var/run/gpon.env
 BOSA_CAL_DST=/lib/firmware/rtkbosa_k.bin
 LASER_PARAM_DIR=/sys/module/luna_gpon/parameters
-GPON_SN_PATHS="/sys/module/luna_gpon/parameters/onu_sn
+GPON_SN_PATHS="/sys/module/ponvirt/parameters/sn
+/sys/module/luna_gpon/parameters/onu_sn
 /sys/module/gpon_luna/parameters/onu_sn
 /sys/module/gpon_rtl9602c/parameters/onu_sn
 /sys/module/gpon/parameters/onu_sn"

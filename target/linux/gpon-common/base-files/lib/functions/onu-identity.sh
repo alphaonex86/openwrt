@@ -111,15 +111,18 @@ omci_id_fields() {
 	sed -n 's/^omci_id_fields: //p' "${GPON_PROC:-/proc/gpon}" 2>/dev/null
 }
 
-# One field to whichever driver runs: Luna's onu_<name> parameter, else the
-# "id <name> <value>" line of Cortina's /proc/gpon.
+# One field to every PON MAC that runs: the onu_<name> parameter of Luna's and of
+# a VM's virtual one (both on a VM of a Luna board), else the "id <name> <value>"
+# line of Cortina's /proc/gpon. Fails when any write was refused.
 omci_id_write() {
-	local param="${ONU_OMCI_ID_DIR:-/sys/module/luna_gpon/parameters}/onu_$1"
-	if [ -w "$param" ]; then
-		printf '%s' "$2" > "$param"
-	else
-		echo "id $1${2:+ $2}" > "${GPON_PROC:-/proc/gpon}"
-	fi
+	local dir wrote= rc=0
+	for dir in ${ONU_OMCI_ID_DIR:-/sys/module/luna_gpon/parameters /sys/module/ponvirt/parameters}; do
+		[ -w "$dir/onu_$1" ] || continue
+		wrote=1
+		printf '%s' "$2" > "$dir/onu_$1" || rc=1
+	done
+	[ -n "$wrote" ] || echo "id $1${2:+ $2}" > "${GPON_PROC:-/proc/gpon}" || rc=1
+	return $rc
 }
 
 # Every field the driver lists, LuCI/UCI first, else `$1 <name>` (the unit's own

@@ -7,6 +7,7 @@
 #include <linux/interrupt.h>	/* request_irq, irqreturn_t, IRQF_SHARED */
 #include "eth_rx_pool.h"	/* the RX pages, recycled */
 #include "gpon_omci_core.h"	/* the responder + omci_finalize + the AVC emitters */
+#include "ponvirt.h"	/* a VM's PON MAC */
 
 /* The DRAM controller page (a die with luna_eth_gmac.memctl). The boot loader trains it on every boot; we write only what stock's own
  * value proves: MEMCTL_MCR bit 19 (stock set, the boot loader clear) and the per-packet flush bit of
@@ -2442,6 +2443,7 @@ static int luna_uni_link_get(void *cookie, unsigned int port, bool *up, unsigned
 static void luna_eth_omci_release(void *cookie)
 {
 	WRITE_ONCE(g_ep, NULL);
+	ponvirt_uni_link_source(NULL, NULL);
 	luna_omci_detach(cookie);
 }
 
@@ -2770,6 +2772,7 @@ static int luna_eth_probe(struct platform_device *pdev)
 	ret = luna_omci_uni_link_source(ep, luna_uni_link_get);
 	if (ret)
 		return ret;
+	ponvirt_uni_link_source(ep, luna_uni_link_get);	/* a VM's ponvirt answers the OMCI instead */
 	WRITE_ONCE(g_ep, ep);
 	ret = eth_devm_register_netdev(dev, ndev, &luna_ring_watch.w, 0);
 	if (ret)

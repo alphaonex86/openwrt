@@ -31,6 +31,7 @@
 #include "gpon_sn.h"
 #include "gpon_soft_wan.h"
 #include "ponvirt_wire.h"
+#include "ponvirt.h"
 
 static char *wire = "eth1";
 module_param(wire, charp, 0444);
@@ -134,9 +135,24 @@ struct ponvirt {
 	u8 uni_port[8], uni_port_n;
 	u32 heard_ms, tick_ms, light_ms;	/* last downstream frame, last tick, last PV_US_LIGHT */
 	u64 omci_rx, omci_tx, wire_drop;
+	u8 link_ticks;
 };
 
 static struct ponvirt *pv;
+
+/* The board's Ethernet shell may register before this late_initcall: kept apart from pv. */
+static DEFINE_SPINLOCK(pv_link_lock);
+static int (*pv_link_get)(void *, unsigned int, bool *, unsigned int *, bool *);
+static void *pv_link_cookie;
+
+void ponvirt_uni_link_source(void *cookie, int (*get)(void *, unsigned int, bool *, unsigned int *, bool *))
+{
+	spin_lock_bh(&pv_link_lock);
+	pv_link_get = get;
+	pv_link_cookie = cookie;
+	spin_unlock_bh(&pv_link_lock);
+}
+EXPORT_SYMBOL(ponvirt_uni_link_source);
 
 static u32 pv_now(void)
 {
@@ -361,6 +377,34 @@ static void pv_id_apply(u32 now)
 		pr_info("ponvirt: the unit's serial or OMCI identity changed: re-ranging for a fresh MIB\n");
 }
 
+/* ME 11 #6/#7 follow each UNI port's link as the board's shell reads it; an AVC when #6 moves. Under pv->lock. */
+static void pv_uni_link(void)
+{
+	u8 msg[OMCI_LEN], gem[2], i;
+
+	if (++pv->link_ticks < 1000 / PV_TICK_MS)	/* once a second */
+		return;
+	pv->link_ticks = 0;
+	spin_lock(&pv_link_lock);
+	for (i = 0; pv_link_get && i < pv->uni_port_n; i++) {
+		unsigned int mbps = 0;
+		bool up = false, full = false;
+
+		if (pv_link_get(pv_link_cookie, pv->uni_port[i], &up, &mbps, &full))
+			pr_warn_ratelimited("ponvirt: UNI slot %u port %u: link COULD NOT ASK, its report kept\n",
+					    i, pv->uni_port[i]);
+		else
+			omci_uni_link_set(pv->onu, i, up, mbps, full);
+	}
+	spin_unlock(&pv_link_lock);
+	if (!pv->omcc || pv->p.state != GPON_O5_OPERATION || omci_onu_uni_link_avc(pv->onu, msg) != OMCI_LEN)
+		return;
+	pv_put16(gem, pv->omcc_gem);
+	pv_emit(PV_US_OMCI, gem, 2, msg, OMCI_LEN);
+	omci_onu_uni_link_avc_sent(pv->onu, msg);
+	pv->omci_tx++;
+}
+
 static void pv_tick(struct timer_list *t)
 {
 	u32 now = pv_now();
@@ -375,6 +419,7 @@ static void pv_tick(struct timer_list *t)
 	gpon_ploam_poll_provision(&pv->p, now);
 	gpon_ploam_poll_keepalive(&pv->p, now);
 	gpon_soft_wan_poll(&pv->wan, pv->onu, pv->p.state == GPON_O5_OPERATION && pv->omcc, pv->omcc_gem);
+	pv_uni_link();
 	spin_unlock_bh(&pv->lock);
 	pv_flush();
 	mod_timer(&pv->tick, jiffies + msecs_to_jiffies(PV_TICK_MS));

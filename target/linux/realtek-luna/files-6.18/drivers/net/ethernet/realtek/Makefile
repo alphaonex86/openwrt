@@ -6,6 +6,7 @@
 # The shared GPON core and hoisted-logic headers resolve through $(srctree) (same spelling as cortina).
 ccflags-y += -I$(srctree)/drivers/net/gpon
 ccflags-y += -I$(srctree)/drivers/net/flowcore
+ccflags-y += -I$(srctree)/drivers/net/ponvirt
 
 
 # OMCI capacities come from CONFIG_LUNA_GPON in the common header: the NIC and the responder share one ABI.

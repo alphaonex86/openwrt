@@ -6,9 +6,45 @@ OLT_PON_DEV=${OLT_PON_DEV:-pon0}
 # the PON ports are UCI config pon sections (pon1, pon2...), each with its PON MAC table and bridge port (options
 # table, dev); pon1 defaults to the two above
 OLT_TABLE0=$OLT_TABLE OLT_PON_DEV0=$OLT_PON_DEV
+# an ONU's onu_rx baseline: a forced ONU's (UCI config onu) on flash, an auto ONU's in RAM, relearned after a reboot
 OLT_BASELINE=${OLT_BASELINE:-/etc/olt/rx_baseline}
+OLT_BASELINE_RUN=${OLT_BASELINE_RUN:-/var/run/olt/rx_baseline}
 OLT_WIFI_KEYS=${OLT_WIFI_KEYS:-/etc/olt/wifi_keys}	# "<sn> <band> <key>", root only: a key is never read back
 OLT_PORT_KEYS="max_distance_km auth vlan laser fec_ds onu_isolation uplink_vlan"
+
+# Flash is written only for a FORCED setting (an operator override): an auto ONU's state lives in RAM, and a call that
+# changes nothing writes nothing.
+# olt_uci_keep <config.section> <type> [<option>=<value>...]: saved and committed only when something differs
+olt_uci_keep() {
+	local sec=$1 type=$2 kv changed=
+	shift 2
+	[ "$(uci -q get "$sec")" = "$type" ] || { uci set "$sec=$type" || return 1; changed=1; }
+	for kv; do
+		[ "$(uci -q get "$sec.${kv%%=*}")" = "${kv#*=}" ] && continue
+		uci set "$sec.$kv" || return 1
+		changed=1
+	done
+	[ -z "$changed" ] || uci commit "${sec%%.*}"
+}
+
+# olt_uci_drop <config.section> [<option>...]: the options (none: the section) deleted and committed, only those present
+olt_uci_drop() {
+	local sec=$1 name changed=
+	shift
+	[ $# -gt 0 ] || set -- ""
+	for name; do
+		uci -q get "$sec${name:+.$name}" >/dev/null || continue
+		uci delete "$sec${name:+.$name}" || return 1
+		changed=1
+	done
+	[ -z "$changed" ] || uci commit "${sec%%.*}"
+}
+
+# olt_file_drop <file> <sn>: the serial's lines removed, the file rewritten only when it holds one
+olt_file_drop() {
+	[ -f "$1" ] && grep -q "^$2 " "$1" || return 0
+	sed -i "/^$2 /d" "$1"
+}
 
 # olt_ports: the PON ports, pon1 first
 olt_ports() {

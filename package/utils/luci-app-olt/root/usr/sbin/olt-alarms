@@ -11,13 +11,16 @@ limit() {
 	uci -q get "olt.thresholds.$1" || echo "$2"
 }
 
-mkdir -p "${OLT_ALARMS%/*}" "${OLT_BASELINE%/*}"
-touch "$OLT_ALARMS" "$OLT_BASELINE"
+mkdir -p "${OLT_ALARMS%/*}" "${OLT_BASELINE%/*}" "${OLT_BASELINE_RUN%/*}"
+touch "$OLT_ALARMS" "$OLT_BASELINE" "$OLT_BASELINE_RUN"
 while :; do
 	if [ -r "$OLT_TABLE" ]; then
 		# each tagged ONU's splitter: "<sn> <nap>"
 		uci -q show olt | sed -n "s/^olt\.onu_\([A-Za-z0-9]*\)\.nap='\(.*\)'$/\1 \2/p" > "$OLT_ALARMS.naps"
-		awk -v now="$(date +%s)" -v hyst=1 -v naps="$OLT_ALARMS.naps" -v base="$OLT_BASELINE" \
+		# the forced ONUs (UCI config onu): only their baseline goes to flash
+		uci -q show olt | sed -n "s/^olt\.onu_\([A-Za-z0-9]*\)=onu$/\1/p" > "$OLT_ALARMS.forced"
+		awk -v now="$(date +%s)" -v hyst=1 -v naps="$OLT_ALARMS.naps" -v forced="$OLT_ALARMS.forced" \
+			-v base="$OLT_BASELINE" -v base_run="$OLT_BASELINE_RUN" \
 			-v drift="$(limit onu_rx_drift 3)" -v nap_drift="$(limit nap_low 3)" \
 			-v onu_rx_low="$(limit onu_rx_low -27)" -v onu_rx_high="$(limit onu_rx_high -8)" \
 			-v onu_tx_low="$(limit onu_tx_low 0.5)" -v onu_tx_high="$(limit onu_tx_high 5)" \
@@ -49,12 +52,27 @@ while :; do
 				split(line, f, " ")
 				nap[f[1]] = f[2]
 			}
-			# each ONU baseline: its first onu_rx read after 10 min online (flash), kept while its serial is in the table
-			while ((getline line < base) > 0) {
+			while ((getline line < forced) > 0)
+				fixed[line] = 1
+			# each ONU baseline: its first onu_rx read after 10 min online; of a forced ONU on flash (base) while it
+			# stays forced, of an auto ONU in RAM (base_run) while its serial is in the table
+			load(base, "f")
+			load(base_run, "r")
+		}
+		function load(file, where,   line, f) {
+			while ((getline line < file) > 0) {
 				split(line, f, " ")
 				bl[f[1]] = f[2]
+				from[f[1]] = where
 			}
-			close(base)
+			close(file)
+		}
+		function save(file, where,   s) {
+			printf "" > file ".new"
+			for (s in bl)
+				if (from[s] == where) print s " " bl[s] > file ".new"
+			close(file ".new")
+			if (system("mv " file ".new " file)) print "baseline not saved: " file
 		}
 		$1 == "onu" {
 			delete kv
@@ -72,10 +90,8 @@ while :; do
 			rx = kv["onu_rx_dbm"]
 			if (kv["online"] != 1 || rx == "-" || rx == "")
 				next
-			if (!(sn in bl) && kv["up_s"] >= 600) {
+			if (!(sn in bl) && kv["up_s"] >= 600)
 				bl[sn] = rx
-				dirty = 1
-			}
 			k = $2 " onu_rx_drift"
 			if (sn in bl && (k in up ? bl[sn] - rx > drift - hyst : bl[sn] - rx > drift)) keep[k] = rx
 			if (!(sn in nap))
@@ -86,17 +102,24 @@ while :; do
 			if (sn in bl) bv[n, ++bc[n]] = bl[sn]
 		}
 		END {
-			for (s in bl)
-				if (!(s in seen)) {
+			# a file is rewritten only when one of its lines is learned, moved or forgotten
+			for (s in bl) {
+				where = s in fixed ? "f" : "r"
+				if (where == from[s])
+					if (where == "f" || s in seen)
+						continue
+				if (s in from)
+					dirty[from[s]] = 1
+				if (where == "r" && !(s in seen)) {
 					delete bl[s]
-					dirty = 1
+					delete from[s]
+					continue
 				}
-			if (dirty) {
-				printf "" > base ".new"
-				for (s in bl) print s " " bl[s] > base ".new"
-				close(base ".new")
-				if (system("mv " base ".new " base)) print "baseline not saved: " base
+				from[s] = where
+				dirty[where] = 1
 			}
+			if ("f" in dirty) save(base, "f")
+			if ("r" in dirty) save(base_run, "r")
 			# a splitter: half its online ONUs low, or its median below its baseline median
 			for (n in cnt) {
 				k = "nap:" n " nap_low"

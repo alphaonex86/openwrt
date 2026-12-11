@@ -208,13 +208,12 @@ call)
 		json_dump
 		;;
 	port_set)
-		# applied first, then kept in UCI olt.<port> for the next boot (/etc/init.d/olt-port)
+		# applied first, then kept in UCI olt.<port> for the next boot (/etc/init.d/olt-port), written only on a change
 		json_get_var key key
 		json_get_var value value
 		json_init
 		if err=$(olt_port_apply "$key" "$value" 2>&1); then
-			uci -q get "olt.$port" >/dev/null || uci set "olt.$port=pon"
-			if uci set "olt.$port.$key=$value" && uci commit olt; then
+			if olt_uci_keep "olt.$port" pon "$key=$value"; then
 				json_add_boolean ok 1
 			else
 				json_add_string error "$key applied, but not saved in /etc/config/olt"
@@ -241,7 +240,8 @@ call)
 		;;
 	onu_add|onu_set)
 		# onu_add authorizes a serial (vlan: the port's auto-add VLAN when absent); onu_set changes an added
-		# ONU's VLAN or tags; both kept in UCI config onu 'onu_<SN>' for the next boot (/etc/init.d/olt-port)
+		# ONU's VLAN or tags; both kept in UCI config onu 'onu_<SN>' for the next boot (/etc/init.d/olt-port): a forced
+		# ONU, written only on a change
 		json_get_var sn sn
 		json_get_var vlan vlan
 		json_get_var name name
@@ -258,9 +258,7 @@ call)
 		fi
 		if [ -n "$err" ]; then
 			json_add_string error "$err"
-		elif uci set "$section=onu" && uci set "$section.sn=$sn" && uci set "$section.port=$port" && uci set "$section.vlan=$vlan" &&
-			{ [ -z "$name" ] || uci set "$section.name=$name"; } &&
-			{ [ -z "$nap" ] || uci set "$section.nap=$nap"; } && uci commit olt; then
+		elif olt_uci_keep "$section" onu "sn=$sn" "port=$port" "vlan=$vlan" ${name:+"name=$name"} ${nap:+"nap=$nap"}; then
 			json_add_boolean ok 1
 		else
 			json_add_string error "$sn added, but not saved in /etc/config/olt"
@@ -294,15 +292,18 @@ call)
 		if [ -n "$err" ]; then
 			json_add_string error "$err"
 		else
-			# the key file: rewritten without this band's line, root only, then the new key appended
-			umask 077
-			mkdir -p "${OLT_WIFI_KEYS%/*}"
-			{ [ -r "$OLT_WIFI_KEYS" ] && grep -v "^$sn $band " "$OLT_WIFI_KEYS"; [ -z "$ssid" ] || echo "$sn $band $key"; } \
-				> "$OLT_WIFI_KEYS.new" && mv "$OLT_WIFI_KEYS.new" "$OLT_WIFI_KEYS" &&
+			# the key file, only when this band's key changes: rewritten without its line, root only, the new key appended
+			stored=$(olt_wifi_key "$sn" "$band")
+			if [ "$stored" != "${ssid:+$key}" ]; then
+				umask 077
+				mkdir -p "${OLT_WIFI_KEYS%/*}"
+				{ [ -r "$OLT_WIFI_KEYS" ] && grep -v "^$sn $band " "$OLT_WIFI_KEYS"; [ -z "$ssid" ] || echo "$sn $band $key"; } \
+					> "$OLT_WIFI_KEYS.new" && mv "$OLT_WIFI_KEYS.new" "$OLT_WIFI_KEYS"
+			fi &&
 			if [ -z "$ssid" ]; then
-				uci -q delete "$section.wifi${band}_ssid"; uci -q delete "$section.wifi${band}_enabled"; uci commit olt
+				olt_uci_drop "$section" "wifi${band}_ssid" "wifi${band}_enabled"
 			else
-				uci set "$section.wifi${band}_ssid=$ssid" && uci set "$section.wifi${band}_enabled=$enabled" && uci commit olt
+				olt_uci_keep "$section" onu "wifi${band}_ssid=$ssid" "wifi${band}_enabled=$enabled"
 			fi && json_add_boolean ok 1 || json_add_string error "WiFi of $sn applied, but not saved"
 		fi
 		json_dump
@@ -314,11 +315,12 @@ call)
 		''|*[!A-Za-z0-9]*) json_add_string error "sn: letters and digits only" ;;
 		*)
 			if err=$(olt_onu_delete "$sn" 2>&1); then
-				uci -q delete "olt.onu_$sn"
-				uci commit olt
-				[ -f "$OLT_BASELINE" ] && sed -i "/^$sn /d" "$OLT_BASELINE"
-				[ -f "$OLT_WIFI_KEYS" ] && sed -i "/^$sn /d" "$OLT_WIFI_KEYS"
-				json_add_boolean ok 1
+				if olt_uci_drop "olt.onu_$sn" && olt_file_drop "$OLT_BASELINE" "$sn" &&
+					olt_file_drop "$OLT_BASELINE_RUN" "$sn" && olt_file_drop "$OLT_WIFI_KEYS" "$sn"; then
+					json_add_boolean ok 1
+				else
+					json_add_string error "$sn withdrawn, but not removed from /etc/config/olt or /etc/olt"
+				fi
 			else
 				json_add_string error "$err"
 			fi

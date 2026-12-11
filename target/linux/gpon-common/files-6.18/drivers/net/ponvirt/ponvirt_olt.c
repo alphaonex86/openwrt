@@ -162,9 +162,21 @@ static void pvo_unsupported(void *sh, const char *kind, int cls, u32 val, const 
 	pr_info_ratelimited("ponvirt_olt: unsupported %s %d 0x%x (want %s)\n", kind, cls, val, want ? want : "-");
 }
 
+/* pon0's carrier as a real OLT PON netdev reports it (gpon_olt_pon): its downstream sender on, while the port is up */
+static void pvo_carrier(void)
+{
+	if (!pvo->pon)
+		return;
+	if (!pvo->dark && netif_running(pvo->pon))
+		netif_carrier_on(pvo->pon);
+	else
+		netif_carrier_off(pvo->pon);
+}
+
 static int pvo_laser(void *sh, bool on)
 {
 	pvo->dark = !on;
+	pvo_carrier();
 	return 0;
 }
 
@@ -265,12 +277,14 @@ static netdev_tx_t pvo_pon_xmit(struct sk_buff *skb, struct net_device *dev)
 static int pvo_pon_open(struct net_device *dev)
 {
 	netif_start_queue(dev);
+	pvo_carrier();
 	return 0;
 }
 
 static int pvo_pon_stop(struct net_device *dev)
 {
 	netif_stop_queue(dev);
+	pvo_carrier();
 	return 0;
 }
 
@@ -476,6 +490,7 @@ static int __init ponvirt_olt_init(void)
 	pvo->pon->netdev_ops = &pvo_pon_ops;
 	pvo->pon->max_mtu = PONVIRT_MTU - PV_GEM_HDR - ETH_HLEN;
 	eth_hw_addr_random(pvo->pon);
+	netif_carrier_off(pvo->pon);
 	rc = register_netdev(pvo->pon);
 	if (rc) {
 		pr_err("ponvirt_olt: pon0 not registered (%d)\n", rc);

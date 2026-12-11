@@ -995,9 +995,10 @@ config KERNEL_PON_VIRT_OLT
 
 config KERNEL_PON_VIRT
 	bool "Virtual ONU PON MAC on virtio-mmio (an ONU image's VM variant)"
-	select KERNEL_VIRTIO_MMIO
+	select KERNEL_VIRTIO_MMIO if !TARGET_realtek_luna_virt && !TARGET_realtek_elnath_virt
 	select KERNEL_VIRTIO_NET
-	default n
+	# The virt subtargets' virtual unit is ponvirt itself: off there, every simulation loses its PON MAC.
+	default y if TARGET_realtek_luna_virt || TARGET_realtek_elnath_virt
 	help
 	  CONFIG_PON_VIRT: our GPON ONU core over the VM's virtio wire to the host
 	  splitter, in place of the board's PON MAC (build-openwrt.py variant

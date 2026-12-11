@@ -146,6 +146,11 @@ int omci_onu_emit_veip_up_avc(struct omci_onu *o, u8 *out);
 int omci_onu_owed_avc(struct omci_onu *o, u8 *out);
 void omci_onu_owed_avc_sent(struct omci_onu *o);
 
+/* A PPTP Ethernet UNI's operational state AVC (ME 11 #6) owed since omci_uni_link_set() moved
+ * it, 0 when none; omci_onu_uni_link_avc_sent(@msg) only after a successful TX submission. */
+int omci_onu_uni_link_avc(struct omci_onu *o, u8 *out);
+void omci_onu_uni_link_avc_sent(struct omci_onu *o, const u8 *msg);
+
 /* ★★★ THE ALARM SURFACE (G.988 clause 11.2.2), in the core, once. */
 void omci_onu_set_alarms(struct omci_onu *o, u16 class_id, u16 inst,
 			 u16 bitmap);

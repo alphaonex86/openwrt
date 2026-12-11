@@ -3153,6 +3153,7 @@ static struct {
 	int (*tx)(void *, const u8 *, unsigned int);
 	void (*tx_fence)(void *);
 	int (*uni_admin_set)(void *, unsigned int, bool);
+	int (*uni_link_get)(void *, unsigned int, bool *, unsigned int *, bool *);
 	struct luna_omci_frame queue[LUNA_OMCI_QUEUE_LEN];
 	u64 rx_ns[LUNA_OMCI_QUEUE_LEN];		/* when each queued request arrived */
 	struct gpon_lat turnaround;		/* request in -> response handed to TX */
@@ -3507,6 +3508,22 @@ int luna_omci_attach(struct omci_onu *onu, void *cookie, u8 seed,
 }
 EXPORT_SYMBOL(luna_omci_attach);
 
+int luna_omci_uni_link_source(void *cookie,
+			      int (*get)(void *, unsigned int, bool *, unsigned int *, bool *))
+{
+	unsigned long flags;
+	int rc = -ENODEV;
+
+	spin_lock_irqsave(&luna_omci_lock, flags);
+	if (cookie && luna_omci.cookie == cookie) {
+		luna_omci.uni_link_get = get;
+		rc = 0;
+	}
+	spin_unlock_irqrestore(&luna_omci_lock, flags);
+	return rc;
+}
+EXPORT_SYMBOL(luna_omci_uni_link_source);
+
 void luna_omci_detach(void *cookie)
 {
 	unsigned long flags;
@@ -3524,6 +3541,7 @@ void luna_omci_detach(void *cookie)
 		luna_omci.tx = NULL;
 		luna_omci.tx_fence = NULL;
 		luna_omci.uni_admin_set = NULL;
+		luna_omci.uni_link_get = NULL;
 		luna_omci.count = 0;
 		memset(&luna_omci.binding, 0, sizeof(luna_omci.binding));
 	}
@@ -3672,6 +3690,45 @@ static void luna_omci_report_selftest(void)
 	spin_unlock_irqrestore(&luna_omci_lock, flags);
 	if (n && luna_omci_send(msg, n))
 		pr_warn_ratelimited("luna-gpon: ANI-G Test Result not sent (OMCI TX error)\n");
+}
+
+/* ME 11 #6/#7 follow the link each UNI's port runs, read by the Ethernet shell; an AVC when #6 moves. */
+static void luna_omci_report_uni_link(void)
+{
+	u8 msg[OMCI_LEN], i;
+	unsigned long flags;
+	int n = 0, ret;
+
+	spin_lock_irqsave(&luna_omci_lock, flags);
+	if (luna_omci.onu && luna_omci.uni_link_get) {
+		if (luna_uni_port_n < luna_omci.onu->pptp_eth_uni.n)
+			pr_warn_once("luna-gpon: %u of %u UNIs have no declared switch port: their link COULD NOT ASK, reported disabled\n",
+				     luna_omci.onu->pptp_eth_uni.n - luna_uni_port_n, luna_omci.onu->pptp_eth_uni.n);
+		for (i = 0; i < luna_uni_port_n && i < luna_omci.onu->pptp_eth_uni.n; i++) {
+			unsigned int mbps = 0;
+			bool up = false, full = false;
+
+			if (luna_omci.uni_link_get(luna_omci.cookie, luna_uni_port[i], &up, &mbps, &full))
+				pr_warn_ratelimited("luna-gpon: UNI slot %u port %u: link COULD NOT ASK, its report kept\n",
+						    i, luna_uni_port[i]);
+			else
+				omci_uni_link_set(luna_omci.onu, i, up, mbps, full);
+		}
+	}
+	if (luna_omci.onu && READ_ONCE(luna_ploam.omcc_installed))
+		n = omci_onu_uni_link_avc(luna_omci.onu, msg);
+	spin_unlock_irqrestore(&luna_omci_lock, flags);
+	if (!n)
+		return;
+	ret = luna_omci_send(msg, n);
+	if (ret) {
+		pr_warn_ratelimited("luna-gpon: UNI link AVC not sent (OMCI TX error %d), retried\n", ret);
+		return;
+	}
+	spin_lock_irqsave(&luna_omci_lock, flags);
+	if (luna_omci.onu)
+		omci_onu_uni_link_avc_sent(luna_omci.onu, msg);
+	spin_unlock_irqrestore(&luna_omci_lock, flags);
 }
 
 /* Timer consumer serializes alarm TX with Get All Alarms resynchronization. */
@@ -4789,8 +4846,10 @@ static void luna_omci_service(void)
 	luna_omci_poll();
 	luna_data_reconcile();
 	luna_omci_report_selftest();
-	if (!(luna_ploam.ticks % LUNA_OMCI_ALARM_TICKS))
+	if (!(luna_ploam.ticks % LUNA_OMCI_ALARM_TICKS)) {
 		luna_omci_report_alarm();
+		luna_omci_report_uni_link();
+	}
 }
 
 /* THE OLT'S VLAN SERVICE MODEL REACHES THIS FAMILY -- and what it can do

@@ -249,6 +249,11 @@ struct omci_onu {
 	u8	uni_expected[OMCI_UNI_MAX];
 	u16	uni_max_frame[OMCI_UNI_MAX];
 	u16	uni_pause[OMCI_UNI_MAX];
+	/* ME 11 #6/#7 from the link the shell last read on each port (omci_uni_link_set), and bit i:
+	 * slot i's #6 moved and its AVC is not sent yet.  Physical, so they survive a MIB reset. */
+	u8	uni_oper[OMCI_UNI_MAX];
+	u8	uni_cfg_ind[OMCI_UNI_MAX];
+	u8	uni_link_avc;
 	/* the equipment slots; survives omci_onu_reinit() like the panel */
 	struct omci_slot	slots[OMCI_SLOT_MAX];
 	u8	slots_n;
@@ -714,6 +719,10 @@ u8 omci_uni_take_changed(struct omci_uni_inv *inv);
 
 /* Put a drained obligation BACK, because the family could not apply it. */
 void omci_uni_mark_changed(struct omci_uni_inv *inv, u8 slot);
+
+/* The link PPTP Ethernet UNI slot @slot's port runs, as its shell read it: ME 11 #6 and #7
+ * (G.988 9.5.1), an AVC owed when #6 moves.  -> false: no such slot. */
+bool omci_uni_link_set(struct omci_onu *o, u8 slot, bool up, unsigned int mbps, bool full_duplex);
 
 /* ★★★ DRAINING THE OBLIGATION IS G.988 WORK, AND IT WAS WRITTEN TWICE (measured 2026-09-14). */
 enum omci_uni_apply_rc {

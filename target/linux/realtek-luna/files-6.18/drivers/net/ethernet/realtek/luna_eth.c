@@ -2423,6 +2423,22 @@ static int luna_uni_admin_set(void *cookie, unsigned int port, bool locked)
 	return 0;
 }
 
+/* One UNI's link as its MAC runs it (P_ABLTY), for ME 11 #6/#7. */
+static int luna_uni_link_get(void *cookie, unsigned int port, bool *up, unsigned int *mbps, bool *full)
+{
+	static const u16 speed_mbps[] = { 10, 100, 1000, 0 };	/* ABLTY_SPEED; 3 is reserved */
+	struct luna_eth *ep = cookie;
+	u32 v;
+
+	if (!ep || !ep->sw || port >= ep->swm->n_copper || !ep->swm->p_ablty)
+		return -EINVAL;
+	v = ioread32(ep->sw + ep->swm->p_ablty + port * 4);
+	*up = v & ABLTY_LINK;
+	*mbps = speed_mbps[v & ABLTY_SPEED];
+	*full = v & ABLTY_DUPLEX;
+	return 0;
+}
+
 static void luna_eth_omci_release(void *cookie)
 {
 	WRITE_ONCE(g_ep, NULL);
@@ -2749,6 +2765,9 @@ static int luna_eth_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 	ret = devm_add_action_or_reset(dev, luna_eth_omci_release, ep);
+	if (ret)
+		return ret;
+	ret = luna_omci_uni_link_source(ep, luna_uni_link_get);
 	if (ret)
 		return ret;
 	WRITE_ONCE(g_ep, ep);

@@ -238,6 +238,8 @@ enum omci_attr_dyn {
 	OMCI_DYN_UNI_TYPE,	/* ME 11 #2: the SENSED type -- the capability */
 	OMCI_DYN_UNI_MAX_FRAME,	/* ME 11 #8: as the OLT set it */
 	OMCI_DYN_UNI_PAUSE,	/* ME 11 #10: as the OLT set it */
+	OMCI_DYN_UNI_OPER,	/* ME 11 #6: the link its port runs, as the shell read it */
+	OMCI_DYN_UNI_CFG_IND,	/* ME 11 #7: the rate and duplex of that link */
 	OMCI_DYN_UNIG_ADMIN,	/* ME 264 #2: the same, for UNI-G */
 	OMCI_DYN_UNIG_CAP,	/* ME 264 #3: management capability, per
 				 * instance -- the extra UNI-G each board
@@ -423,8 +425,8 @@ static const struct omci_attr omci_attrs[] = {
 	A_CW(11,  3, 1, 0),			/* #3  Auto-detect config */
 	A_CW(11,  4, 1, 0),			/* #4  Eth loopback config */
 	A_D(11,  5, 1, OMCI_DYN_UNI_ADMIN),	/* #5  Admin state */
-	A_C(11,  6, 1, 1),			/* #6  Op state */
-	A_C(11,  7, 1, 0),			/* #7  Config ind */
+	A_D(11,  6, 1, OMCI_DYN_UNI_OPER),	/* #6  Op state */
+	A_D(11,  7, 1, OMCI_DYN_UNI_CFG_IND),	/* #7  Config ind */
 	A_D(11,  8, 2, OMCI_DYN_UNI_MAX_FRAME),	/* #8  Max frame size */
 	A_CW(11,  9, 1, 0),			/* #9  DTE/DCE ind */
 	A_D(11, 10, 2, OMCI_DYN_UNI_PAUSE),	/* #10 Pause time */
@@ -1291,6 +1293,34 @@ void omci_uni_mark_changed(struct omci_uni_inv *inv, u8 slot)
 {
 	if (slot < inv->n)
 		inv->changed |= (u8)(1u << slot);
+}
+
+/* G.988 9.5.1 #7: the full-duplex rate codes, 0x10 added for half duplex; 0 = unknown. */
+static u8 omci_uni_cfg_ind_of(unsigned int mbps, bool full_duplex)
+{
+	static const struct { u16 mbps; u8 code; } rates[] = {
+		{ 10, 0x01 }, { 100, 0x02 }, { 1000, 0x03 }, { 10000, 0x04 }, { 2500, 0x05 }, { 5000, 0x06 },
+	};
+	u8 i;
+
+	for (i = 0; i < ARRAY_SIZE(rates); i++)
+		if (rates[i].mbps == mbps)
+			return rates[i].code | (full_duplex || rates[i].code > 0x03 ? 0 : 0x10);
+	return 0;
+}
+
+bool omci_uni_link_set(struct omci_onu *o, u8 slot, bool up, unsigned int mbps, bool full_duplex)
+{
+	u8 oper = up ? 0 : 1;
+
+	if (slot >= o->pptp_eth_uni.n)
+		return false;
+	o->uni_cfg_ind[slot] = up ? omci_uni_cfg_ind_of(mbps, full_duplex) : 0;
+	if (o->uni_oper[slot] != oper) {
+		o->uni_oper[slot] = oper;
+		o->uni_link_avc |= (u8)(1u << slot);
+	}
+	return true;
 }
 
 bool omci_uni_apply_run(const struct omci_uni_apply_ops *ops, void *sh,
@@ -2345,6 +2375,15 @@ static const u8 *omci_attr_bytes(struct omci_onu *o,
 			val = a->v == OMCI_DYN_UNI_MAX_FRAME ?
 			      (slot < 0 ? OMCI_UNI_MAX_FRAME_DEFAULT : o->uni_max_frame[slot]) :
 			      (slot < 0 ? OMCI_UNI_PAUSE_DEFAULT : o->uni_pause[slot]);
+			break;
+		}
+		case OMCI_DYN_UNI_OPER:
+		case OMCI_DYN_UNI_CFG_IND: {
+			int slot = omci_uni_slot(&o->pptp_eth_uni, inst);
+
+			/* no port read yet: disabled, rate unknown */
+			val = a->v == OMCI_DYN_UNI_OPER ? (slot < 0 ? 1 : o->uni_oper[slot]) :
+			      (slot < 0 ? 0 : o->uni_cfg_ind[slot]);
 			break;
 		}
 		case OMCI_DYN_UNIG_CAP: {
@@ -3428,6 +3467,7 @@ void omci_onu_init(struct omci_onu *o, const u8 sn[8], u8 mds_seed)
 {
 	/* ⚠ THIS READS NOTHING OUT OF. */
 	memset(o, 0, sizeof(*o));
+	memset(o->uni_oper, 1, sizeof(o->uni_oper));	/* disabled until a port is read */
 	memcpy(o->sn, sn, 8);
 	omci_id_default(&o->id);
 	omci_me_reset_values(o);
@@ -3485,7 +3525,7 @@ void omci_onu_reinit(struct omci_onu *o, const u8 sn[8], u8 mds_seed)
 	struct omci_capacity capacity = o->cap;
 	u8 wan_mac[6];
 	bool wan_mac_set = o->wan_mac_set;
-	u8 cap[OMCI_UNI_MAX], type[OMCI_UNI_MAX];
+	u8 cap[OMCI_UNI_MAX], type[OMCI_UNI_MAX], oper[OMCI_UNI_MAX], cfg_ind[OMCI_UNI_MAX];
 	const u8 *profile = o->profile;		/* the shell's, not the session's */
 	u32 profile_n = o->profile_n;
 	u32 resets = o->reset_default_req;
@@ -3494,6 +3534,8 @@ void omci_onu_reinit(struct omci_onu *o, const u8 sn[8], u8 mds_seed)
 	/* ★ THE TYPE IS CARRIED TOO.  It is the panel's, not the session's: an
 	 *   identity change does not turn an FE port into a GE one. */
 	memcpy(type, o->uni_type, sizeof(type));
+	memcpy(oper, o->uni_oper, sizeof(oper));	/* the link is the port's too */
+	memcpy(cfg_ind, o->uni_cfg_ind, sizeof(cfg_ind));
 	memcpy(slots, o->slots, sizeof(slots));
 	memcpy(ip_host, o->ip_host, sizeof(ip_host));
 	memcpy(ip_host_mac, o->ip_host_mac, sizeof(ip_host_mac));
@@ -3524,6 +3566,8 @@ void omci_onu_reinit(struct omci_onu *o, const u8 sn[8], u8 mds_seed)
 	omci_onu_declare_unis(o, pptp.inst, type, pptp.n, unig.inst, cap, unig.n);
 	omci_uni_carry_obligations(&o->pptp_eth_uni, &pptp);
 	omci_uni_carry_obligations(&o->uni_g, &unig);
+	memcpy(o->uni_oper, oper, sizeof(oper));
+	memcpy(o->uni_cfg_ind, cfg_ind, sizeof(cfg_ind));
 }
 
 /* Does this ONU's MIB hold any instance of the class: an upload row or one the

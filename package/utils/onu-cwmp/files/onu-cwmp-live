@@ -2,13 +2,17 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # The native TR-098 rows that change while the unit runs, said before each Inform (onu-cwmp -l): each WLAN's clients
 # from the kernel's station table, their address from the ARP table. WLANConfiguration.N is the N-th wifi-iface.
-P=InternetGatewayDevice.LANDevice.1.WLANConfiguration
+# Hosts.Host.N: every LAN host, from the DHCP leases and the LAN's ARP table.
+L=InternetGatewayDevice.LANDevice.1
+P=$L.WLANConfiguration
 status=$(ubus call network.wireless status) || { logger -t onu-cwmp-live "netifd gave no wireless status"; exit 1; }
 i=0
 while sec=$(uci -X -q show "wireless.@wifi-iface[$i]" | sed -n '1s/^wireless\.\([^=]*\)=wifi-iface$/\1/p'); [ -n "$sec" ]; do
 	i=$((i + 1))
 	dev=$(echo "$status" | jsonfilter -e "@.*.interfaces[@.section='$sec'].ifname" | head -1)
-	{ [ -n "$dev" ] && iw dev "$dev" station dump; } | awk -v p="$P.$i" '
+	dump=$([ -n "$dev" ] && iw dev "$dev" station dump)
+	wifi_macs="$wifi_macs $(echo "$dump" | awk '/^Station /{ print tolower($2) }')"
+	echo "$dump" | awk -v p="$P.$i" '
 		BEGIN { while ((getline l < "/proc/net/arp") > 0) { split(l, f, " "); ip[tolower(f[4])] = f[1] } }
 		/^Station / { n++; mac[n] = tolower($2) }
 		/^[ \t]*authenticated:/ { auth[n] = $2 == "yes" }
@@ -22,3 +26,25 @@ while sec=$(uci -X -q show "wireless.@wifi-iface[$i]" | sed -n '1s/^wireless\.\(
 			}
 		}'
 done
+lan=$(ubus call network.interface.lan status | jsonfilter -e '@.l3_device')
+[ -n "$lan" ] || logger -t onu-cwmp-live "netifd gave no LAN device: Hosts from the leases only"
+leases=$(uci -q get dhcp.@dnsmasq[0].leasefile || echo /tmp/dhcp.leases)
+[ -r "$leases" ] || logger -t onu-cwmp-live "no DHCP lease file $leases: Hosts from ARP only"
+awk -v p="$L.Hosts" -v lan="$lan" -v wifi="$wifi_macs" -v leases="$leases" '
+	function add(m) { if (!(m in seen)) { seen[m] = 1; order[++n] = m } }
+	BEGIN {
+		split(wifi, w, " "); for (k in w) radio[w[k]] = 1
+		while ((getline l < leases) > 0) { split(l, f, " "); m = tolower(f[2]); add(m); dhcp[m] = 1; ip[m] = f[3]; name[m] = f[4] == "*" ? "" : f[4] }
+		while ((getline l < "/proc/net/arp") > 0) {
+			split(l, f, " "); m = tolower(f[4])
+			if (f[6] != lan || f[3] == "0x0" || m == "00:00:00:00:00:00") continue
+			add(m); active[m] = 1; if (!(m in ip)) ip[m] = f[1]
+		}
+		printf "%s.\t0\n%s.HostNumberOfEntries\t0\txsd:unsignedInt\t%d\n%s.Host.\t0\n", p, p, n, p
+		for (k = 1; k <= n; k++) {
+			m = order[k]; d = p ".Host." k "."
+			printf "%s\t0\n%sMACAddress\t0\txsd:string\t%s\n%sIPAddress\t0\txsd:string\t%s\n", d, d, m, d, ip[m]
+			printf "%sHostName\t0\txsd:string\t%s\n%sAddressSource\t0\txsd:string\t%s\n", d, name[m], d, dhcp[m] ? "DHCP" : "Static"
+			printf "%sInterfaceType\t0\txsd:string\t%s\n%sActive\t0\txsd:boolean\t%d\n", d, radio[m] ? "802.11" : "Ethernet", d, active[m]
+		}
+	}'

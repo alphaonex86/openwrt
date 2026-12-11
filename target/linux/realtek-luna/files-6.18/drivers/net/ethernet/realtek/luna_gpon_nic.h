@@ -12,6 +12,11 @@ int luna_omci_attach(struct omci_onu *onu, void *cookie, u8 seed,
 		    void (*tx_fence)(void *),
 		    int (*uni_admin_set)(void *, unsigned int, bool));
 
+/* The Ethernet shell's reader of one UNI port's link (up, Mbit/s, full duplex) for ME 11 #6/#7;
+ * 0 or -errno.  -ENODEV: @cookie is not the attached shell. */
+int luna_omci_uni_link_source(void *cookie,
+			      int (*get)(void *, unsigned int, bool *, unsigned int *, bool *));
+
 /* Ask the common owner to drive whatever the model has accepted and not yet
  * had applied.  Safe from any context: it only schedules. */
 void luna_uni_apply_kick(void);

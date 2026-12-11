@@ -710,3 +710,25 @@ void omci_onu_owed_avc_sent(struct omci_onu *o)
 {
 	o->avc_owed[0] = 0;
 }
+
+int omci_onu_uni_link_avc(struct omci_onu *o, u8 *out)
+{
+	u8 i;
+
+	for (i = 0; i < o->pptp_eth_uni.n; i++)
+		if (o->uni_link_avc & (1u << i)) {
+			omci_emit_avc(o, OMCI_ME_PPTP_ETH_UNI, o->pptp_eth_uni.inst[i], OMCI_ATTR_BIT(6),
+				      &o->uni_oper[i], 1, out);
+			return OMCI_LEN;
+		}
+	return 0;
+}
+
+void omci_onu_uni_link_avc_sent(struct omci_onu *o, const u8 *msg)
+{
+	int slot = omci_uni_slot(&o->pptp_eth_uni, (u16)(msg[6] << 8 | msg[7]));
+
+	/* a link that moved again since @msg was built still owes its own AVC */
+	if (slot >= 0 && msg[10] == o->uni_oper[slot])
+		o->uni_link_avc &= (u8)~(1u << slot);
+}

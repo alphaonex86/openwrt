@@ -464,20 +464,58 @@ static const char *anig_dbm(const struct gpon_olt_omci *e, u8 attr, char out[12]
 	return dbm_word(v && len == 2, (s16)((v ? v[0] : 0) << 8 | (v ? v[1] : 0)) / 5, out);
 }
 
+/* The software image (ME 7) instance whose flag @attr (#2 committed, #3 active) is set, -1 when none says so. */
+static int sw_image_with(const struct gpon_olt_omci *e, u8 attr)
+{
+	u16 inst;
+	u8 len = 0;
+	const u8 *v;
+
+	for (inst = 0; inst < 2; inst++) {
+		v = gpon_olt_mib_get(e, OMCI_ME_SW_IMAGE, inst, attr, &len);
+		if (v && len == 1 && v[0] == 1)
+			return inst;
+	}
+	return -1;
+}
+
+/* An ONU2-G byte attribute (#2 OMCC version) as "0xa0", "-" when not read. */
+static const char *onu2g_hex(const struct gpon_olt_omci *e, u8 attr, char out[8])
+{
+	u8 len = 0;
+	const u8 *v = gpon_olt_mib_get(e, OMCI_ME_ONU2_G, 0, attr, &len);
+
+	if (!v || len != 1)
+		return "-";
+	snprintf(out, 8, "0x%02x", v[0]);
+	return out;
+}
+
 int gpon_olt_port_show(const struct gpon_olt_port *port, unsigned int slot, u32 now_ms, char *buf, size_t size)
 {
 	const struct gpon_olt_link_rec *r;
 	const struct gpon_olt_omci *e;
 	char sn[GPON_SN_TEXT_SIZE], vendor[8], version[16], eqid[24], onu_rx[12], onu_tx[12], olt_rx[12];
+	char sw_active[16], sw_standby[16], omcc[8];
+	int active, committed;
 
 	if (slot >= port->n_eng || !port->pon.onu[slot].used)
 		return 0;
 	r = &port->pon.onu[slot];
 	e = &port->eng[slot];
 	gpon_sn_format(r->sn, sn);
+	active = sw_image_with(e, 3);
+	committed = sw_image_with(e, 2);
+	sw_active[0] = sw_standby[0] = '-';
+	sw_active[1] = sw_standby[1] = 0;
+	if (active >= 0) {
+		mib_word(e, OMCI_ME_SW_IMAGE, active, 1, sw_active, sizeof(sw_active));
+		mib_word(e, OMCI_ME_SW_IMAGE, 1 - active, 1, sw_standby, sizeof(sw_standby));
+	}
 	return scnprintf(buf, size, "onu %u sn %s link %s down %s phase %s online %d gem %u alloc %u omci tx %u rx %u fail %s"
 			 " vlan %u up_s %u last_down %s down_s %d ups %u losses %u rtd %u eqd %u distance_m %u"
-			 " vendor %s version %s equipment_id %s onu_rx_dbm %s onu_tx_dbm %s olt_rx_dbm %s\n",
+			 " vendor %s version %s equipment_id %s onu_rx_dbm %s onu_tx_dbm %s olt_rx_dbm %s"
+			 " sw_active %s sw_standby %s sw_committed %s omcc_version %s\n",
 			 gpon_olt_onu_id(slot), sn, gpon_olt_link_name(r->state),
 			 r->state != GPON_OLT_LINK_UP && r->down ? gpon_olt_down_name(r->down) : "-", gpon_olt_phase_name(e->phase),
 			 e->online, e->prof.gem_port, e->prof.alloc_id, e->tx, e->rx,
@@ -489,7 +527,8 @@ int gpon_olt_port_show(const struct gpon_olt_port *port, unsigned int slot, u32 
 			 mib_word(e, OMCI_ME_ONU_G, 0, 1, vendor, sizeof(vendor)),
 			 mib_word(e, OMCI_ME_ONU_G, 0, 2, version, sizeof(version)),
 			 mib_word(e, OMCI_ME_ONU2_G, 0, 1, eqid, sizeof(eqid)), anig_dbm(e, 10, onu_rx), anig_dbm(e, 14, onu_tx),
-			 dbm_word(r->olt_rx_valid, r->olt_rx_cdbm, olt_rx));
+			 dbm_word(r->olt_rx_valid, r->olt_rx_cdbm, olt_rx), sw_active, sw_standby,
+			 committed < 0 || active < 0 ? "-" : committed == active ? "active" : "standby", onu2g_hex(e, 2, omcc));
 }
 
 static int mib_byte(const struct gpon_olt_omci *e, u16 inst, u8 attr)

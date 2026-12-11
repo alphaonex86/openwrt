@@ -8,7 +8,7 @@ OLT_PON_DEV=${OLT_PON_DEV:-pon0}
 OLT_TABLE0=$OLT_TABLE OLT_PON_DEV0=$OLT_PON_DEV
 OLT_BASELINE=${OLT_BASELINE:-/etc/olt/rx_baseline}
 OLT_WIFI_KEYS=${OLT_WIFI_KEYS:-/etc/olt/wifi_keys}	# "<sn> <band> <key>", root only: a key is never read back
-OLT_PORT_KEYS="max_distance_km auth vlan laser fec_ds onu_isolation"
+OLT_PORT_KEYS="max_distance_km auth vlan laser fec_ds onu_isolation uplink_vlan"
 
 # olt_ports: the PON ports, pon1 first
 olt_ports() {
@@ -42,6 +42,10 @@ olt_port_apply() {
 		}
 		return 0
 		;;
+	uplink_vlan)
+		olt_uplink_apply "$2"
+		return
+		;;
 	max_distance_km|vlan|laser|fec_ds) ;;
 	*) echo "'$1' is not a PON port setting" >&2; return 1 ;;
 	esac
@@ -51,12 +55,51 @@ olt_port_apply() {
 	}
 }
 
-# olt_onu_apply <sn> <vlan>: authorizes the serial on its C-VLAN (0: none) in the PON MAC
+# olt_uplink_vids: the C-VLANs of the port's ONUs (its table, the added ones in UCI) and its auto-add VLAN, sorted
+olt_uplink_vids() {
+	{
+		sed -n 's/^onu .* vlan \([0-9]*\) .*/\1/p; s/^pon .* vlan \([0-9]*\) .*/\1/p' "$OLT_TABLE"
+		uci -q show olt | sed -n "s/^olt\.onu_[^.]*\.vlan='\{0,1\}\([0-9]*\)'\{0,1\}$/\1/p"
+	} | grep -vx 0 | sort -n -u | tr '\n' ' '
+}
+
+# olt_uplink_apply <transparent|filtered>: what the uplink receives of the port's ONUs, by the kernel bridge (netifd):
+# transparent: no VLAN filtering, every C-VLAN passes tagged as the ONU sent it; filtered: VLAN filtering on, only the
+# ONUs' C-VLANs (olt_uplink_vids) pass, tagged, on every port of the bridge. Rewritten and reloaded only on a change.
+olt_uplink_apply() {
+	local br sec vid dev want have name
+	case "$1" in transparent|filtered) ;; *) echo "uplink_vlan: transparent or filtered, not '$1'" >&2; return 1 ;; esac
+	br=$(readlink "/sys/class/net/$OLT_PON_DEV/master") || { echo "uplink_vlan: $OLT_PON_DEV is not a bridge port" >&2; return 1; }
+	br=${br##*/}
+	sec=$(uci -X -q show network | sed -n "s/^network\.\([^.]*\)\.name='$br'$/\1/p" | head -1)
+	[ -n "$sec" ] || { echo "uplink_vlan: no UCI network device section names $br" >&2; return 1; }
+	want=0
+	[ "$1" = filtered ] && want="1 $(olt_uplink_vids)"
+	have=$(uci -q get "network.$sec.vlan_filtering") || have=0
+	[ "$have" = 1 ] && have="1 $(uci -X -q show network | sed -n "s/^network\.olt_${sec}_v\([0-9]*\)=bridge-vlan$/\1/p" | sort -n | tr '\n' ' ')"
+	[ "$want" = "$have" ] && return 0
+	for name in $(uci -X -q show network | sed -n "s/^network\.\(olt_${sec}_v[0-9]*\)=bridge-vlan$/\1/p"); do
+		uci delete "network.$name"
+	done
+	uci set "network.$sec.vlan_filtering=${want%% *}"
+	for vid in ${want#?}; do
+		uci set "network.olt_${sec}_v$vid=bridge-vlan" && uci set "network.olt_${sec}_v$vid.device=$br" &&
+			uci set "network.olt_${sec}_v$vid.vlan=$vid" || { echo "uplink_vlan: VLAN $vid not written" >&2; return 1; }
+		for dev in /sys/class/net/$br/brif/*; do
+			uci add_list "network.olt_${sec}_v$vid.ports=${dev##*/}:t"
+		done
+	done
+	uci commit network && ubus call network reload || { echo "uplink_vlan: netifd refused the bridge change" >&2; return 1; }
+}
+
+# olt_onu_apply <sn> <vlan>: authorizes the serial on its C-VLAN (0: none) in the PON MAC; a filtered uplink admits it
 olt_onu_apply() {
 	echo "add $1 $2" 2>/dev/null > "$OLT_TABLE" || {
 		echo "add $1 vlan $2: refused by the PON MAC (a serial not 4 letters + 8 hex digits, a VLAN over 4094, or no free ONU-ID)" >&2
 		return 1
 	}
+	[ "$(cat "/sys/class/net/$OLT_PON_DEV/brport/bridge/bridge/vlan_filtering" 2>/dev/null)" = 1 ] || return 0
+	olt_uplink_apply filtered
 }
 
 # olt_onu_wifi <sn> <band> <enabled> <key> <ssid> | olt_onu_wifi <sn> <band> clear: the main SSID of band 0 (2.4 GHz)

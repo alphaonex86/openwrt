@@ -81,7 +81,7 @@ int gpon_olt_port_command(struct gpon_olt_port *port, const char *line, size_t l
 int gpon_olt_port_settings_show(const struct gpon_olt_port *port, char *buf, size_t size);
 /* -> the length of @slot's line in an OLT PON MAC's ONU table (one format for every MAC, newline included),
  * 0 for a slot never heard; the line is cut to @size. Its fields: docs/reference/network/OLT-MANAGEMENT.md. */
-#define GPON_OLT_SHOW_LEN	400
+#define GPON_OLT_SHOW_LEN	512
 #define GPON_OLT_COMMAND_LEN	96	/* one written line: the longest is "wifi" with a key and an SSID */
 int gpon_olt_port_show(const struct gpon_olt_port *port, unsigned int slot, u32 now_ms, char *buf, size_t size);
 

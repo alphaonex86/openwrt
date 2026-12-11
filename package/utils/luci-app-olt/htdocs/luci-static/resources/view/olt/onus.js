@@ -16,14 +16,17 @@ var callOnuAdd = rpc.declare({ object: 'olt', method: 'onu_add', params: [ 'sn',
 var callOnuDelete = rpc.declare({ object: 'olt', method: 'onu_delete', params: [ 'sn' ] });
 var callOnuWifiSet = rpc.declare({ object: 'olt', method: 'onu_wifi_set', params: [ 'sn', 'band', 'ssid', 'key', 'enabled' ] });
 
-/* the PON port settings (OLT-MANAGEMENT.md): key, label, the values offered */
+/* the PON port settings (OLT-MANAGEMENT.md): key, label, the values offered as [ value, label ] */
+var ONOFF = [ [ '1', _('Enable') ], [ '0', _('Disable') ] ];
 var SETTINGS = [
-	[ 'max_distance_km', _('Max logic distance (km)'), [ '20', '40', '60' ] ],
-	[ 'auth', _('ONU authorization'), [ 'auto', 'manual' ] ],
+	[ 'max_distance_km', _('Max logic distance (km)'), [ [ '20', '20' ], [ '40', '40' ], [ '60', '60' ] ] ],
+	[ 'auth', _('ONU authorization'), [ [ 'auto', _('Automatic') ], [ 'manual', _('Manual') ] ] ],
 	[ 'vlan', _('Auto-add C-VLAN (0: none)'), null ],
-	[ 'laser', _('Laser'), [ '1', '0' ] ],
-	[ 'fec_ds', _('Downstream FEC'), [ '1', '0' ] ],
-	[ 'onu_isolation', _('ONU isolation'), [ '1', '0' ] ]
+	[ 'laser', _('Laser'), ONOFF ],
+	[ 'fec_ds', _('Downstream FEC'), ONOFF ],
+	[ 'onu_isolation', _('ONU isolation'), ONOFF ],
+	[ 'uplink_vlan', _('Uplink VLAN'), [ [ 'transparent', _('Transparent: every C-VLAN reaches the uplink tagged as the ONU sent it') ],
+		[ 'filtered', _('Filtered: only the ONUs\' C-VLANs reach the uplink, tagged') ] ] ]
 ];
 var LISTED = 12;	/* the list's columns: FIELDS up to the OLT RX */
 
@@ -31,7 +34,9 @@ var FIELDS = [
 	[ 'port', _('PON port') ], [ 'id', _('ONU ID') ], [ 'sn', _('Serial number') ], [ 'name', _('Name') ], [ 'nap', _('NAP') ], [ 'link', _('Link') ], [ 'phase', _('OMCI phase') ],
 	[ 'online', _('Online') ], [ 'distance_m', _('Distance (m)') ], [ 'uptime_s', _('Uptime') ],
 	[ 'onu_rx_dbm', _('ONU RX (dBm)') ], [ 'olt_rx_dbm', _('OLT RX (dBm)') ], [ 'onu_tx_dbm', _('ONU TX (dBm)') ],
-	[ 'vlan', _('C-VLAN') ], [ 'gem', _('GEM port') ], [ 'alloc', _('Alloc-ID') ], [ 'vendor', _('Vendor') ], [ 'version', _('Version') ],
+	[ 'vlan', _('C-VLAN') ], [ 'gem', _('GEM port') ], [ 'alloc', _('Alloc-ID') ], [ 'vendor', _('Vendor') ], [ 'version', _('Hardware version (ONU-G)') ],
+	[ 'sw_active', _('Main software version') ], [ 'sw_standby', _('Standby software version') ],
+	[ 'sw_committed', _('Committed image') ], [ 'omcc_version', _('OMCC version') ],
 	[ 'equipment_id', _('Equipment ID') ], [ 'last_up', _('Last up') ], [ 'last_down', _('Last down') ],
 	[ 'last_down_cause', _('Last down cause') ], [ 'ups', _('Times up') ], [ 'losses', _('Times lost') ],
 	[ 'omci_tx', _('OMCI sent') ], [ 'omci_rx', _('OMCI received') ], [ 'fail', _('Last failure') ],
@@ -53,7 +58,8 @@ function text(key, value) {
 /* the tabs of one ONU: [ tab, title, FIELDS keys ] */
 var TABS = [
 	[ 'status', _('Status'), [ 'id', 'sn', 'name', 'nap', 'link', 'phase', 'online', 'uptime_s', 'last_up', 'last_down',
-		'last_down_cause', 'ups', 'losses', 'vendor', 'version', 'equipment_id', 'omci_tx', 'omci_rx', 'fail' ] ],
+		'last_down_cause', 'ups', 'losses', 'vendor', 'equipment_id', 'version', 'sw_active', 'sw_standby', 'sw_committed',
+		'omcc_version', 'omci_tx', 'omci_rx', 'fail' ] ],
 	[ 'optics', _('Optics'), [ 'onu_rx_dbm', 'onu_tx_dbm', 'olt_rx_dbm', 'distance_m', 'rtd', 'eqd' ] ],
 	[ 'ports', _('Ports'), [] ],
 	[ 'wan', _('WAN / VLAN'), [ 'vlan', 'gem', 'alloc' ] ],
@@ -269,16 +275,13 @@ function portSettings(name, port, refresh) {
 			cell = E('select', { 'class': 'cbi-input-select', 'change': function(ev) {
 				set(s[0], ev.target.value);
 			} }, s[2].map(function(v) {
-				var o = E('option', { 'value': v }, v);
-				o.selected = String(cur) == v;
+				var o = E('option', { 'value': v[0] }, v[1]);
+				o.selected = String(cur) == v[0];
 				return o;
 			}));
 		return E('tr', { 'class': 'tr' }, [ E('td', { 'class': 'td left', 'width': '33%' }, s[1]), E('td', { 'class': 'td left' }, cell) ]);
 	}).concat([ E('tr', { 'class': 'tr' }, [ E('td', { 'class': 'td left' }, _('Optics values')),
-		E('td', { 'class': 'td left' }, port.optics || '-') ]),
-		E('tr', { 'class': 'tr' }, [ E('td', { 'class': 'td left' }, _('Uplink VLAN')),
-		E('td', { 'class': 'td left' }, port.uplink_vlan == 'transparent' ? _('transparent: each ONU\'s C-VLAN reaches the uplink tagged') :
-			port.uplink_vlan || '-') ]) ]));
+		E('td', { 'class': 'td left' }, port.optics || '-') ]) ]));
 }
 
 /* the standing alarms of olt-alarms, one line each */

@@ -49,11 +49,12 @@ while :; do
 				split(line, f, " ")
 				nap[f[1]] = f[2]
 			}
-			# each ONU baseline: its first onu_rx read after 10 min online, written once (flash)
+			# each ONU baseline: its first onu_rx read after 10 min online (flash), kept while its serial is in the table
 			while ((getline line < base) > 0) {
 				split(line, f, " ")
 				bl[f[1]] = f[2]
 			}
+			close(base)
 		}
 		$1 == "onu" {
 			delete kv
@@ -67,12 +68,13 @@ while :; do
 			judge($2, "onu_tx", kv["onu_tx_dbm"], onu_tx_low, onu_tx_high)
 			judge($2, "olt_rx", kv["olt_rx_dbm"], olt_rx_low, olt_rx_high)
 			sn = kv["sn"]
+			seen[sn] = 1
 			rx = kv["onu_rx_dbm"]
 			if (kv["online"] != 1 || rx == "-" || rx == "")
 				next
 			if (!(sn in bl) && kv["up_s"] >= 600) {
 				bl[sn] = rx
-				print sn " " rx >> base
+				dirty = 1
 			}
 			k = $2 " onu_rx_drift"
 			if (sn in bl && (k in up ? bl[sn] - rx > drift - hyst : bl[sn] - rx > drift)) keep[k] = rx
@@ -84,6 +86,17 @@ while :; do
 			if (sn in bl) bv[n, ++bc[n]] = bl[sn]
 		}
 		END {
+			for (s in bl)
+				if (!(s in seen)) {
+					delete bl[s]
+					dirty = 1
+				}
+			if (dirty) {
+				printf "" > base ".new"
+				for (s in bl) print s " " bl[s] > base ".new"
+				close(base ".new")
+				if (system("mv " base ".new " base)) print "baseline not saved: " base
+			}
 			# a splitter: half its online ONUs low, or its median below its baseline median
 			for (n in cnt) {
 				k = "nap:" n " nap_low"

@@ -71,6 +71,10 @@ struct gpon_olt_ploam_ops {
 	void (*ranging_grant)(void *sh, u8 onu_id);
 	void (*link_change)(void *sh, u8 onu_id, enum gpon_olt_link link,
 			    enum gpon_olt_down why);
+	/* optional: true keeps an idle slot from reuse (its serial named by the operator); released: the slot is
+	 * given to a new serial, the owner forgets the old one */
+	bool (*held)(void *sh, u8 onu_id);
+	void (*released)(void *sh, u8 onu_id);
 	gpon_unsup_fn unsupported;
 };
 
@@ -96,6 +100,7 @@ struct gpon_olt_link_rec {
 	u32 lost_ms;		/* when it last left UP; 0: never */
 	u8 last_down;		/* enum gpon_olt_down: why it last left UP */
 	bool olt_rx_valid;	/* the PON MAC measured this ONU's burst power */
+	u32 seq;		/* the PON's change count at its last state change: the oldest idle slot is reused */
 	s16 olt_rx_cdbm;	/* that power, 0.01 dBm */
 };
 
@@ -146,6 +151,8 @@ struct gpon_olt_pon {
 	bool ack_lenient;	/* accept an Acknowledge that names no message */
 	bool started;
 	u32 next_acquire_ms;
+	u32 seq;		/* state changes so far */
+	u8 slots;		/* the slots a new serial may take, the first ones (0: all): those its owner serves */
 	u32 us_rx;
 	u32 us_bad;
 	u32 us_unknown;
@@ -177,6 +184,7 @@ int gpon_olt_pon_disable_sn(struct gpon_olt_pon *p, const u8 sn[8],
 			    bool disable, u32 now_ms);
 u32 gpon_olt_pon_next_ms(const struct gpon_olt_pon *p, u32 now_ms);
 struct gpon_olt_link_rec *gpon_olt_pon_find(struct gpon_olt_pon *p, u8 onu_id);
+int gpon_olt_pon_slot_for(const struct gpon_olt_pon *p, const u8 sn[8]);
 
 u8 gpon_olt_ploam_crc8(const u8 *d, unsigned int len);
 const char *gpon_olt_link_name(unsigned int link);

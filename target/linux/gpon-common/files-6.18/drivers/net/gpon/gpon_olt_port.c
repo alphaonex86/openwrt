@@ -84,20 +84,51 @@ static void port_unsup(void *sh, const char *kind, int cls, u32 val, const char 
 	port->ops->unsupported(port->sh, kind, cls, val, want, data, len);
 }
 
-static const struct gpon_olt_ploam_ops PORT_PLOAM = {
-	.ds_tx = port_ds, .sn_grant = port_sn_grant, .ranging_grant = port_ranging_grant,
-	.link_change = port_link, .unsupported = port_unsup,
-};
-
 static const struct gpon_olt_omci_ops PORT_OMCI = {
 	.omci_tx = port_omci_tx, .unsupported = port_unsup,
+};
+
+/* the slot's engine as gpon_olt_port_init() leaves it: the template's profile, its own alloc-ID and GEM port */
+static void engine_init(struct gpon_olt_port *port, unsigned int slot)
+{
+	struct gpon_olt_profile prof = port->tmpl;
+
+	prof.alloc_id = (u16)(port->tmpl.alloc_id + gpon_olt_onu_id(slot));
+	prof.gem_port = gpon_olt_port_gem(port, slot);
+	gpon_olt_omci_init(&port->eng[slot], &PORT_OMCI, port, gpon_olt_onu_id(slot), &prof);
+}
+
+/* a serial the operator named (gpon_olt_port_authorize) keeps its slot while it is away */
+static bool port_held(void *sh, u8 onu_id)
+{
+	struct gpon_olt_port *port = sh;
+	unsigned int slot = onu_id - 1u;
+
+	return slot < port->n_eng && !memcmp(port->eng[slot].prof.sn, port->pon.onu[slot].sn, 8);
+}
+
+/* an idle slot given to a new serial: nothing of the old ONU (its VLAN, WiFi, MIB copy) reaches the new one */
+static void port_released(void *sh, u8 onu_id)
+{
+	struct gpon_olt_port *port = sh;
+	char sn[GPON_SN_TEXT_SIZE];
+	unsigned int slot = onu_id - 1u;
+
+	gpon_sn_format(port->pon.onu[slot].sn, sn);
+	port_event(port, onu_id, "slot reused, forgets", sn);
+	if (slot < port->n_eng)
+		engine_init(port, slot);
+}
+
+static const struct gpon_olt_ploam_ops PORT_PLOAM = {
+	.ds_tx = port_ds, .sn_grant = port_sn_grant, .ranging_grant = port_ranging_grant,
+	.link_change = port_link, .held = port_held, .released = port_released, .unsupported = port_unsup,
 };
 
 const char *gpon_olt_port_init(struct gpon_olt_port *port, const struct gpon_olt_port_ops *ops, void *sh,
 			       struct gpon_olt_omci *eng, unsigned int n_eng,
 			       const struct gpon_olt_profile *tmpl, bool zero_touch)
 {
-	struct gpon_olt_profile prof;
 	unsigned int i;
 
 	if (!ops || !ops->ds_ploam || !ops->sn_grant || !ops->ranging_grant || !ops->ds_omci || !ops->unsupported)
@@ -115,13 +146,10 @@ const char *gpon_olt_port_init(struct gpon_olt_port *port, const struct gpon_olt
 	port->zero_touch = zero_touch;
 	port->laser = true;
 	gpon_olt_pon_init(&port->pon, &PORT_PLOAM, port);
+	port->pon.slots = (u8)n_eng;
 	gpon_olt_port_set(port, "max_distance_km", 20);
-	for (i = 0; i < n_eng; i++) {
-		prof = *tmpl;
-		prof.alloc_id = (u16)(tmpl->alloc_id + gpon_olt_onu_id(i));
-		prof.gem_port = gpon_olt_port_gem(port, i);
-		gpon_olt_omci_init(&eng[i], &PORT_OMCI, port, gpon_olt_onu_id(i), &prof);
-	}
+	for (i = 0; i < n_eng; i++)
+		engine_init(port, i);
 	return NULL;
 }
 
@@ -213,6 +241,7 @@ int gpon_olt_port_delete(struct gpon_olt_port *port, const u8 sn[8], u32 now_ms)
 	if (assigned(r))
 		gpon_olt_pon_deactivate(&port->pon, gpon_olt_onu_id((unsigned int)slot), now_ms);
 	r->authorized = false;	/* its next serial puts it in the autofind table (auth auto adds it again) */
+	memset(port->eng[slot].prof.sn, 0, 8);	/* no longer held: its slot may go to a new serial */
 	return 0;
 }
 
@@ -343,15 +372,9 @@ int gpon_olt_port_settings_show(const struct gpon_olt_port *port, char *buf, siz
 
 int gpon_olt_port_authorize(struct gpon_olt_port *port, const u8 sn[8], const u8 *password)
 {
-	unsigned int i;
+	int i = gpon_olt_pon_slot_for(&port->pon, sn);	/* the slot gpon_olt_pon_authorize() takes */
 
-	/* the slot gpon_olt_pon_authorize() will take: the serial's own, else the first free */
-	for (i = 0; i < GPON_OLT_PON_ONUS && !(port->pon.onu[i].used && !memcmp(port->pon.onu[i].sn, sn, 8)); i++)
-		;
-	if (i == GPON_OLT_PON_ONUS)
-		for (i = 0; i < GPON_OLT_PON_ONUS && port->pon.onu[i].used; i++)
-			;
-	if (i >= port->n_eng)
+	if (i < 0 || i >= (int)port->n_eng)
 		return -ENOSPC;
 	if (gpon_olt_pon_authorize(&port->pon, sn, password, (u16)(port->tmpl.alloc_id + gpon_olt_onu_id(i))) !=
 	    gpon_olt_onu_id(i))

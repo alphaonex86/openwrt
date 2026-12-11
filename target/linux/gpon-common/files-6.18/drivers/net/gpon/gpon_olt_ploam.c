@@ -92,21 +92,50 @@ static struct gpon_olt_link_rec *by_sn(struct gpon_olt_pon *p, const u8 *sn)
 	return NULL;
 }
 
+static bool idle(const struct gpon_olt_link_rec *r)
+{
+	return r->state == GPON_OLT_LINK_FREE || r->state == GPON_OLT_LINK_AUTOFIND ||
+	       r->state == GPON_OLT_LINK_LOST || r->state == GPON_OLT_LINK_REJECTED;
+}
+
+/* The slot @sn takes: its own, else a free one, else the idle slot unchanged the longest that its owner does not
+ * hold: a replaced ONU or a serial heard once never keeps a slot for good. -1: none. PURE. */
+int gpon_olt_pon_slot_for(const struct gpon_olt_pon *p, const u8 sn[8])
+{
+	int i, oldest = -1, n = p->slots ? p->slots : GPON_OLT_PON_ONUS;
+
+	for (i = 0; i < GPON_OLT_PON_ONUS; i++)
+		if (p->onu[i].used && !memcmp(p->onu[i].sn, sn, 8))
+			return i;
+	for (i = 0; i < n; i++)
+		if (!p->onu[i].used)
+			return i;
+	for (i = 0; i < n; i++) {
+		const struct gpon_olt_link_rec *r = &p->onu[i];
+
+		if (!idle(r) || (p->ops->held && p->ops->held(p->sh, gpon_olt_onu_id((unsigned int)i))))
+			continue;
+		if (oldest < 0 || p->seq - r->seq > p->seq - p->onu[oldest].seq)
+			oldest = i;
+	}
+	return oldest;
+}
+
 static struct gpon_olt_link_rec *new_rec(struct gpon_olt_pon *p, const u8 *sn)
 {
-	unsigned int i;
+	int i = gpon_olt_pon_slot_for(p, sn);
+	struct gpon_olt_link_rec *r;
 
-	for (i = 0; i < GPON_OLT_PON_ONUS; i++) {
-		struct gpon_olt_link_rec *r = &p->onu[i];
-
-		if (r->used)
-			continue;
-		memset(r, 0, sizeof(*r));
-		r->used = true;
-		memcpy(r->sn, sn, 8);
-		return r;
-	}
-	return NULL;
+	if (i < 0)
+		return NULL;
+	r = &p->onu[i];
+	if (r->used && p->ops->released)
+		p->ops->released(p->sh, gpon_olt_onu_id((unsigned int)i));
+	memset(r, 0, sizeof(*r));
+	r->used = true;
+	r->seq = p->seq;
+	memcpy(r->sn, sn, 8);
+	return r;
 }
 
 static void set_link(struct gpon_olt_pon *p, struct gpon_olt_link_rec *r,
@@ -121,6 +150,7 @@ static void set_link(struct gpon_olt_pon *p, struct gpon_olt_link_rec *r,
 	r->state = link;
 	r->down = why;
 	r->since_ms = now;
+	r->seq = ++p->seq;
 	r->tries = 0;
 	if (link != GPON_OLT_LINK_OMCC)
 		r->acks_owed = 0;
@@ -475,6 +505,24 @@ static void expire(struct gpon_olt_pon *p, struct gpon_olt_link_rec *r, u32 now)
 	r->since_ms = now;
 }
 
+/* LOSi: the ONU may still sit at O5 (hung, or it missed the drop); a Deactivate_ONU-ID each
+ * second, in the serial-acquisition round, until it offers its serial again sends it back to ranging, as G.984.3 asks on LOSi. */
+static bool silent(const struct gpon_olt_link_rec *r)
+{
+	return r->used && r->state == GPON_OLT_LINK_LOST && r->down == GPON_OLT_DOWN_LOS;
+}
+
+#define REDEACTIVATE_MS 1000
+
+static void resend_deactivate(struct gpon_olt_pon *p, struct gpon_olt_link_rec *r, u32 now)
+{
+	u8 m[GPON_OLT_PLOAM_DS_LEN];
+
+	build(m, id_of(p, r), GPON_OLT_DS_DEACTIVATE);
+	send(p, m);
+	r->since_ms = now;
+}
+
 void gpon_olt_pon_tick(struct gpon_olt_pon *p, u32 now_ms)
 {
 	unsigned int i;
@@ -495,6 +543,9 @@ void gpon_olt_pon_tick(struct gpon_olt_pon *p, u32 now_ms)
 			m[3] = p->overhead.preamble3_ranged;
 			send(p, m);
 		}
+		for (i = 0; i < GPON_OLT_PON_ONUS; i++)
+			if (silent(&p->onu[i]) && reached(now_ms, p->onu[i].since_ms + REDEACTIVATE_MS))
+				resend_deactivate(p, &p->onu[i], now_ms);
 		if (p->ops->sn_grant)
 			p->ops->sn_grant(p->sh);
 		p->next_acquire_ms = now_ms + p->acquire_ms;

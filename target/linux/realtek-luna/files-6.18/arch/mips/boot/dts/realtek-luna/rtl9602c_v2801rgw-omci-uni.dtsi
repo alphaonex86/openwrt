@@ -5,7 +5,10 @@
 	 * unevenly over 16 T-CONTs. */
 	omci-uni {
 		ethernet-uni-instances = /bits/ 16 <0x0101>;
-		ethernet-uni-ports = /bits/ 8 <0>;
+		/* The switch port of its one copper socket: 1, read on the unit (P_ABLTY link,
+		 * 2026-12-12) and on stock (RLDP portmask 0x2, its LED on port 1). Stock's
+		 * PhysicalPortId 0 is its logical index, not the switch port. */
+		ethernet-uni-ports = /bits/ 8 <1>;
 		ethernet-uni-types = /bits/ 8 <47>;
 		uni-g-instances = /bits/ 16 <0x0101 0x0601 0x0501>;
 		uni-g-management-capability = /bits/ 8 <1 0 1>;

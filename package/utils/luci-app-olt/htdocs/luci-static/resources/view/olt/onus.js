@@ -140,6 +140,7 @@ function wifiTab(onu) {
 			w ? w.state + (w.why ? ' (' + w.why + ')' : '') : '-',
 			E('button', { 'class': 'btn cbi-button-action', 'click': function() { editWifi(onu, band, w); } }, _('Edit')) ];
 	});
+	var bandTable = rowsTable([ _('Band'), _('SSID'), _('Enabled'), _('Sent to the ONU'), '' ], rows, '');
 	var stations = rowsTable([ _('Network'), _('MAC address'), _('Signal / Noise'), _('RX Rate / TX Rate'),
 		_('Channel'), _('WiFi standard') ], clients.map(stationRow),
 		_('The ONU reports no WiFi client list over OMCI: its devices are in the Devices tab'));
@@ -149,6 +150,10 @@ function wifiTab(onu) {
 		fetch(onu.acs + '/api/onu/' + encodeURIComponent(onu.sn)).then(function(r) {
 			return r.ok ? r.json() : Promise.reject(new Error('ACS HTTP ' + r.status));
 		}).then(function(acs) {
+			/* a band row only for a radio the ONU reports (TR-181 Radio.SupportedFrequencyBands) */
+			var have = [].concat.apply([], (acs.radios || []).map(function(r) { return r.bands; }));
+			if (have.length)
+				cbi_update_table(bandTable, rows.filter(function(r, band) { return have.indexOf(BANDS[band].replace(' ', '')) >= 0; }), '');
 			(acs.wifi || []).forEach(function(w) {
 				(w.clients || []).forEach(function(c) {
 					clients.push({ ssid: w.ssid, ifname: w.ifname, mac: c.mac,
@@ -160,7 +165,7 @@ function wifiTab(onu) {
 				E('em', {}, _('The ONU reports no WiFi client list over OMCI: its devices are in the Devices tab')));
 		}).catch(function(e) { console.warn('ONU %s: no client list from its ACS: %s'.format(onu.sn, e)); });
 	return E('div', {}, [
-		rowsTable([ _('Band'), _('SSID'), _('Enabled'), _('Sent to the ONU'), '' ], rows, ''),
+		bandTable,
 		E('h4', {}, _('Associated Stations')),
 		stations,
 		onu.acs ? E('p', {}, E('a', { 'href': onu.acs + '/onu/' + encodeURIComponent(onu.sn), 'target': '_blank' },

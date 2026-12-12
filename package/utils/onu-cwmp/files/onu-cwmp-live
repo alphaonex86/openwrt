@@ -3,14 +3,23 @@
 # The native TR-098 rows that change while the unit runs, said before each Inform (onu-cwmp -l): each WLAN's clients
 # from the kernel's station table, their address from the ARP table. WLANConfiguration.N is the N-th wifi-iface.
 # Hosts.Host.N: every LAN host, from the DHCP leases and the LAN's ARP table. Beside them the TR-181 Device.WiFi rows
-# TR-098 lacks: AccessPoint.N (the N-th wifi-iface) with its SSID.N (interface) on Radio.R (channel, standards, noise)
+# TR-098 lacks: Radio.R, every radio with its bands, and AccessPoint.N (the N-th wifi-iface) with its SSID.N (interface)
+# on its Radio.R (channel, standards, noise)
 # and each client's signal, last rates and standard.
 L=InternetGatewayDevice.LANDevice.1
 P=$L.WLANConfiguration
 W=Device.WiFi
 status=$(ubus call network.wireless status) || { logger -t onu-cwmp-live "netifd gave no wireless status"; exit 1; }
 printf 'Device.\t0\n%s.\t0\n%s.Radio.\t0\n%s.SSID.\t0\n%s.AccessPoint.\t0\n' $W $W $W $W
-radios=
+radios=$(iw phy | awk '$1 == "Wiphy" { print $2 }')
+r=0
+for phy in $radios; do
+	r=$((r + 1))
+	bands=$(iw phy "$phy" info | awk '/^[ \t]*\* [0-9.]+ MHz/ { f = $2 + 0; b[f < 3000 ? "2.4GHz" : f < 5925 ? "5GHz" : "6GHz"] = 1 }
+		END { for (x in b) s = s "," x; sub(/^,/, "", s); print s }')
+	printf '%s.Radio.%d.\t0\n%s.Radio.%d.SupportedFrequencyBands\t0\txsd:string\t%s\n' $W $r $W $r "$bands"
+done
+seen=
 i=0
 while sec=$(uci -X -q show "wireless.@wifi-iface[$i]" | sed -n '1s/^wireless\.\([^=]*\)=wifi-iface$/\1/p'); [ -n "$sec" ]; do
 	i=$((i + 1))
@@ -20,11 +29,9 @@ while sec=$(uci -X -q show "wireless.@wifi-iface[$i]" | sed -n '1s/^wireless\.\(
 	info=$([ -n "$dev" ] && iw dev "$dev" info)
 	phy=$(echo "$info" | awk '$1 == "wiphy" { print "phy" $2 }')
 	mhz=$(echo "$info" | sed -n 's/^[ \t]*channel [0-9]* (\([0-9]*\) MHz).*/\1/p')
-	r=$(echo "$radios" | awk -v phy="$phy" '{ if ($1 == phy) { print NR; exit } } END { if (phy == "") print 0 }')
-	if [ -n "$phy" ] && [ -z "$r" ]; then
-		radios="$radios$phy
-"
-		r=$(echo "$radios" | grep -c .)
+	r=$(echo "$radios" | awk -v phy="$phy" 'phy != "" && $1 == phy { n = NR } END { print n + 0 }')
+	if [ "$r" != 0 ] && ! echo " $seen " | grep -q " $phy "; then
+		seen="$seen $phy"
 		chan=$(echo "$info" | awk '$1 == "channel" { print $2 }')
 		noise=$(iw dev "$dev" survey dump | awk '/frequency:/ { use = /in use/ } use && $1 == "noise:" { print $2; exit }')
 		std=$(iw phy "$phy" info | awk -v mhz="$mhz" '
@@ -37,7 +44,7 @@ while sec=$(uci -X -q show "wireless.@wifi-iface[$i]" | sed -n '1s/^wireless\.\(
 				if (ht[at]) s = s ",n"; if (vht[at]) s = s ",ac"; if (he[at]) s = s ",ax"; if (eht[at]) s = s ",be"
 				sub(/^,/, "", s); print s
 			}')
-		printf '%s.Radio.%d.\t0\n%s.Radio.%d.Channel\t0\txsd:unsignedInt\t%s\n' $W "$r" $W "$r" "$chan"
+		printf '%s.Radio.%d.Channel\t0\txsd:unsignedInt\t%s\n' $W "$r" "$chan"
 		printf '%s.Radio.%d.OperatingStandards\t0\txsd:string\t%s\n' $W "$r" "$std"
 		[ -z "$noise" ] || printf '%s.Radio.%d.Stats.\t0\n%s.Radio.%d.Stats.Noise\t0\txsd:int\t%s\n' $W "$r" $W "$r" "$noise"
 	fi

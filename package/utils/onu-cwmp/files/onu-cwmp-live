@@ -2,27 +2,76 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # The native TR-098 rows that change while the unit runs, said before each Inform (onu-cwmp -l): each WLAN's clients
 # from the kernel's station table, their address from the ARP table. WLANConfiguration.N is the N-th wifi-iface.
-# Hosts.Host.N: every LAN host, from the DHCP leases and the LAN's ARP table.
+# Hosts.Host.N: every LAN host, from the DHCP leases and the LAN's ARP table. Beside them the TR-181 Device.WiFi rows
+# TR-098 lacks: AccessPoint.N (the N-th wifi-iface) with its SSID.N (interface) on Radio.R (channel, standards, noise)
+# and each client's signal, last rates and standard.
 L=InternetGatewayDevice.LANDevice.1
 P=$L.WLANConfiguration
+W=Device.WiFi
 status=$(ubus call network.wireless status) || { logger -t onu-cwmp-live "netifd gave no wireless status"; exit 1; }
+printf 'Device.\t0\n%s.\t0\n%s.Radio.\t0\n%s.SSID.\t0\n%s.AccessPoint.\t0\n' $W $W $W $W
+radios=
 i=0
 while sec=$(uci -X -q show "wireless.@wifi-iface[$i]" | sed -n '1s/^wireless\.\([^=]*\)=wifi-iface$/\1/p'); [ -n "$sec" ]; do
 	i=$((i + 1))
 	dev=$(echo "$status" | jsonfilter -e "@.*.interfaces[@.section='$sec'].ifname" | head -1)
 	dump=$([ -n "$dev" ] && iw dev "$dev" station dump)
 	wifi_macs="$wifi_macs $(echo "$dump" | awk '/^Station /{ print tolower($2) }')"
-	echo "$dump" | awk -v p="$P.$i" '
+	info=$([ -n "$dev" ] && iw dev "$dev" info)
+	phy=$(echo "$info" | awk '$1 == "wiphy" { print "phy" $2 }')
+	mhz=$(echo "$info" | sed -n 's/^[ \t]*channel [0-9]* (\([0-9]*\) MHz).*/\1/p')
+	r=$(echo "$radios" | awk -v phy="$phy" '{ if ($1 == phy) { print NR; exit } } END { if (phy == "") print 0 }')
+	if [ -n "$phy" ] && [ -z "$r" ]; then
+		radios="$radios$phy
+"
+		r=$(echo "$radios" | grep -c .)
+		chan=$(echo "$info" | awk '$1 == "channel" { print $2 }')
+		noise=$(iw dev "$dev" survey dump | awk '/frequency:/ { use = /in use/ } use && $1 == "noise:" { print $2; exit }')
+		std=$(iw phy "$phy" info | awk -v mhz="$mhz" '
+			/^[ \t]*Band [0-9]+:/ { band = $2 + 0 }
+			/^[ \t]*\* [0-9.]+ MHz/ && $2 + 0 == mhz { at = band }
+			/HT Max RX data rate/ { ht[band] = 1 } /VHT Capabilities/ { vht[band] = 1 }
+			/HE Iftypes/ { he[band] = 1 } /EHT Iftypes/ { eht[band] = 1 }
+			END {
+				s = mhz < 3000 ? "b,g" : mhz < 5925 ? "a" : ""
+				if (ht[at]) s = s ",n"; if (vht[at]) s = s ",ac"; if (he[at]) s = s ",ax"; if (eht[at]) s = s ",be"
+				sub(/^,/, "", s); print s
+			}')
+		printf '%s.Radio.%d.\t0\n%s.Radio.%d.Channel\t0\txsd:unsignedInt\t%s\n' $W "$r" $W "$r" "$chan"
+		printf '%s.Radio.%d.OperatingStandards\t0\txsd:string\t%s\n' $W "$r" "$std"
+		[ -z "$noise" ] || printf '%s.Radio.%d.Stats.\t0\n%s.Radio.%d.Stats.Noise\t0\txsd:int\t%s\n' $W "$r" $W "$r" "$noise"
+	fi
+	if [ -n "$dev" ]; then
+		printf '%s.SSID.%d.\t0\n%s.SSID.%d.Name\t0\txsd:string\t%s\n' $W $i $W $i "$dev"
+		[ "$r" = 0 ] || printf '%s.SSID.%d.LowerLayers\t0\txsd:string\t%s.Radio.%d\n' $W $i $W "$r"
+		printf '%s.AccessPoint.%d.\t0\n%s.AccessPoint.%d.SSIDReference\t0\txsd:string\t%s.SSID.%d\n' $W $i $W $i $W $i
+	fi
+	echo "$dump" | awk -v p="$P.$i" -v q="$W.AccessPoint.$i" -v mhz="$mhz" '
+		function kbps(l) { return int(l * 1000 + 0.5) }
+		function standard(l) {    # the mode of the link (HT 4, VHT 5, HE 6, EHT 7) as TR-181 names it; legacy by band
+			if (l ~ /EHT-MCS/) return "be"; if (l ~ /HE-MCS/) return "ax"; if (l ~ /VHT-MCS/) return "ac"
+			if (l ~ / MCS /) return "n"; return mhz >= 5000 ? "a" : l + 0 > 11 ? "g" : "b"
+		}
 		BEGIN { while ((getline l < "/proc/net/arp") > 0) { split(l, f, " "); ip[tolower(f[4])] = f[1] } }
 		/^Station / { n++; mac[n] = tolower($2) }
 		/^[ \t]*authenticated:/ { auth[n] = $2 == "yes" }
+		/^[ \t]*signal:/ { sig[n] = $2 }
+		/^[ \t]*tx bitrate:/ { sub(/^[ \t]*tx bitrate:[ \t]*/, ""); tx[n] = $0 }
+		/^[ \t]*rx bitrate:/ { sub(/^[ \t]*rx bitrate:[ \t]*/, ""); rx[n] = $0 }
 		END {
+			printf "%s.AssociatedDevice.\t0\n", q
 			printf "%s.TotalAssociations\t0\txsd:unsignedInt\t%d\n%s.AssociatedDevice.\t0\n", p, n, p
 			for (k = 1; k <= n; k++) {
 				d = p ".AssociatedDevice." k "."
 				printf "%s\t0\n%sAssociatedDeviceMACAddress\t0\txsd:string\t%s\n", d, d, mac[k]
 				printf "%sAssociatedDeviceIPAddress\t0\txsd:string\t%s\n", d, ip[mac[k]]
 				printf "%sAssociatedDeviceAuthenticationState\t0\txsd:boolean\t%d\n", d, auth[k]
+				d = q ".AssociatedDevice." k "."
+				printf "%s\t0\n%sMACAddress\t0\txsd:string\t%s\n", d, d, mac[k]
+				if (sig[k] != "") printf "%sSignalStrength\t0\txsd:int\t%d\n", d, sig[k]
+				if (tx[k] != "") printf "%sLastDataDownlinkRate\t0\txsd:unsignedInt\t%d\n", d, kbps(tx[k])
+				if (rx[k] != "") printf "%sLastDataUplinkRate\t0\txsd:unsignedInt\t%d\n", d, kbps(rx[k])
+				if (tx[k] != "") printf "%sOperatingStandard\t0\txsd:string\t%s\n", d, standard(tx[k])
 			}
 		}'
 done

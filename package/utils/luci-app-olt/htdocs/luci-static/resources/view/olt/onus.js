@@ -86,12 +86,44 @@ function rowsTable(titles, rows, empty) {
 	return t;
 }
 
-/* the ONU's WiFi clients in the layout and signal icons of LuCI's own associated-stations table */
-function signalIcon(dbm) {
-	var q = Math.min(Math.max(2 * (dbm + 100), 0), 100);
-	var icon = q == 0 ? 'signal-0' : q < 25 ? 'signal-0-25' : q < 50 ? 'signal-25-50' : q < 75 ? 'signal-50-75' : 'signal-75-100';
-	return E('span', { 'class': 'ifacebadge', 'title': '%d dBm'.format(dbm) }, [
-		E('img', { 'src': L.resource('icons/%s.png').format(icon) }), ' %d dBm'.format(dbm) ]);
+/* the ONU's WiFi clients drawn as LuCI's Network > Wireless associated stations: its badges, icons and thresholds */
+function signalBadge(dbm, noise) {
+	var q = Math.min((dbm + 110) / 70 * 100, 100);
+	var icon = q < 0 ? 'none' : q == 0 ? '000-000' : q < 25 ? '000-025' : q < 50 ? '025-050' : q < 75 ? '050-075' : '075-100';
+	return E('div', { 'class': 'ifacebadge', 'title': noise ? '%s: %d %s / %s: %d %s / %s: %d %s'.format(_('Signal'), dbm, _('dBm'),
+		_('Noise'), noise, _('dBm'), _('SNR'), dbm - noise, _('dBm')) : '%s %d %s'.format(_('Signal'), dbm, _('dBm')) }, [
+		E('img', { 'src': L.resource('icons/signal-%s.svg').format(icon) }),
+		E('span', {}, ' ' + (noise ? '%d/%d\xa0%s' : '%d\xa0%s').format(dbm, noise || _('dBm'), _('dBm')))
+	]);
+}
+
+/* the generation people know from the link's standard (HT 4, VHT 5, HE 6, EHT 7), the IEEE name small after it */
+var WIFI_GEN = { 'n': 4, 'ac': 5, 'ax': 6, 'be': 7 };
+function standardCell(std) {
+	if (!std)
+		return '-';
+	return E('span', {}, [ WIFI_GEN[std] ? 'WiFi %d'.format(WIFI_GEN[std]) : std, ' ', E('small', {}, '(802.11%s)'.format(std)) ]);
+}
+
+function rateLine(kbps) {
+	return kbps != null ? '%s\xa0%s'.format(kbps / 1000, _('Mbit/s')) : '-';
+}
+
+function stationRow(c) {
+	return [
+		E('span', { 'class': 'ifacebadge' }, [ E('img', { 'src': L.resource('icons/wifi.svg') }),
+			E('span', {}, [ ' %s '.format(c.ssid || '?'), c.ifname ? E('small', {}, '(%s)'.format(c.ifname)) : '' ]) ]),
+		c.mac,
+		c.name ? E('span', {}, [ c.name, c.ip ? E('span', { 'class': 'hide-xs' }, ' (%s)'.format(c.ip)) : '' ]) : c.ip || '?',
+		c.signal != null ? signalBadge(c.signal, c.noise) : '-',
+		E('span', {}, [ E('span', {}, rateLine(c.rx_kbps)), E('br'), E('span', {}, rateLine(c.tx_kbps)) ]),
+		c.channel || '-',
+		standardCell(c.standard)
+	];
+}
+
+function num(v) {
+	return v != null && v !== '' && !isNaN(+v) ? +v : null;
 }
 
 var BANDS = [ '2.4 GHz', '5 GHz' ];
@@ -101,19 +133,40 @@ function wifiTab(onu) {
 	var wifi = onu.wifi || [], clients = [];
 	var rows = BANDS.map(function(name, band) {
 		var w = wifi.filter(function(x) { return x.band == band; })[0];
-		if (w && w.clients)
-			clients = clients.concat(w.clients);
+		(w && w.clients || []).forEach(function(c) {
+			clients.push({ ssid: w.ssid, mac: c.mac, signal: c.signal_dbm, rx_kbps: c.rx_mbps != null ? c.rx_mbps * 1000 : null,
+				tx_kbps: c.tx_mbps != null ? c.tx_mbps * 1000 : null });
+		});
 		return [ name, w ? w.ssid : E('em', {}, _('as the ONU has it')), w ? (w.enabled ? _('yes') : _('no')) : '-',
 			w ? w.state + (w.why ? ' (' + w.why + ')' : '') : '-',
 			E('button', { 'class': 'btn cbi-button-action', 'click': function() { editWifi(onu, band, w); } }, _('Edit')) ];
 	});
+	var stations = rowsTable([ _('Network'), _('MAC address'), _('Host'), _('Signal / Noise'), _('RX Rate / TX Rate'),
+		_('Channel'), _('WiFi standard') ], clients.map(stationRow),
+		_('The ONU reports no WiFi client list over OMCI: its devices are in the Devices tab'));
+	/* OMCI has no client list: the ONU's TR-098 AssociatedDevice rows and TR-181 Device.WiFi beside them, as its ACS
+	   keeps them; TR-069 has no station disconnect, so no Disconnect column */
+	if (onu.acs)
+		fetch(onu.acs + '/api/onu/' + encodeURIComponent(onu.sn)).then(function(r) {
+			return r.ok ? r.json() : Promise.reject(new Error('ACS HTTP ' + r.status));
+		}).then(function(acs) {
+			var host = {};
+			(acs.hosts || []).forEach(function(h) { host[h.mac] = h; });
+			(acs.wifi || []).forEach(function(w) {
+				(w.clients || []).forEach(function(c) {
+					var h = host[c.mac] || {};
+					clients.push({ ssid: w.ssid, ifname: w.ifname, mac: c.mac, name: h.name, ip: c.ip || h.ip,
+						signal: num(c.signal), noise: num(w.radio_noise), rx_kbps: num(c.rx_kbps), tx_kbps: num(c.tx_kbps),
+						channel: w.radio_channel || w.channel, standard: c.standard });
+				});
+			});
+			cbi_update_table(stations, clients.map(stationRow),
+				E('em', {}, _('The ONU reports no WiFi client list over OMCI: its devices are in the Devices tab')));
+		}).catch(function(e) { console.warn('ONU %s: no client list from its ACS: %s'.format(onu.sn, e)); });
 	return E('div', {}, [
 		rowsTable([ _('Band'), _('SSID'), _('Enabled'), _('Sent to the ONU'), '' ], rows, ''),
 		E('h4', {}, _('Associated Stations')),
-		rowsTable([ _('MAC address'), _('Host'), _('Signal'), _('RX Rate / TX Rate') ], clients.map(function(c) {
-			return [ c.mac, c.host || '-', c.signal_dbm != null ? signalIcon(c.signal_dbm) : '-',
-				c.rx_mbps != null ? '%d / %d Mbit/s'.format(c.rx_mbps, c.tx_mbps) : '-' ];
-		}), _('The ONU reports no WiFi client list over OMCI: its devices are in the Devices tab')),
+		stations,
 		onu.acs ? E('p', {}, E('a', { 'href': onu.acs + '/onu/' + encodeURIComponent(onu.sn), 'target': '_blank' },
 			_('Its WiFi clients as the ONU tells its ACS (TR-069)'))) : ''
 	]);

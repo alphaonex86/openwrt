@@ -1948,7 +1948,9 @@ void omci_me_reset_values(struct omci_onu *o)
 	o->anig_threshold[0] = o->anig_threshold[1] = 0xff;
 	o->anig_threshold[2] = o->anig_threshold[3] = 0x81;
 	omci_anig_alarms_refresh(o);
-	omci_farend_refresh(o);
+	o->farend = omci_farend_detect(o);
+	if (o->nrows)
+		omci_build_mib(o);	/* every uploaded row, those an OLT deleted included */
 	o->omcc_farend = o->farend;
 }
 
@@ -3582,6 +3584,23 @@ bool omci_mib_has_class(struct omci_onu *o, u16 class_id)
 		if (o->rows[i].class_id == class_id)
 			return true;
 	return false;
+}
+
+/* An OLT's Delete of a vendor-private instance this ONU uploaded (the C610 clears ME 250 #0): its rows leave
+ * the MIB until the next MIB-Reset.  -> whether there was one. */
+bool omci_row_delete(struct omci_onu *o, u16 class_id, u16 inst)
+{
+	u16 i, n = 0;
+
+	if (!omci_vendor_class(class_id))
+		return false;
+	for (i = 0; i < o->nrows; i++)
+		if (o->rows[i].class_id != class_id || o->rows[i].inst != inst)
+			o->rows[n++] = o->rows[i];
+	if (n == o->nrows)
+		return false;
+	o->nrows = n;
+	return true;
 }
 
 /* Is (class, inst) a MIB instance this ONU holds?  Three sources: the static

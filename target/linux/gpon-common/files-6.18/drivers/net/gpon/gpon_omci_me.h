@@ -791,6 +791,7 @@ bool omci_vendor_absent(struct omci_onu *o, u16 class_id, u16 inst);
 
 /* is (class, inst) a MIB instance this ONU holds? */
 bool omci_inst_exists(struct omci_onu *o, u16 class_id, u16 inst);
+bool omci_row_delete(struct omci_onu *o, u16 class_id, u16 inst);
 bool omci_mib_has_class(struct omci_onu *o, u16 class_id);
 
 /* ★★★ THE WAN SERVICE SPINE — where the OLT said a GEM port GOES. */

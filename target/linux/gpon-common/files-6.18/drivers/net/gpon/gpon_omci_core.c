@@ -156,8 +156,10 @@ static u8 omci_config_apply(struct omci_onu *o, u8 mt, u16 class_id, u16 inst,
 		}
 		break;
 	case OMCI_MT_DELETE:
-		if (!e)
+		if (!e && !omci_row_delete(o, class_id, inst))
 			return OMCI_RC_UNKNOWN_INST;
+		if (!e)
+			break;
 		omci_store_del(o, class_id, inst);
 		if (class_id == OMCI_ME_MAC_BRIDGE_PORT) {
 			omci_store_del(o, OMCI_ME_MAC_BRIDGE_TABLE, inst);

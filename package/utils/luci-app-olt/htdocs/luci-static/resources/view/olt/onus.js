@@ -102,7 +102,7 @@ var WIFI_GEN = { 'n': 4, 'ac': 5, 'ax': 6, 'be': 7 };
 function standardCell(std) {
 	if (!std)
 		return '-';
-	return E('span', {}, [ WIFI_GEN[std] ? 'WiFi %d'.format(WIFI_GEN[std]) : std, ' ', E('small', {}, '(802.11%s)'.format(std)) ]);
+	return E('span', {}, [ WIFI_GEN[std] ? 'WiFi\xa0%d'.format(WIFI_GEN[std]) : std, E('br'), E('small', {}, '(802.11%s)'.format(std)) ]);
 }
 
 function rateLine(kbps) {
@@ -112,9 +112,8 @@ function rateLine(kbps) {
 function stationRow(c) {
 	return [
 		E('span', { 'class': 'ifacebadge' }, [ E('img', { 'src': L.resource('icons/wifi.svg') }),
-			E('span', {}, [ ' %s '.format(c.ssid || '?'), c.ifname ? E('small', {}, '(%s)'.format(c.ifname)) : '' ]) ]),
+			E('span', {}, [ ' %s'.format(c.ssid || '?'), c.ifname ? E('br') : '', c.ifname ? E('small', {}, '(%s)'.format(c.ifname)) : '' ]) ]),
 		c.mac,
-		c.name ? E('span', {}, [ c.name, c.ip ? E('span', { 'class': 'hide-xs' }, ' (%s)'.format(c.ip)) : '' ]) : c.ip || '?',
 		c.signal != null ? signalBadge(c.signal, c.noise) : '-',
 		E('span', {}, [ E('span', {}, rateLine(c.rx_kbps)), E('br'), E('span', {}, rateLine(c.tx_kbps)) ]),
 		c.channel || '-',
@@ -141,7 +140,7 @@ function wifiTab(onu) {
 			w ? w.state + (w.why ? ' (' + w.why + ')' : '') : '-',
 			E('button', { 'class': 'btn cbi-button-action', 'click': function() { editWifi(onu, band, w); } }, _('Edit')) ];
 	});
-	var stations = rowsTable([ _('Network'), _('MAC address'), _('Host'), _('Signal / Noise'), _('RX Rate / TX Rate'),
+	var stations = rowsTable([ _('Network'), _('MAC address'), _('Signal / Noise'), _('RX Rate / TX Rate'),
 		_('Channel'), _('WiFi standard') ], clients.map(stationRow),
 		_('The ONU reports no WiFi client list over OMCI: its devices are in the Devices tab'));
 	/* OMCI has no client list: the ONU's TR-098 AssociatedDevice rows and TR-181 Device.WiFi beside them, as its ACS
@@ -150,12 +149,9 @@ function wifiTab(onu) {
 		fetch(onu.acs + '/api/onu/' + encodeURIComponent(onu.sn)).then(function(r) {
 			return r.ok ? r.json() : Promise.reject(new Error('ACS HTTP ' + r.status));
 		}).then(function(acs) {
-			var host = {};
-			(acs.hosts || []).forEach(function(h) { host[h.mac] = h; });
 			(acs.wifi || []).forEach(function(w) {
 				(w.clients || []).forEach(function(c) {
-					var h = host[c.mac] || {};
-					clients.push({ ssid: w.ssid, ifname: w.ifname, mac: c.mac, name: h.name, ip: c.ip || h.ip,
+					clients.push({ ssid: w.ssid, ifname: w.ifname, mac: c.mac,
 						signal: num(c.signal), noise: num(w.radio_noise), rx_kbps: num(c.rx_kbps), tx_kbps: num(c.tx_kbps),
 						channel: w.radio_channel || w.channel, standard: c.standard });
 				});

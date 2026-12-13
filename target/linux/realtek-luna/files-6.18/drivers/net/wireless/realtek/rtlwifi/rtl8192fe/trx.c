@@ -274,8 +274,6 @@ static void rtl92f_spy(const char *dir, struct ieee80211_hdr *hdr, u32 len,
 	const u8 *p = (const u8 *)hdr;
 	u32 hlen;
 
-	if (!rtl92f_spy_on)
-		return;
 	if (ieee80211_is_mgmt(fc)) {
 		u16 reason = 0;
 
@@ -410,7 +408,7 @@ bool rtl92fe_rx_query_desc(struct ieee80211_hw *hw,
 				       status->rx_bufshift + 24);
 
 	/* A C2H report is no 802.11 frame: decoded as one it printed nonsense MACs. */
-	if (status->packet_report_type == NORMAL_RX)
+	if (rtl92f_spy_on && status->packet_report_type == NORMAL_RX)
 		rtl92f_spy("RX", hdr, status->length, status->rate,
 			   status->crc, status->icv);
 
@@ -673,7 +671,8 @@ void rtl92fe_tx_fill_desc(struct ieee80211_hw *hw,
 	rtl_get_tcb_desc(hw, info, sta, skb, ptcb_desc);
 	/* spy: the resolved HW rate is now in ptcb_desc -- log our mgmt/EAPOL TX
 	 * (M1/M3 out) so we can see the AP's side of the 4-way. */
-	rtl92f_spy("TX", hdr, skb->len, ptcb_desc->hw_rate, 0, 0);
+	if (rtl92f_spy_on)
+		rtl92f_spy("TX", hdr, skb->len, ptcb_desc->hw_rate, 0, 0);
 	/* reserve 8 bytes for AMPDU early mode */
 	if (rtlhal->earlymode_enable) {
 		skb_push(skb, EM_HDR_LEN);

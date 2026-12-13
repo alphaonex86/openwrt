@@ -22,6 +22,20 @@
  */
 #define MAX_RECEIVE_BUFFER_SIZE				4018
 
+/* A little-endian descriptor word as a CPU value: one load, the swap as shifts, so a core
+ * without a byte-swap instruction makes no out-of-line __bswapsi2 call per field (2026-12-13). */
+static inline u32 rtl92fe_le32(const __le32 *word)
+{
+	u32 v = *(const u32 *)word;
+
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+	v = v >> 24 | (v >> 8 & 0xff00) | (v & 0xff00) << 8 | v << 24;
+#endif
+	return v;
+}
+
+#define rtl92fe_le32_bits(word, mask)	((rtl92fe_le32(word) & (mask)) >> __builtin_ctz(mask))
+
 /* ---- TX descriptor (64 bytes / 16 dwords) ---------------------------- */
 
 /* Dword 0 */
@@ -67,7 +81,7 @@ static inline void set_tx_desc_own(__le32 *__pdesc, u32 __val)
 
 static inline int get_tx_desc_own(__le32 *__pdesc)
 {
-	return le32_get_bits(*(__pdesc), BIT(31));
+	return rtl92fe_le32_bits((__pdesc), BIT(31));
 }
 
 /* Dword 1 */
@@ -366,17 +380,17 @@ static inline void set_rx_buffer_desc_total_length(__le32 *__status, u32 __val)
 
 static inline int get_rx_buffer_desc_ls(__le32 *__status)
 {
-	return le32_get_bits(*(__status), BIT(14));
+	return rtl92fe_le32_bits((__status), BIT(14));
 }
 
 static inline int get_rx_buffer_desc_fs(__le32 *__status)
 {
-	return le32_get_bits(*(__status), BIT(15));
+	return rtl92fe_le32_bits((__status), BIT(15));
 }
 
 static inline int get_rx_buffer_desc_total_length(__le32 *__status)
 {
-	return le32_get_bits(*(__status), GENMASK(31, 16));
+	return rtl92fe_le32_bits((__status), GENMASK(31, 16));
 }
 
 static inline void set_rx_buffer_physical_low(__le32 *__status, u32 __val)
@@ -398,42 +412,42 @@ static inline void set_rx_buffer_physical_high(__le32 *__rx_status_desc,
 /* Dword 0 */
 static inline int get_rx_desc_pkt_len(__le32 *__pdesc)
 {
-	return le32_get_bits(*__pdesc, GENMASK(13, 0));
+	return rtl92fe_le32_bits(__pdesc, GENMASK(13, 0));
 }
 
 static inline int get_rx_desc_crc32(__le32 *__pdesc)
 {
-	return le32_get_bits(*__pdesc, BIT(14));
+	return rtl92fe_le32_bits(__pdesc, BIT(14));
 }
 
 static inline int get_rx_desc_icv(__le32 *__pdesc)
 {
-	return le32_get_bits(*__pdesc, BIT(15));
+	return rtl92fe_le32_bits(__pdesc, BIT(15));
 }
 
 static inline int get_rx_desc_drv_info_size(__le32 *__pdesc)
 {
-	return le32_get_bits(*__pdesc, GENMASK(19, 16));
+	return rtl92fe_le32_bits(__pdesc, GENMASK(19, 16));
 }
 
 static inline int get_rx_desc_shift(__le32 *__pdesc)
 {
-	return le32_get_bits(*__pdesc, GENMASK(25, 24));
+	return rtl92fe_le32_bits(__pdesc, GENMASK(25, 24));
 }
 
 static inline int get_rx_desc_physt(__le32 *__pdesc)
 {
-	return le32_get_bits(*__pdesc, BIT(26));
+	return rtl92fe_le32_bits(__pdesc, BIT(26));
 }
 
 static inline int get_rx_desc_swdec(__le32 *__pdesc)
 {
-	return le32_get_bits(*__pdesc, BIT(27));
+	return rtl92fe_le32_bits(__pdesc, BIT(27));
 }
 
 static inline int get_rx_desc_own(__le32 *__pdesc)
 {
-	return le32_get_bits(*__pdesc, BIT(31));
+	return rtl92fe_le32_bits(__pdesc, BIT(31));
 }
 
 static inline void set_rx_desc_eor(__le32 *__pdesc, u32 __val)
@@ -444,62 +458,62 @@ static inline void set_rx_desc_eor(__le32 *__pdesc, u32 __val)
 /* Dword 1 -- the RTL8192F carries a 7-bit MAC id. */
 static inline int get_rx_desc_macid(__le32 *__pdesc)
 {
-	return le32_get_bits(*(__pdesc + 1), GENMASK(6, 0));
+	return rtl92fe_le32_bits((__pdesc + 1), GENMASK(6, 0));
 }
 
 static inline int get_rx_desc_paggr(__le32 *__pdesc)
 {
-	return le32_get_bits(*(__pdesc + 1), BIT(15));
+	return rtl92fe_le32_bits((__pdesc + 1), BIT(15));
 }
 
 /* Dword 2 */
 static inline int get_rx_status_desc_rpt_sel(__le32 *__pdesc)
 {
-	return le32_get_bits(*(__pdesc + 2), BIT(28));
+	return rtl92fe_le32_bits((__pdesc + 2), BIT(28));
 }
 
 /* Dword 3 -- the RTL8192F carries a 7-bit RX rate (HT MCS up to 15). */
 static inline int get_rx_desc_rxmcs(__le32 *__pdesc)
 {
-	return le32_get_bits(*(__pdesc + 3), GENMASK(6, 0));
+	return rtl92fe_le32_bits((__pdesc + 3), GENMASK(6, 0));
 }
 
 static inline int get_rx_status_desc_pattern_match(__le32 *__pdesc)
 {
-	return le32_get_bits(*(__pdesc + 3), BIT(29));
+	return rtl92fe_le32_bits((__pdesc + 3), BIT(29));
 }
 
 static inline int get_rx_status_desc_unicast_match(__le32 *__pdesc)
 {
-	return le32_get_bits(*(__pdesc + 3), BIT(30));
+	return rtl92fe_le32_bits((__pdesc + 3), BIT(30));
 }
 
 static inline int get_rx_status_desc_magic_match(__le32 *__pdesc)
 {
-	return le32_get_bits(*(__pdesc + 3), BIT(31));
+	return rtl92fe_le32_bits((__pdesc + 3), BIT(31));
 }
 
 /* Dword 5 -- low TSF timestamp */
 static inline u32 get_rx_desc_tsfl(__le32 *__pdesc)
 {
-	return le32_to_cpu(*((__pdesc + 5)));
+	return rtl92fe_le32(__pdesc + 5);
 }
 
 /* Buffer-address word in the RX BD entry */
 static inline u32 get_rx_desc_buff_addr(__le32 *__pdesc)
 {
-	return le32_to_cpu(*((__pdesc + 6)));
+	return rtl92fe_le32(__pdesc + 6);
 }
 
 /* TX-report-2 macid-valid bitmaps embedded in the RX status descriptor */
 static inline u32 get_rx_rpt2_desc_macid_valid_1(__le32 *__status)
 {
-	return le32_to_cpu(*((__status + 4)));
+	return rtl92fe_le32(__status + 4);
 }
 
 static inline u32 get_rx_rpt2_desc_macid_valid_2(__le32 *__status)
 {
-	return le32_to_cpu(*((__status + 5)));
+	return rtl92fe_le32(__status + 5);
 }
 
 static inline void clear_pci_tx_desc_content(__le32 *__pdesc, int _size)

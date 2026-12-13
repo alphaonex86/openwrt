@@ -1139,11 +1139,21 @@ static int _rtl_pci_rx_interrupt(struct ieee80211_hw *hw, int budget,
 			rtl_is_special_data(hw, skb, false, true);
 
 			if (ieee80211_is_data(fc)) {
-				rtlpriv->cfg->ops->led_control(hw, LED_CTL_RX);
+				/* one LED call per tick: no rtlwifi chip blinks per frame */
+				if (rtlpriv->ledctl.rx_led_jiffies != jiffies) {
+					rtlpriv->ledctl.rx_led_jiffies = jiffies;
+					rtlpriv->cfg->ops->led_control(hw, LED_CTL_RX);
+				}
 				if (unicast)
 					rtlpriv->link_info.num_rx_inperiod++;
 			}
 
+			/* the hooks below read management frames only: one test spares a data frame
+			 * seven out-of-line calls (pps-bound WiFi->WAN, 2026-12-13) */
+			if (likely(!ieee80211_is_mgmt(fc))) {
+				rtl_rx_reorder_frame(hw, skb, stack);
+				goto new_trx_end;
+			}
 			rtl_collect_scan_list(hw, skb);
 
 			/* static bcn for roaming */

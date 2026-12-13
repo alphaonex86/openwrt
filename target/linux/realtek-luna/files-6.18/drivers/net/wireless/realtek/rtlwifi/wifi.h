@@ -1054,6 +1054,7 @@ struct rtl_led_ctl {
 	bool led_opendrain;
 	enum rtl_led_pin sw_led0;
 	enum rtl_led_pin sw_led1;
+	unsigned long rx_led_jiffies;	/* the tick of the last per-frame RX LED call */
 };
 
 struct rtl_qos_parameters {

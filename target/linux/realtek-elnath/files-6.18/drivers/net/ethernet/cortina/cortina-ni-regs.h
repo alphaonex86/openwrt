@@ -857,6 +857,7 @@ enum cortina_ni_win {
  * 0x04055901 (tx_en b0), RX_CNTRL=0x08000600 (byp_en b28=0).  (Port 0 keeps its own
  * GPHY-link path variant RXMAC=0x3001/TXMAC=0x04054901.) */
 #define CA_NI_PORT_COUNT		7		/* 0-4 GMAC, 5-6 internal */
+#define CA_NI_PORT_MAC_COUNT		CA_NI_PORT_COUNT	/* ports with an RX/TX MAC block */
 #define CA_NI_PORT_RXMAC_EN_VAL		0x00003101u	/* stock p1-6 RXMAC (rx_en) */
 #define CA_NI_PORT_TXMAC_EN_VAL		0x04055901u	/* stock p1-6 TXMAC (tx_en) */
 #define CA_NI_PORT_RX_CNTRL_STOCK_VAL	0x08000600u	/* stock all-port RX_CNTRL (byp_en=0) */

@@ -280,6 +280,11 @@
 /* the RTL8277C QM and L2TM CB blocks are other maps: stock G01 writes nothing above
  * 0x68f8 nor at 0x23b8..0x2750 / 0x25f4..0x260c, and the Elnath tables' writes there
  * end in an SError on the real unit */
+/* port 6 has no RX/TX MAC block here: stock writes only its 0xa920 and our 0xa928/
+ * 0xa934 writes end in an SError on the real unit */
+#undef CA_NI_PORT_MAC_COUNT
+#define CA_NI_PORT_MAC_COUNT	6
+
 #undef CA_NI_STOCK_TABLES_ELNATH
 #define CA_NI_STOCK_TABLES_ELNATH	0
 

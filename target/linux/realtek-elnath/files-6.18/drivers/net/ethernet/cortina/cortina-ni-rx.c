@@ -2552,7 +2552,7 @@ static void cortina_ni_rx_enable_internal_ports(struct cortina_ni *ni)
 
 	/* ★ A SIXTH RESTORING WRITER. This runs during probe and ...
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 175. */
-	for (p = 1; p < CA_NI_PORT_COUNT; p++) {
+	for (p = 1; p < CA_NI_PORT_MAC_COUNT; p++) {
 		if (cortina_ni_uni_port_locked(p)) {
 			writel(CA_NI_PORT_TXMAC_EN_VAL,
 			       ni_base(ni) + CA_NI_PORT_TXMAC_CFG(p));
@@ -2568,11 +2568,13 @@ static void cortina_ni_rx_enable_internal_ports(struct cortina_ni *ni)
 		       ni_base(ni) + CA_NI_PORT_RX_CNTRL_CFG(p));
 	}
 	dev_info(ni->dev,
-		 "ports 1-6 enabled (internal 5/6=CPU/QM/L3QM): p5 rxmac=0x%08x txmac=0x%08x; p6 rxmac=0x%08x txmac=0x%08x\n",
+		 "ports 1-%d enabled: p5 rxmac=0x%08x txmac=0x%08x; p%d rxmac=0x%08x txmac=0x%08x\n",
+		 CA_NI_PORT_MAC_COUNT - 1,
 		 readl(ni_base(ni) + CA_NI_PORT_RXMAC_CFG(5)),
 		 readl(ni_base(ni) + CA_NI_PORT_TXMAC_CFG(5)),
-		 readl(ni_base(ni) + CA_NI_PORT_RXMAC_CFG(6)),
-		 readl(ni_base(ni) + CA_NI_PORT_TXMAC_CFG(6)));
+		 CA_NI_PORT_MAC_COUNT - 1,
+		 readl(ni_base(ni) + CA_NI_PORT_RXMAC_CFG(CA_NI_PORT_MAC_COUNT - 1)),
+		 readl(ni_base(ni) + CA_NI_PORT_TXMAC_CFG(CA_NI_PORT_MAC_COUNT - 1)));
 }
 
 /* ★★★ The L3-CLS special-packet TRAP - VERBATIM replication ...

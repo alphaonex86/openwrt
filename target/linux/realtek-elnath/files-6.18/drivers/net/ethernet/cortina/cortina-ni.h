@@ -329,6 +329,7 @@ struct cortina_ni {
 	struct device		*dev;
 	void __iomem		*win[CA_NI_WIN_COUNT];
 	size_t			winsz[CA_NI_WIN_COUNT];	/* mapped size, 0 = absent */
+	bool			ne_stock;	/* stock's NE state applied from DT: no hand init over it */
 	void __iomem		*peri;	/* hardcoded 4K block @0xf4329000 */
 	struct cortina_ni_peek	peek;
 	struct cortina_ni_gsram	gsram;

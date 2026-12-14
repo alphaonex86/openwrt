@@ -1927,6 +1927,18 @@ static void cortina_ni_rx_mymac_trap(struct cortina_ni *ni)
 		dev_info(ni->dev,
 			 "mymac-trap: comparator A cleared under hw_l3_fwd (0x3218 my_mac_enable kept stock/set) -> transit rides FDB into L3FE\n");
 
+	/* ★ Program the L3FE STG0 my-MAC (0x3210/0x3214) from our per-board MAC + the
+	 * valid bit (0x3210 bit16).  Tier-1 stock diff (2026-07-12): stock sets these to
+	 * its board MAC WITH the valid bit; ours were 0 (no MAC, valid clear).  Encoding:
+	 * LO = valid | mac[0]<<8 | mac[1];  HI = mac[2..5]. */
+	writel(CA_NI_L3FE_MY_MAC_VALID | ((u32)mac[0] << 8) | mac[1],
+	       ni_base(ni) + CA_NI_L3FE_MY_MAC_LO);
+	writel(((u32)mac[2] << 24) | ((u32)mac[3] << 16) | ((u32)mac[4] << 8) | mac[5],
+	       ni_base(ni) + CA_NI_L3FE_MY_MAC_HI);
+
+	if (ni->ne_stock)	/* the LPB profiles are stock's, applied from DT */
+		return;
+
 	/* ★ match stock STG0 LPB profiles + ldpid_map (tier-1; ours ...
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 170. */
 	dev_emerg(ni->dev, "MYMAC 3: STG0 LPB match (0x3404-3434)\n");
@@ -1947,15 +1959,6 @@ static void cortina_ni_rx_mymac_trap(struct cortina_ni *ni)
 	writel(0, ni_base(ni) + CA_NI_L3FE_STG0_LPB_LOW3);
 	writel(CA_NI_L3FE_LPB_MID_SEL1, ni_base(ni) + CA_NI_L3FE_STG0_LPB_MID3);
 	writel(CA_NI_L3FE_LPB_HIGH_P3, ni_base(ni) + CA_NI_L3FE_STG0_LPB_HIGH3);
-
-	/* ★ Program the L3FE STG0 my-MAC (0x3210/0x3214) from our per-board MAC + the
-	 * valid bit (0x3210 bit16).  Tier-1 stock diff (2026-07-12): stock sets these to
-	 * its board MAC WITH the valid bit; ours were 0 (no MAC, valid clear).  Encoding:
-	 * LO = valid | mac[0]<<8 | mac[1];  HI = mac[2..5]. */
-	writel(CA_NI_L3FE_MY_MAC_VALID | ((u32)mac[0] << 8) | mac[1],
-	       ni_base(ni) + CA_NI_L3FE_MY_MAC_LO);
-	writel(((u32)mac[2] << 24) | ((u32)mac[3] << 16) | ((u32)mac[4] << 8) | mac[5],
-	       ni_base(ni) + CA_NI_L3FE_MY_MAC_HI);
 
 	dev_info(ni->dev,
 		 "l3fe-mymac: tcp_cos2=0x%08x remap_ctrl=0x%08x hash_smac/dmac=0x%08x/0x%08x my_mac lo=0x%08x hi=0x%08x\n",
@@ -2810,6 +2813,12 @@ static int cortina_ni_rx_steer_init(struct cortina_ni *ni)
 {
 	int type, ret;
 
+	if (ni->ne_stock) {	/* stock's state came from DT: add only this board's MAC */
+		cortina_ni_rx_fdb_add_cpu(ni);
+		cortina_ni_rx_mymac_trap(ni);
+		return 0;
+	}
+
 	/* ★ L2TM BM dequeue->TM-port map (stock __ni_flow_ctrl_init) - MUST run so
 	 * a dequeued CPU-dest frame reaches the QM (else qm_rx_cntr stays 0). */
 	cortina_ni_rx_flow_ctrl_init(ni);
@@ -3081,6 +3090,9 @@ static void cortina_ni_rx_axi_attrib_init(struct cortina_ni *ni)
 	};
 	u32 i;
 
+	if (ni->ne_stock)	/* stock's attributes, applied from DT */
+		return;
+
 	for (i = 0; i < ARRAY_SIZE(ddr_eqs); i++)
 		cortina_ni_rx_set_axi_attrib(ni,
 			CA_NI_QM_AXI_ATTR_EQ_BASE + ddr_eqs[i],
@@ -3200,6 +3212,8 @@ static void cortina_ni_rx_log_qm_sts(struct cortina_ni *ni, const char *stage)
  * dev/MEASURED-cortina-ni-rx.c.md sec 99. */
 static void cortina_ni_rx_stock_routing(struct cortina_ni *ni)
 {
+	if (ni->ne_stock)
+		return;
 	cortina_ni_rx_log_qm_sts(ni, "before");
 
 	if (ca_soc_has(CA_NI_QM_AXIM2_CONFIG))
@@ -3724,9 +3738,11 @@ static void cortina_ni_rx_epp_init(struct cortina_ni *ni)
 
 	/* ★★ Set the STOCK CPU-EPP interrupt-enables now ...
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 185. */
-	writel(CA_NI_QM_EPP64_INT_EN0_STOCK, ni_base(ni) + CA_NI_QM_EPP64_INT_EN0);
-	writel(0, ni_base(ni) + CA_NI_QM_EPP64_INT_EN1);
-	writel(CA_NI_QM_EPP64_INT_EN2_STOCK, ni_base(ni) + CA_NI_QM_EPP64_INT_EN2);
+	if (!ni->ne_stock) {
+		writel(CA_NI_QM_EPP64_INT_EN0_STOCK, ni_base(ni) + CA_NI_QM_EPP64_INT_EN0);
+		writel(0, ni_base(ni) + CA_NI_QM_EPP64_INT_EN1);
+		writel(CA_NI_QM_EPP64_INT_EN2_STOCK, ni_base(ni) + CA_NI_QM_EPP64_INT_EN2);
+	}
 
 	/* ★★ The 0x6a3c bit2 cmd_mode/GO set is MOVED to AFTER the ...
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 118. */
@@ -4100,7 +4116,7 @@ void cortina_ni_rx_link_up(struct cortina_ni *ni)
 			}
 			ni_rmw(ni, CA_NI_PORT_GLB_CFG(p),
 			       CA_NI_PORT_GLB_PWR_DWN_RX, 0);
-			if (!rx_skip_portcfg)
+			if (!rx_skip_portcfg && !ni->ne_stock)
 				ni_rmw(ni, CA_NI_PORT_RXMAC_CFG(p),
 				       CA_NI_PORT_RXMAC_STOCK_CLR,
 				       CA_NI_PORT_RXMAC_RX_EN |
@@ -4157,7 +4173,7 @@ void cortina_ni_rx_open(struct cortina_ni *ni)
 		ni_rmw(ni, CA_NI_PORT_GLB_CFG(CA_NI_RX_PORT), 0,
 		       CA_NI_PORT_GLB_PWR_DWN_RX | CA_NI_PORT_GLB_PWR_DWN_TX);
 	} else {
-		if (!rx_skip_portcfg)
+		if (!rx_skip_portcfg && !ni->ne_stock)
 			ni_rmw(ni, CA_NI_PORT_RXMAC_CFG(CA_NI_RX_PORT),
 			       CA_NI_PORT_RXMAC_STOCK_CLR,
 			       CA_NI_PORT_RXMAC_RX_EN | CA_NI_PORT_RXMAC_STOCK_SET);
@@ -5617,6 +5633,7 @@ int cortina_ni_rx_probe(struct cortina_ni *ni)
 		return ret;
 	}
 	dev_info(ni->dev, "cortina,ne-stock: %d stock words/entries applied\n", ret);
+	ni->ne_stock = ret > 0;
 
 	/* U-Boot TFTP'd through port 0 and may have left the MAC RX on;
 	 * force it off so nothing feeds the ring before ndo_open */

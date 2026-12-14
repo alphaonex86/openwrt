@@ -143,14 +143,15 @@ static inline int eth_reg_runs_dt(struct device *dev, void __iomem *base, size_t
 }
 
 /* A block's register state as DT data, applied in order: <0 offset count value> = count words from offset; <1 access
- * words first count d0..> = count entries of an indirect table from entry first, each written as its data words at
- * access+4.. then @store(@ctx, access, entry), which issues the write and waits for it.  Every op is checked before the
+ * mask first count d0..d(fls(mask)-1)> = count entries of an indirect table from entry first, each written as the data
+ * words w of mask (dw at access+4+4w; the others left alone) then @store(@ctx, access, entry), which issues the write
+ * and waits for it.  Every op is checked before the
  * first write; an absent @prop writes nothing.  -> the words and entries written, or -errno */
 static inline int eth_reg_ops_dt(struct device *dev, void __iomem *base, size_t size, const struct device_node *np,
 				 const char *prop, int (*store)(void *ctx, u32 access, u32 entry), void *ctx)
 {
 	int n = of_property_count_u32_elems(np, prop), i, pass, ret, wrote = 0;
-	u32 *r, k, w;
+	u32 *r, k, w, nd;
 
 	if (n == -EINVAL)
 		return 0;
@@ -168,15 +169,16 @@ static inline int eth_reg_ops_dt(struct device *dev, void __iomem *base, size_t 
 				for (k = 0; pass && !ret && k < r[i + 2]; k++, wrote++)
 					writel(r[i + 3], base + r[i + 1] + 4 * k);
 				i += 4;
-			} else if (r[i] == 1 && i + 5 <= n && (u64)i + 5 + r[i + 2] <= n) {
-				if (r[i + 1] % 4 || (u64)r[i + 1] + 4ULL * (r[i + 2] + 1) > size)
+			} else if (r[i] == 1 && i + 5 <= n && i + 5 + (nd = fls(r[i + 2])) <= n) {
+				if (r[i + 1] % 4 || (u64)r[i + 1] + 4ULL * (nd + 1) > size)
 					ret = -ERANGE;
 				for (k = 0; pass && !ret && k < r[i + 4]; k++, wrote++) {
-					for (w = 0; w < r[i + 2]; w++)
-						writel(r[i + 5 + w], base + r[i + 1] + 4 * (w + 1));
+					for (w = 0; w < nd; w++)
+						if (r[i + 2] & BIT(w))
+							writel(r[i + 5 + w], base + r[i + 1] + 4 * (w + 1));
 					ret = store(ctx, r[i + 1], r[i + 3] + k);
 				}
-				i += 5 + r[i + 2];
+				i += 5 + nd;
 			} else {
 				ret = -EINVAL;
 			}

@@ -190,28 +190,42 @@ static inline int eth_reg_ops_dt(struct device *dev, void __iomem *base, size_t 
 	return ret ?: wrote;
 }
 
-/* One plain-word eth_reg_ops_dt list per register window, in array order. */
+/* A device's register windows, by the index of its DT reg entry; size 0 = unmapped. */
 struct eth_reg_window {
 	void __iomem *base;
 	size_t size;
-	const char *prop;
 };
 
-/* -> 0, or the first window's -errno (the windows before it are written) */
-static inline int eth_reg_ops_dt_windows(struct device *dev, const struct device_node *np,
-					 const struct eth_reg_window *win, unsigned int count)
+/* One write sequence across register windows as DT data, <window offset count value> quadruples applied in order:
+ * count words from offset of reg entry @window take value.  Stock's order is kept across windows (a reset pulse
+ * between two SerDes blocks).  Every quadruple is checked before the first write; an absent @prop writes nothing.
+ * -> the words written, or -errno */
+static inline int eth_reg_seq_dt(struct device *dev, const struct device_node *np, const char *prop,
+				 const struct eth_reg_window *win, unsigned int count)
 {
-	unsigned int i;
-	int ret;
+	int n = of_property_count_u32_elems(np, prop), i, ret, wrote = 0;
+	u32 *r, k;
 
-	for (i = 0; i < count; i++) {
-		ret = eth_reg_ops_dt(dev, win[i].base, win[i].size, np, win[i].prop, NULL, NULL);
-		if (ret < 0)
-			return ret;
-		if (ret)
-			dev_info(dev, "%s: %d words applied\n", win[i].prop, ret);
+	if (n == -EINVAL)
+		return 0;
+	if (n <= 0 || n % 4) {
+		dev_err(dev, "%pOF: %s not <window offset count value> quadruples (%d)\n", np, prop, n);
+		return n < 0 ? n : -EINVAL;
 	}
-	return 0;
+	r = kmalloc_array(n, sizeof(*r), GFP_KERNEL);
+	if (!r)
+		return -ENOMEM;
+	ret = of_property_read_u32_array(np, prop, r, n);
+	for (i = 0; !ret && i < n; i += 4)
+		if (r[i] >= count || r[i + 1] % 4 || (u64)r[i + 1] + 4ULL * r[i + 2] > win[r[i]].size)
+			ret = -ERANGE;
+	if (ret)
+		dev_err(dev, "%pOF: %s refused at quadruple %d (%d)\n", np, prop, i / 4 - 1, ret);
+	for (i = 0; !ret && i < n; i += 4)
+		for (k = 0; k < r[i + 2]; k++, wrote++)
+			writel(r[i + 3], win[r[i]].base + r[i + 1] + 4 * k);
+	kfree(r);
+	return ret ?: wrote;
 }
 
 /* Read-modify-writes as DT data, <offset clear set> triplets applied in order; an absent @prop writes nothing, an

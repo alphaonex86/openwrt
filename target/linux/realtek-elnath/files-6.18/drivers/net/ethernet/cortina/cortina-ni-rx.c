@@ -5629,15 +5629,16 @@ int cortina_ni_rx_probe(struct cortina_ni *ni)
 	}
 	dev_info(ni->dev, "cortina,ne-stock: %d stock words/entries applied\n", ret);
 	ni->ne_stock = ret > 0;
-	{	/* stock's MDIO, GPHY, GLB and SGMII words, in stock's order (ne_stock_state.py) */
-		const struct eth_reg_window stock[] = {
-			{ ni->win[CA_NI_WIN_MDIO], ni->winsz[CA_NI_WIN_MDIO], "cortina,mdio-stock" },
-			{ ni->win[CA_NI_WIN_GPHY], ni->winsz[CA_NI_WIN_GPHY], "cortina,gphy-stock" },
-			{ ni->win[CA_NI_WIN_GLB], ni->winsz[CA_NI_WIN_GLB], "cortina,glb-stock" },
-			{ ni->win[CA_NI_WIN_SGMII_PCS], ni->winsz[CA_NI_WIN_SGMII_PCS], "cortina,sgmii-stock" },
-		};
+	{	/* stock's MDIO, GPHY, GLB and SGMII writes, one sequence in stock's order (ne_stock_state.py) */
+		struct eth_reg_window win[CA_NI_WIN_COUNT];
+		int i;
 
-		ret = eth_reg_ops_dt_windows(ni->dev, ni->dev->of_node, stock, ARRAY_SIZE(stock));
+		for (i = 0; i < CA_NI_WIN_COUNT; i++)
+			win[i] = (struct eth_reg_window){ ni->win[i], ni->winsz[i] };
+		ret = eth_reg_seq_dt(ni->dev, ni->dev->of_node, "cortina,io-stock", win, CA_NI_WIN_COUNT);
+		if (ret > 0)
+			dev_info(ni->dev, "cortina,io-stock: %d words applied\n", ret);
+		ret = min(ret, 0);
 	}
 	if (ret) {
 		ni->rx = NULL;

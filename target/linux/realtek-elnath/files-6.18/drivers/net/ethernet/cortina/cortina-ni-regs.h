@@ -2371,6 +2371,7 @@ enum cortina_ni_win {
 #define  CA_NI_L2FE_ARB_USE_HDR_A_DBUF	BIT(8)		/* 1=take dbuf from Header-A (FIB/L3FE) */
 #define CA_NI_L2FE_ARB_PORT_DBUF_ACCESS	0x1664
 #define CA_NI_L2FE_ARB_PORT_DBUF_DATA	0x1668
+#define CA_NI_L2FE_ARB_PORT_DBUF_COUNT	1	/* entries [14:0] zeroed at init */
 /* ★★ 2026-07-15: the ARB FLOW_DBUF table - STOCK KEEPS IT ALL-ZERO.  With
  * ARB_CTRL.dbuf_sel=1 (stock) the HW uses THIS table (per-flow deep-buffer flags) as the
  * deep_q source.  build100's "mark every flow 0x0F" was THE CPU-RX regression: it forced

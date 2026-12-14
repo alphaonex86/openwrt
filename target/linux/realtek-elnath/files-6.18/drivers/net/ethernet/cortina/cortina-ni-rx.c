@@ -1467,6 +1467,7 @@ static void cortina_ni_rx_port_profiles_init(struct cortina_ni *ni)
 	 * (tier-1 live-stock values; incl. PLE_CTL skip_port_lpbk_chk+pon_mode
 	 * and PARSER_CTRL arp_op_filter_dis) */
 	writel(CA_NI_L2FE_GLB_CTRL_STOCK, ni_base(ni) + CA_NI_L2FE_GLB_CTRL);
+	eth_reg_rmw_dt(ni->dev, ni_base(ni), ni->winsz[CA_NI_WIN_NI], ni->dev->of_node, "cortina,pipeline-rmw");
 	writel(CA_NI_L2FE_TPID_S_STOCK, ni_base(ni) + CA_NI_L2FE_PP_TPID_CMP_S);
 	writel(CA_NI_L2FE_TPID_O_STOCK, ni_base(ni) + CA_NI_L2FE_PP_TPID_CMP_O);
 	writel(CA_NI_L2FE_PARSER_CTRL_STOCK,
@@ -1560,8 +1561,10 @@ static void cortina_ni_rx_arb_deepq_init(struct cortina_ni *ni)
 
 	/* ★★ THE CPU-RX handoff (rev. 2026-07-11): resolve every ...
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 53. */
-	writel(0, ni_base(ni) + CA_NI_L2FE_ARB_PORT_DBUF_DATA);
-	cortina_ni_rx_ind_store(ni, CA_NI_L2FE_ARB_PORT_DBUF_ACCESS, 0);
+	for (i = 0; i < CA_NI_L2FE_ARB_PORT_DBUF_COUNT; i++) {
+		writel(0, ni_base(ni) + CA_NI_L2FE_ARB_PORT_DBUF_DATA);
+		cortina_ni_rx_ind_store(ni, CA_NI_L2FE_ARB_PORT_DBUF_ACCESS, i);
+	}
 
 	/* ★★ FULL PDPID_MAP = STOCK GOLDEN literals (tier-1 ...
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 54. */
@@ -2719,6 +2722,8 @@ static void cortina_ni_rx_l3fe_axi_reo_init(struct cortina_ni *ni)
 {
 	void __iomem *reo = ni->win[CA_NI_WIN_AXI_REO];
 
+	if (of_property_present(ni->dev->of_node, "cortina,axi-reo"))
+		return;	/* that stock list holds this channel too */
 	if (!reo) {
 		dev_warn(ni->dev, "RX: L3FE AXI-REO window (idx %d) not mapped\n",
 			 CA_NI_WIN_AXI_REO);
@@ -3674,9 +3679,12 @@ static void cortina_ni_rx_axi_reo_init(struct cortina_ni *ni)
 			 CA_NI_WIN_AXI_REO);
 		return;
 	}
-	for (i = 0; i < ARRAY_SIZE(cortina_ni_axi_reo_cfg); i++)
-		writel(cortina_ni_axi_reo_cfg[i].val,
-		       reo + cortina_ni_axi_reo_cfg[i].off);
+	if (of_property_present(ni->dev->of_node, "cortina,axi-reo"))
+		eth_reg_runs_dt(ni->dev, reo, ni->winsz[CA_NI_WIN_AXI_REO], ni->dev->of_node, "cortina,axi-reo");
+	else
+		for (i = 0; i < ARRAY_SIZE(cortina_ni_axi_reo_cfg); i++)
+			writel(cortina_ni_axi_reo_cfg[i].val,
+			       reo + cortina_ni_axi_reo_cfg[i].off);
 
 	dev_info(ni->dev,
 		 "RX: AXI-reorder init (%zu regs): rd[0x00/0x0c/0x10]=0x%08x/0x%08x/0x%08x wr[0x400]=0x%08x wr2[0x480]=0x%08x\n",
@@ -5619,6 +5627,7 @@ int cortina_ni_rx_probe(struct cortina_ni *ni)
 	 * push stage into the committed bid pool.  Ingress cannot flow yet: the port-0
 	 * MAC RX stays off until open. */
 	ni_rmw(ni, CA_NI_QM_RMU0_CTRL, 0, CA_NI_QM_RMU0_RX_EN);
+	eth_reg_rmw_dt(ni->dev, ni_base(ni), ni->winsz[CA_NI_WIN_NI], ni->dev->of_node, "cortina,l3qm-rmw");
 	cortina_ni_rx_eqm_readback(ni, "after RMU0 enable, pre-populate");
 
 	/* ★ Software-owned pools: stage their buffers now - the push stage only drains

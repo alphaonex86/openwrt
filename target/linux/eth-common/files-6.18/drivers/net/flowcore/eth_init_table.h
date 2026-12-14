@@ -142,6 +142,35 @@ static inline int eth_reg_runs_dt(struct device *dev, void __iomem *base, size_t
 	return ret ?: wrote;
 }
 
+/* Read-modify-writes as DT data, <offset clear set> triplets applied in order; an absent @prop writes nothing, an
+ * offset past the @size window refuses the whole list. -> the words written, or -errno */
+static inline int eth_reg_rmw_dt(struct device *dev, void __iomem *base, size_t size, const struct device_node *np,
+				 const char *prop)
+{
+	int n = of_property_count_u32_elems(np, prop), i, ret;
+	u32 *r;
+
+	if (n == -EINVAL)
+		return 0;
+	if (n <= 0 || n % 3) {
+		dev_err(dev, "%pOF: %s not <offset clear set> triplets (%d)\n", np, prop, n);
+		return n < 0 ? n : -EINVAL;
+	}
+	r = kmalloc_array(n, sizeof(*r), GFP_KERNEL);
+	if (!r)
+		return -ENOMEM;
+	ret = of_property_read_u32_array(np, prop, r, n);
+	for (i = 0; !ret && i < n; i += 3)
+		if ((u64)r[i] + 4 > size || r[i] % 4)
+			ret = -ERANGE;
+	if (ret)
+		dev_err(dev, "%pOF: %s refused (%d)\n", np, prop, ret);
+	for (i = 0; !ret && i < n; i += 3)
+		writel((readl(base + r[i]) & ~r[i + 1]) | r[i + 2], base + r[i]);
+	kfree(r);
+	return ret ?: n / 3;
+}
+
 /* -> @off is one of the @n words of @list */
 static inline bool eth_word_listed(const u32 *list, size_t n, u32 off)
 {

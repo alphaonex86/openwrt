@@ -1332,6 +1332,12 @@ static int cortina_ni_rx_ind_store(struct cortina_ni *ni, u32 access_reg, unsign
 	return ret;
 }
 
+/* eth_reg_ops_dt's table store: GO|WR|entry, then wait for GO to clear */
+static int cortina_ni_ne_store(void *ni, u32 access, u32 entry)
+{
+	return entry & (CA_NI_IND_ACCESS_GO | CA_NI_IND_ACCESS_WR) ? -ERANGE : cortina_ni_rx_ind_store(ni, access, entry);
+}
+
 /* Generic indirect-table read: write ACCESS = GO|idx (rbw=0), poll GO clear;
  * the entry is then latched in the DATA registers for the caller to read.
  * Bounded + non-fatal. */
@@ -5603,6 +5609,14 @@ int cortina_ni_rx_probe(struct cortina_ni *ni)
 		 "RX: CPU-pool DRAM @%pad size %u (reserved-window; %u CPU pools + %u deep-queue @0x%08x)\n",
 		 &rx->cpu_dram_dma, CA_NI_RX_MAP_SIZE, CA_NI_RX_CPU_DRAM_SIZE,
 		 CA_NI_RX_DQ_DRAM_SIZE, (u32)CA_NI_RX_DQ_POOL_PHYS);
+
+	/* stock's NE state (dev/virt/taurus/ne_stock_state.py) first; our init below sets what is ours (pools, rings) */
+	ret = eth_reg_ops_dt(ni->dev, ni_base(ni), ni->winsz[CA_NI_WIN_NI], ni->dev->of_node, "cortina,ne-stock", cortina_ni_ne_store, ni);
+	if (ret < 0) {
+		ni->rx = NULL;
+		return ret;
+	}
+	dev_info(ni->dev, "cortina,ne-stock: %d stock words/entries applied\n", ret);
 
 	/* U-Boot TFTP'd through port 0 and may have left the MAC RX on;
 	 * force it off so nothing feeds the ring before ndo_open */

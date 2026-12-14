@@ -19,6 +19,7 @@
 #include "cortina-ni.h"
 #include "cortina-ni-regs.h"
 #include "cortina-access.h"
+#include "eth_init_table.h"
 
 static inline void __iomem *ni_base(struct cortina_ni *ni)
 {
@@ -34,7 +35,8 @@ static u64 cortina_ni_l2_drop_read(struct cortina_ni *ni, unsigned int reason)
 	u64 value = ~0ULL;
 	int ret;
 
-	if (!base || reason >= CA_NI_L2FE_DROP_REASON_COUNT)
+	if (!base || reason >= CA_NI_L2FE_DROP_REASON_COUNT ||
+	    !cortina_ni_decoded(CA_NI_L2FE_PE_DROP_STTS_ACCESS))
 		return value;
 	mutex_lock(&cortina_l2_drop_lock);
 	ret = ca_ni_access_go(base + CA_NI_L2FE_PE_DROP_STTS_ACCESS,
@@ -59,6 +61,13 @@ static const u32 cortina_ni_nihv_off[CA_NI_NIHV_CNT_COUNT] = {
 	[CA_NI_NIHV_DMA_RX]	= CA_NI_NI_DMA_RX_PKT_CNT,
 };
 
+static const u32 ca_ni_undecoded[] = { CA_NI_UNDECODED_WORDS };
+
+bool cortina_ni_decoded(u32 off)
+{
+	return !eth_word_listed(ca_ni_undecoded, ARRAY_SIZE(ca_ni_undecoded), off);
+}
+
 void cortina_ni_nihv_sample(struct cortina_ni *ni,
 			    u64 out[CA_NI_NIHV_CNT_COUNT])
 {
@@ -75,7 +84,9 @@ void cortina_ni_nihv_sample(struct cortina_ni *ni,
 	 * dev/MEASURED-cortina-ni-ethtool.c.md sec 3. */
 	spin_lock_irqsave(&ni->nihv_lock, flags);
 	for (i = 0; i < CA_NI_NIHV_CNT_COUNT; i++) {
-		ni->nihv_total[i] += readl(base + cortina_ni_nihv_off[i]);
+		u32 off = cortina_ni_nihv_off[i];
+
+		ni->nihv_total[i] = cortina_ni_decoded(off) ? ni->nihv_total[i] + readl(base + off) : ~0ULL;
 		out[i] = ni->nihv_total[i];
 	}
 	spin_unlock_irqrestore(&ni->nihv_lock, flags);
@@ -350,7 +361,7 @@ static u64 ca_ni_stat_value(struct cortina_ni *ni,
 	case CA_ST_NI_REG:
 		if (!ni_base(ni))
 			return 0;
-		return readl(ni_base(ni) + g->arg + (size_t)i * g->step);
+		return cortina_ni_stat_readl(ni, g->arg + (size_t)i * g->step);
 	case CA_ST_NIHV:
 		return ctx->nihv[g->arg + i];
 #if IS_ENABLED(CONFIG_GPON_FLOW_DIAG)
@@ -440,6 +451,9 @@ static void cortina_ni_get_ethtool_stats(struct net_device *dev,
 	struct ca_ni_stat_ctx ctx;
 	unsigned int g, i, n = 0;
 
+	if (!CA_NI_STATS_ELNATH_MAP) {
+		dev_warn_once(ni->dev, "ne-counters: NOT PORTED on this SoC: its own counter offsets (the undecoded read ~0) and ethtool -d QM/L2TM sweep\n");
+	}
 	/* ONE sample of every shared source, before the walk */
 	cortina_ni_nihv_sample(ni, ctx.nihv);
 	cortina_ni_rx_cb_occupancy(ni, &ctx.cb_occ[CA_ST_CB_TOTAL],

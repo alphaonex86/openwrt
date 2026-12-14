@@ -2735,6 +2735,10 @@ static_assert(CA_NI_L3FE_STG0_CTRL_VAL & CA_NI_NI_FLOWCTRL_EN_BIT,
 
 /* the stock-value tables (QM config, deep-queue scheduler) are the Elnath's register map */
 #define CA_NI_STOCK_TABLES_ELNATH	1
+/* the NE words a SoC does not decode (a read aborts): ethtool reports them ~0, COULD NOT ASK;
+ * the ethtool -d QM/L2TM sweep is the Elnath's map */
+#define CA_NI_UNDECODED_WORDS
+#define CA_NI_STATS_ELNATH_MAP		1
 
 #ifdef CONFIG_CORTINA_NI_RTL8277C
 #include "cortina-ni-regs-rtl8277c.h"

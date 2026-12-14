@@ -95,4 +95,13 @@ static inline int eth_sds_ind_profile(struct device *dev, const struct eth_sds_i
 	return ret;
 }
 
+/* -> @off is one of the @n words of @list */
+static inline bool eth_word_listed(const u32 *list, size_t n, u32 off)
+{
+	while (n--)
+		if (list[n] == off)
+			return true;
+	return false;
+}
+
 #endif /* _ETH_INIT_TABLE_H */

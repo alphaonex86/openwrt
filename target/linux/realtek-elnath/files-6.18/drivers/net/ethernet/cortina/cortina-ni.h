@@ -53,6 +53,9 @@ enum cortina_ni_nihv_cnt {
  * dev/MEASURED-cortina-ni.h.md sec 29. */
 void cortina_ni_nihv_sample(struct cortina_ni *ni,
 			    u64 out[CA_NI_NIHV_CNT_COUNT]);
+bool cortina_ni_decoded(u32 off);
+/* -> the NI word at @off, ~0 (COULD NOT ASK) for a word this SoC does not decode */
+#define cortina_ni_stat_readl(ni, off)	(cortina_ni_decoded(off) ? readl((ni)->win[CA_NI_WIN_NI] + (off)) : ~0u)
 
 /* The curated NI-window register snapshot, published through ...
  * dev/MEASURED-cortina-ni.h.md sec 2. */

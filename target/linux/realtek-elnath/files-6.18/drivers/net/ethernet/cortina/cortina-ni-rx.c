@@ -4195,10 +4195,8 @@ void cortina_ni_rx_cb_occupancy(struct cortina_ni *ni, u64 *total, u64 *max,
 {
 	unsigned int q;
 
-	*total = 0;
-	*max = 0;
-	*nonzero = 0;
-	if (!ni_base(ni))
+	*total = *max = *nonzero = cortina_ni_decoded(CA_NI_L2TM_CB_VOQ_BUFCNT_ACCESS) ? 0 : ~0ULL;
+	if (!ni_base(ni) || *total)
 		return;
 
 	for (q = 0; q < CA_NI_RX_CB_VOQ_ENTRIES; q++) {
@@ -4417,11 +4415,13 @@ static const struct cortina_ni_reg_range {
 
 /* `ethtool -d`: the same curated snapshot, through a standard ...
  * dev/MEASURED-cortina-ni-rx.c.md sec 142. */
+#define CA_QMDUMP_NRANGES	(CA_NI_STATS_ELNATH_MAP * ARRAY_SIZE(cortina_ni_qmdump_ranges))
+
 unsigned int cortina_ni_regdump_len(void)
 {
 	unsigned int i, n = ARRAY_SIZE(cortina_ni_rx_regs);
 
-	for (i = 0; i < ARRAY_SIZE(cortina_ni_qmdump_ranges); i++)
+	for (i = 0; i < CA_QMDUMP_NRANGES; i++)
 		n += cortina_ni_qmdump_ranges[i].count;
 	return n;
 }
@@ -4435,8 +4435,8 @@ void cortina_ni_regdump_fill(struct cortina_ni *ni, u32 *buf)
 		return;
 	}
 	for (i = 0; i < ARRAY_SIZE(cortina_ni_rx_regs); i++)
-		buf[n++] = readl(ni_base(ni) + cortina_ni_rx_regs[i].off);
-	for (i = 0; i < ARRAY_SIZE(cortina_ni_qmdump_ranges); i++)
+		buf[n++] = cortina_ni_stat_readl(ni, cortina_ni_rx_regs[i].off);
+	for (i = 0; i < CA_QMDUMP_NRANGES; i++)
 		for (k = 0; k < cortina_ni_qmdump_ranges[i].count; k++)
 			buf[n++] = readl(ni_base(ni) +
 					 cortina_ni_qmdump_ranges[i].base + 4 * k);
@@ -4455,7 +4455,7 @@ void cortina_ni_regdump_entry(unsigned int i, const char **name, u32 *off)
 		return;
 	}
 	i -= ARRAY_SIZE(cortina_ni_rx_regs);
-	for (r = 0; r < ARRAY_SIZE(cortina_ni_qmdump_ranges); r++) {
+	for (r = 0; r < CA_QMDUMP_NRANGES; r++) {
 		if (i < cortina_ni_qmdump_ranges[r].count) {
 			*name = "qm_l2tm_sweep";
 			*off = cortina_ni_qmdump_ranges[r].base + 4 * i;
@@ -4824,8 +4824,8 @@ int cortina_ni_rx_debug_show(struct seq_file *m, void *v)
 		seq_printf(m,
 			   "bisect: l2fe_ni sop=%u eop=%u l2fe_ni_drop=%u l2fe_dos=%u l2fe_tm sop=%u eop=%u qm_eop_drop=%u qm_len_err=%u qm_l2te_drop=%u\n",
 			   nipkt >> 16, nipkt & 0xffff,
-			   readl(ni_base(ni) + CA_NI_L2FE_NI_INTF_DROP_CNT),
-			   readl(ni_base(ni) + CA_NI_L2FE_DOS_FLOOD_CNT),
+			   cortina_ni_stat_readl(ni, CA_NI_L2FE_NI_INTF_DROP_CNT),
+			   cortina_ni_stat_readl(ni, CA_NI_L2FE_DOS_FLOOD_CNT),
 			   tmfwd >> 16, tmfwd & 0xffff,
 			   readl(ni_base(ni) + CA_NI_QM_RX_EOP_DROP_CNTR),
 			   readl(ni_base(ni) + CA_NI_QM_RX_LEN_ERR_CNTR),
@@ -4837,13 +4837,13 @@ int cortina_ni_rx_debug_show(struct seq_file *m, void *v)
 	 * the drain to CPU-EPP is the break; no VoQ bit = dest routing is the break. */
 	seq_printf(m,
 		   "tm: rx=%u tx=%u drop{nobuf=%u rx=%u te=%u err=%u hdr=%u}\n",
-		   readl(ni_base(ni) + CA_NI_L2TM_BM_RX_PCNT),
-		   readl(ni_base(ni) + CA_NI_L2TM_BM_TX_PCNT),
-		   readl(ni_base(ni) + CA_NI_L2TM_BM_NOBUF_DPCNT),
-		   readl(ni_base(ni) + CA_NI_L2TM_BM_RX_DPCNT),
-		   readl(ni_base(ni) + CA_NI_L2TM_BM_TE_DPCNT),
-		   readl(ni_base(ni) + CA_NI_L2TM_BM_ERR_DPCNT),
-		   readl(ni_base(ni) + CA_NI_L2TM_BM_HDR_DPCNT));
+		   cortina_ni_stat_readl(ni, CA_NI_L2TM_BM_RX_PCNT),
+		   cortina_ni_stat_readl(ni, CA_NI_L2TM_BM_TX_PCNT),
+		   cortina_ni_stat_readl(ni, CA_NI_L2TM_BM_NOBUF_DPCNT),
+		   cortina_ni_stat_readl(ni, CA_NI_L2TM_BM_RX_DPCNT),
+		   cortina_ni_stat_readl(ni, CA_NI_L2TM_BM_TE_DPCNT),
+		   cortina_ni_stat_readl(ni, CA_NI_L2TM_BM_ERR_DPCNT),
+		   cortina_ni_stat_readl(ni, CA_NI_L2TM_BM_HDR_DPCNT));
 	seq_printf(m,
 		   "voq_status: %08x %08x %08x %08x %08x %08x %08x %08x\n",
 		   readl(ni_base(ni) + CA_NI_QM_VOQ_STATUS(0)),
@@ -5099,11 +5099,11 @@ int cortina_ni_rx_debug_show(struct seq_file *m, void *v)
 	/* ★★ THE CLEAR-ON-READ NI_HV COUNTERS ARE NOT READ HERE ANY ...
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 152. */
 	seq_printf(m, "datapath: bm_rx(0x213c)=%u bm_tx(0x2140)=%u | ni2qm_rx(0xa9fc)=%llu miss_sop_eop(0xa9f4)=0x%08x short_err(0xa9f8)=0x%08x ni2qm_tx(0xaa10)=%llu | rmu_rx(0x6900)=%u rmu_sched(0x690c)=%u | epp_wptr(0x7000)=0x%06x | drop no_buf(0x6940)=%u fe(0x6944)=%u\n",
-		   readl(ni_base(ni) + CA_NI_L2TM_BM_RX_PCNT),
-		   readl(ni_base(ni) + CA_NI_L2TM_BM_TX_PCNT),
+		   cortina_ni_stat_readl(ni, CA_NI_L2TM_BM_RX_PCNT),
+		   cortina_ni_stat_readl(ni, CA_NI_L2TM_BM_TX_PCNT),
 		   l3qm_rx,
-		   readl(ni_base(ni) + CA_NI_NI_L3QM_RX_MISS_SOP_EOP),
-		   readl(ni_base(ni) + CA_NI_NI_L3QM_RX_SHORT_ERR),
+		   cortina_ni_stat_readl(ni, CA_NI_NI_L3QM_RX_MISS_SOP_EOP),
+		   cortina_ni_stat_readl(ni, CA_NI_NI_L3QM_RX_SHORT_ERR),
 		   nihv[CA_NI_NIHV_L3QM_TX],
 		   readl(ni_base(ni) + CA_NI_QM_RX_CNTR),
 		   readl(ni_base(ni) + CA_NI_QM_TX_CNTR),
@@ -5115,12 +5115,12 @@ int cortina_ni_rx_debug_show(struct seq_file *m, void *v)
 	 * full, nobuf=no free buffer, hdr=header, err=error, rx=enqueue drop.  All 0 +
 	 * bm_tx climbing = egressed-but-lost downstream. */
 	seq_printf(m, "bm-drops: te(0x214c)=%u sb(0x2144)=%u nobuf(0x216c)=%u hdr(0x2148)=%u err(0x2150)=%u rx(0x2164)=%u\n",
-		   readl(ni_base(ni) + CA_NI_L2TM_BM_TE_DPCNT),
-		   readl(ni_base(ni) + CA_NI_L2TM_BM_SB_DPCNT),
-		   readl(ni_base(ni) + CA_NI_L2TM_BM_NOBUF_DPCNT),
-		   readl(ni_base(ni) + CA_NI_L2TM_BM_HDR_DPCNT),
-		   readl(ni_base(ni) + CA_NI_L2TM_BM_ERR_DPCNT),
-		   readl(ni_base(ni) + CA_NI_L2TM_BM_RX_DPCNT));
+		   cortina_ni_stat_readl(ni, CA_NI_L2TM_BM_TE_DPCNT),
+		   cortina_ni_stat_readl(ni, CA_NI_L2TM_BM_SB_DPCNT),
+		   cortina_ni_stat_readl(ni, CA_NI_L2TM_BM_NOBUF_DPCNT),
+		   cortina_ni_stat_readl(ni, CA_NI_L2TM_BM_HDR_DPCNT),
+		   cortina_ni_stat_readl(ni, CA_NI_L2TM_BM_ERR_DPCNT),
+		   cortina_ni_stat_readl(ni, CA_NI_L2TM_BM_RX_DPCNT));
 	/* ★ WHICH NI_HV interface does the dequeue land on? (all 4 RX_PKT_CNT, stride
 	 * 0x40, all from the ONE sample taken at the top).  bm_tx +9 but l3qm(0xa9fc)=0
 	 * -> if l3fe(0xa9bc) climbs the frame goes to the L3FE interface we don't drain;

@@ -102,6 +102,7 @@
 #define CA_NI_QM_EQM_PA_REQ(eqid)	(0x6328 + (eqid) * 4)
 #undef CA_NI_QM_EQM_INACTIVE_BID
 #define CA_NI_QM_EQM_INACTIVE_BID(pe)	(0x6328 + (pe) * 4)
+#define CA_NI_QM_EQM_INACTIVE_BID_EQ4	0x6338	/* stock get_inactive_bid_cntr(4): the CPU pool0 counter */
 #undef CA_NI_QM_PHY_PORT_STS
 #define CA_NI_QM_PHY_PORT_STS	0x6850
 #undef CA_NI_QM_ES_CTRL2
@@ -343,5 +344,18 @@
 #define CA_XFI_MIB_DATA_HI	0xb274
 #define CA_XFI_MIB_DATA_LO	0xb278
 #define CA_XFI_MAC_PCS		0xb2a8		/* [31], [29:28]: 0, 3, 0, 2 */
+
+/* QM pools at stock's EQ ids (init_empty_buffer): CPU port n -> profile 4+n -> EQ4+n, deep queue -> EQ0/EQ1;
+ * profiles, dest ports and EQ1 are the DT table cortina,qm-eq-map */
+#undef CA_NI_RX_EQ_ID
+#define CA_NI_RX_EQ_ID		4
+#undef CA_NI_RX_EQ_ID2
+#define CA_NI_RX_EQ_ID2		5
+#undef CA_NI_RX_EQ12_ID
+#define CA_NI_RX_EQ12_ID	0
+#undef CA_NI_RX_EQ12_TOTAL_BUF
+#define CA_NI_RX_EQ12_TOTAL_BUF	128	/* EQ0; EQ1 takes the other half of the deep-queue region */
+#undef CA_NI_QM_CFG2_2K_IDX
+#define CA_NI_QM_CFG2_2K_IDX	5	/* get_buffer_size_index: 0x80 -> 1 .. 0x800 -> 5 */
 
 #endif /* _CORTINA_NI_REGS_RTL8277C_H */

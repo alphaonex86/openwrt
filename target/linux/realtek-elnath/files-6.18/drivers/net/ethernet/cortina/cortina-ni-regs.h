@@ -537,9 +537,10 @@ enum cortina_ni_win {
  *     5=2048B" table above was off by one on this chip: our old idx5 = 4096B stride.
  * => 0x0000ff04 = cpu_eq=0, refill_en=0, refill_ths=0xff (don't-care), size idx4=2048B.
  *    The old 0x0000ff0d was BOTH cpu_eq=1 host-fed AND a 4096-vs-2048 stride bug. */
-#define  CA_NI_QM_EQ13_CFG2		0x0000ff04u	/* EQ5 pool0 - cpu_eq=0 self-populating, 2048B (idx4) */
+#define  CA_NI_QM_CFG2_2K_IDX		4	/* buffer_size index of 2048B */
+#define  CA_NI_QM_EQ13_CFG2		(0x0000ff00u | CA_NI_QM_CFG2_2K_IDX)	/* EQ5 pool0 - cpu_eq=0 self-populating, 2048B (idx4) */
 #define  CA_NI_QM_EQ8_CFG2		0x0000ff00u
-#define  CA_NI_QM_EQ14_CFG2		0x0000ff04u	/* EQ6 pool1 - cpu_eq=0 self-populating, 2048B (idx4) */
+#define  CA_NI_QM_EQ14_CFG2		(0x0000ff00u | CA_NI_QM_CFG2_2K_IDX)	/* EQ6 pool1 - cpu_eq=0 self-populating, 2048B (idx4) */
 /* EQ_CFG_LOAD commit latch: bit31 = load trigger, low 16 bits = the per-EQ
  * "latch this EQ's CFG" set (EQ_CFG_LOAD_ALL 0xffff = every EQ; U-Boot's live
  * value 0x370 = its own set {EQ4,5,6,8,9} by bit position, NOT a count - 0x370

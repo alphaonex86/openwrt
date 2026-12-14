@@ -203,7 +203,7 @@ static_assert(CA_NI_RX_CPU_POOL0_BYTES +
 	(CA_NI_RX_CPU_DRAM_SIZE + CA_NI_RX_DQ_DRAM_SIZE)
 /* ★ NOT stock's CFG2 0x0000ff02. Buffer-size index 2 is 512B ...
  * dev/MEASURED-cortina-ni-rx.c.md sec 16. */
-#define CA_NI_RX_DQ_CFG2		0x0000ff04u
+#define CA_NI_RX_DQ_CFG2		(0x0000ff00u | CA_NI_QM_CFG2_2K_IDX)
 /* The EQ profile the deep queue gets.  prof_sel is a 4-bit DIRECT index, so any
  * of 0..15 is reachable; use 12 - stock's own deep-queue profile index, and the
  * only choice that collides with nothing this driver writes (profiles 0..7 are
@@ -3320,6 +3320,7 @@ static int cortina_ni_rx_eq_init(struct cortina_ni *ni)
 {
 	struct cortina_ni_rx *rx = ni->rx;
 	u32 cfg0_p0, cfg0_p1, cfg2_p0, cfg2_p1;
+	bool eq_map = of_property_present(ni->dev->of_node, "cortina,qm-eq-map");
 	u32 sts;
 	int i, ret;
 
@@ -3399,9 +3400,9 @@ static int cortina_ni_rx_eq_init(struct cortina_ni *ni)
 					  CA_NI_RX_EQ12_TOTAL_BUF,
 					  CA_NI_RX_DQ_CFG2);
 			/* eqp1 never EQ6: the deep queue cannot use a pushed buffer (dev/MEASURED-cortina-ni-rx.c.md sec 106) */
-		writel(CA_NI_RX_DQ_PROFILE_VAL,
-		       ni_base(ni) +
-		       CA_NI_QM_EQ_PROFILE(CA_NI_RX_DQ_PROFILE_SEL));
+		if (!eq_map)
+			writel(CA_NI_RX_DQ_PROFILE_VAL,
+			       ni_base(ni) + CA_NI_QM_EQ_PROFILE(CA_NI_RX_DQ_PROFILE_SEL));
 		dev_info(ni->dev,
 			 "RX: deep-queue pool EQ%u hardware-managed @0x%08x (%u bufs, bid 0x%x, cfg2=0x%08x) -> EQ_PROFILE(%u)=0x%02x\n",
 			 CA_NI_RX_EQ12_ID, (u32)CA_NI_RX_DQ_POOL_PHYS,
@@ -3411,44 +3412,52 @@ static int cortina_ni_rx_eq_init(struct cortina_ni *ni)
 			 (u32)CA_NI_RX_DQ_PROFILE_VAL);
 	}
 
-	/* (3b) Steer the CPU-bound frame to our pool via ...
-	 * dev/MEASURED-cortina-ni-rx.c.md sec 107. */
-	writel(CA_NI_RX_EQ_PROFILE_VAL,
-	       ni_base(ni) + CA_NI_QM_EQ_PROFILE(CA_NI_RX_EQ_PROFILE));
-	/* ★ Program profiles 0..7 = ...
-	 * dev/MEASURED-cortina-ni-rx.c.md sec 108. */
-	for (i = 0; i < 8; i++)
+	/* (3b) a SoC whose stock profile / dest-port / pkt-buf layout is a DT table (rtl8277c: 8 profiles, 3-bit select) */
+	if (eq_map) {
+		ret = eth_reg_runs_dt(ni->dev, ni_base(ni), ni->winsz[CA_NI_WIN_NI], ni->dev->of_node, "cortina,qm-eq-map");
+		if (ret < 0)
+			return ret;
+	} else {
+		/* (3b) Steer the CPU-bound frame to our pool via ...
+		 * dev/MEASURED-cortina-ni-rx.c.md sec 107. */
 		writel(CA_NI_RX_EQ_PROFILE_VAL,
-		       ni_base(ni) + CA_NI_IDX(CA_NI_QM_EQ_PROFILE, i,
-						CA_NI_QM_EQ_PROFILE_COUNT));
-	for (i = CA_NI_RX_DEST_PORT_P13_FIRST; i <= CA_NI_RX_DEST_PORT_P13_LAST; i++)
-		writel(CA_NI_RX_CPU_PROFILE_VAL,
-		       ni_base(ni) + CA_NI_IDX(CA_NI_QM_DEST_PORT_EQ_CFG, i,
-						CA_NI_QM_DEST_PORT_ENTRIES));
-	/* build77: cpu_port 0 (CPU_0) -> profile_sel=2 -> EQ_PROFILE[2]={EQ5,EQ6} (the
-	 * stock CPU pools, now configured+seeded).  Our 0..7 loop above set EQ_PROFILE[2]
-	 * to {EQ5,EQ6}; point destport0 at profile 2 (stock value; was 0xf8=profile 8). */
-	writel((CA_NI_NI_DESTPORT0_STOCK_VAL & ~CA_NI_QM_DEST_PORT_PROF_SEL) |
-	       FIELD_PREP(CA_NI_QM_DEST_PORT_PROF_SEL, 2),
-	       ni_base(ni) + CA_NI_QM_DEST_PORT_EQ_CFG(0));
-	/* The deep-queue dest-ports (8..15, incl. the CPU slot 15). ...
-	 * dev/MEASURED-cortina-ni-rx.c.md sec 109. */
-	for (i = CA_NI_RX_DEEPQ_DEST_PORT_LO; i <= CA_NI_RX_DEEPQ_DEST_PORT_HI; i++)
-		writel(cpu_pool_push ?
-		       FIELD_PREP(CA_NI_QM_DEST_PORT_PROF_SEL,
-				  CA_NI_RX_DQ_PROFILE_SEL) :
-		       CA_NI_RX_CPU_PROFILE_VAL,
-		       ni_base(ni) + CA_NI_IDX(CA_NI_QM_DEST_PORT_EQ_CFG, i,
-						CA_NI_QM_DEST_PORT_ENTRIES));
-	/* ★ 2026-07-23: stock configures DEST_PORT_EQ_CFG for the ...
-	 * dev/MEASURED-cortina-ni-rx.c.md sec 110. */
-	for (i = CA_NI_RX_DEEPQ_DEST_PORT_HI + 1; i <= CA_NI_RX_DEST_PORT_LAST; i++)
-		writel(cpu_pool_push ?
-		       FIELD_PREP(CA_NI_QM_DEST_PORT_PROF_SEL,
-				  CA_NI_RX_DQ_PROFILE_SEL) :
-		       CA_NI_RX_CPU_PROFILE_VAL,
-		       ni_base(ni) + CA_NI_IDX(CA_NI_QM_DEST_PORT_EQ_CFG, i,
-						CA_NI_QM_DEST_PORT_ENTRIES));
+		       ni_base(ni) + CA_NI_QM_EQ_PROFILE(CA_NI_RX_EQ_PROFILE));
+		/* ★ Program profiles 0..7 = ...
+		 * dev/MEASURED-cortina-ni-rx.c.md sec 108. */
+		for (i = 0; i < 8; i++)
+			writel(CA_NI_RX_EQ_PROFILE_VAL,
+			       ni_base(ni) + CA_NI_IDX(CA_NI_QM_EQ_PROFILE, i,
+							CA_NI_QM_EQ_PROFILE_COUNT));
+		for (i = CA_NI_RX_DEST_PORT_P13_FIRST; i <= CA_NI_RX_DEST_PORT_P13_LAST; i++)
+			writel(CA_NI_RX_CPU_PROFILE_VAL,
+			       ni_base(ni) + CA_NI_IDX(CA_NI_QM_DEST_PORT_EQ_CFG, i,
+							CA_NI_QM_DEST_PORT_ENTRIES));
+		/* build77: cpu_port 0 (CPU_0) -> profile_sel=2 -> EQ_PROFILE[2]={EQ5,EQ6} (the
+		 * stock CPU pools, now configured+seeded).  Our 0..7 loop above set EQ_PROFILE[2]
+		 * to {EQ5,EQ6}; point destport0 at profile 2 (stock value; was 0xf8=profile 8). */
+		writel((CA_NI_NI_DESTPORT0_STOCK_VAL & ~CA_NI_QM_DEST_PORT_PROF_SEL) |
+		       FIELD_PREP(CA_NI_QM_DEST_PORT_PROF_SEL, 2),
+		       ni_base(ni) + CA_NI_QM_DEST_PORT_EQ_CFG(0));
+		/* The deep-queue dest-ports (8..15, incl. the CPU slot 15). ...
+		 * dev/MEASURED-cortina-ni-rx.c.md sec 109. */
+		for (i = CA_NI_RX_DEEPQ_DEST_PORT_LO; i <= CA_NI_RX_DEEPQ_DEST_PORT_HI; i++)
+			writel(cpu_pool_push ?
+			       FIELD_PREP(CA_NI_QM_DEST_PORT_PROF_SEL,
+					  CA_NI_RX_DQ_PROFILE_SEL) :
+			       CA_NI_RX_CPU_PROFILE_VAL,
+			       ni_base(ni) + CA_NI_IDX(CA_NI_QM_DEST_PORT_EQ_CFG, i,
+							CA_NI_QM_DEST_PORT_ENTRIES));
+		/* ★ 2026-07-23: stock configures DEST_PORT_EQ_CFG for the ...
+		 * dev/MEASURED-cortina-ni-rx.c.md sec 110. */
+		for (i = CA_NI_RX_DEEPQ_DEST_PORT_HI + 1; i <= CA_NI_RX_DEST_PORT_LAST; i++)
+			writel(cpu_pool_push ?
+			       FIELD_PREP(CA_NI_QM_DEST_PORT_PROF_SEL,
+					  CA_NI_RX_DQ_PROFILE_SEL) :
+			       CA_NI_RX_CPU_PROFILE_VAL,
+			       ni_base(ni) + CA_NI_IDX(CA_NI_QM_DEST_PORT_EQ_CFG, i,
+							CA_NI_QM_DEST_PORT_ENTRIES));
+
+	}
 
 	/* 0x6ab0 = 0x300 (stock-matching; this is NOT the real ES_CTRL2 - kept as a
 	 * harmless match). */
@@ -3456,7 +3465,8 @@ static int cortina_ni_rx_eq_init(struct cortina_ni *ni)
 
 	/* ★ REMOVED the 0x6a30 (ni_qm_hol bit1) write: a full ...
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 111. */
-	ni_rmw(ni, CA_NI_QM_DEST_PORT_PKT_BUF_CFG(CA_NI_RX_CPU_PORT),
+	if (!eq_map)
+		ni_rmw(ni, CA_NI_QM_DEST_PORT_PKT_BUF_CFG(CA_NI_RX_CPU_PORT),
 	       CA_NI_QM_PKT_BUF_HEAD_FIRST | CA_NI_QM_PKT_BUF_TAIL_FIRST |
 	       CA_NI_QM_PKT_BUF_HEAD_REST | CA_NI_QM_PKT_BUF_TAIL_REST,
 	       FIELD_PREP(CA_NI_QM_PKT_BUF_HEAD_FIRST, CA_NI_QM_PKT_BUF_HEAD_UNITS) |

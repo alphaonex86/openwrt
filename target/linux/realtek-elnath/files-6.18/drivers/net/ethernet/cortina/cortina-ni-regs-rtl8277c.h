@@ -316,8 +316,8 @@
 #define CA_XFI_SDS_PRE		0x405		/* = 0x9f before the profile */
 #define CA_XFI_SDS_POL		0x0c2		/* 10G mode: [13] RX invert, [14] TX invert; resets to 0 */
 #define  CA_XFI_SDS_POL_RX_INV	BIT(13)
-#define CA_XFI_QX_STS		0x058
-#define  CA_XFI_QX_STS_LINK	BIT(13)
+#define CA_XFI_QX_STS		0x034		/* IF_STATUS, the word stock reads for the link */
+#define  CA_XFI_QX_STS_LINK	BIT(31)		/* link_ok (0x058 bit 13 is only the SerDes clock ready) */
 #define CA_XFI_L2TM_ES_EN	BIT(6)		/* in CA_NI_L2TM_ES_CTRL */
 #define CA_XFI_QM_ES_EN		BIT(14)		/* in CA_NI_QM_ES_CTRL */
 #define CA_XFI_HV_HOLD		BIT(20)		/* in CA_NI_HV_CFG_A1B8 */

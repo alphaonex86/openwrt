@@ -3681,11 +3681,10 @@ static const struct omci_me_inst *omci_store_get(const struct omci_onu *o, u16 c
 /* The GEM CTP instance of the service whose bridge port filters @vid: ME 84 shares
  * its ME 47's instance, whose TP (#3 type 5, #4 pointer) is a GEM IW TP (ME 266),
  * whose #1 is the GEM CTP -- G.988 9.3.4, 9.3.11, 9.2.4.  -> false when none does. */
-static bool omci_filter_ctp(const struct omci_onu *o, const struct omci_me_inst *f, u16 *ctp)
+static bool omci_port_ctp(const struct omci_onu *o, const struct omci_me_inst *bp, u16 *ctp)
 {
-	const struct omci_me_inst *bp, *iw;
+	const struct omci_me_inst *iw;
 
-	bp = omci_store_get(o, OMCI_ME_MAC_BRIDGE_PORT, f->inst);
 	if (!bp || bp->blen < 6 || bp->body[3] != OMCI_BRIDGE_TP_GEM_IW)
 		return false;
 	iw = omci_store_get(o, OMCI_ME_GEM_IW_TP, (u16)bp->body[4] << 8 | bp->body[5]);
@@ -3693,6 +3692,11 @@ static bool omci_filter_ctp(const struct omci_onu *o, const struct omci_me_inst 
 		return false;
 	*ctp = (u16)iw->body[0] << 8 | iw->body[1];
 	return true;
+}
+
+static bool omci_filter_ctp(const struct omci_onu *o, const struct omci_me_inst *f, u16 *ctp)
+{
+	return omci_port_ctp(o, omci_store_get(o, OMCI_ME_MAC_BRIDGE_PORT, f->inst), ctp);
 }
 
 static u16 omci_filter_vid(const struct omci_me_inst *f, u16 k)
@@ -3783,36 +3787,49 @@ void omci_meters_apply(struct omci_meter *m, const struct omci_vlan_service *svc
 	}
 }
 
+/* The service the data GEM CTP @ctp carries, VID left 0. -> false when @ctp is no data GEM. */
+static bool omci_ctp_service(const struct omci_onu *o, u16 ctp, u16 omcc_gem, u16 mcast_gem,
+			     struct omci_vlan_service *s)
+{
+	const struct omci_me_inst *e = omci_store_get(o, OMCI_ME_GEM_CTP, ctp);
+
+	memset(s, 0, sizeof(*s));
+	if (!e || omci_dgem_classify(e->body, e->blen, omcc_gem, mcast_gem, &s->gem_port) != OMCI_DGEM_YES)
+		return false;
+	s->alloc_known = omci_ctp_alloc(o, e, &s->alloc_id);
+	s->td_us_set = omci_ctp_td(o, e, 7, &s->td_us);	/* ME 268 #5 */
+	s->td_ds_set = omci_ctp_td(o, e, 13, &s->td_ds);	/* ME 268 #9 */
+	return true;
+}
+
+/* Filtered services first, then each GEM bridge port with no ME 84 as VID 0: an unfiltered
+ * port forwards every frame, untagged ones included (G.988 9.3.11). */
 unsigned int omci_vlan_services(const struct omci_onu *o, u16 omcc_gem, u16 mcast_gem,
 				struct omci_vlan_service *svc, unsigned int max)
 {
+	struct omci_vlan_service s;
 	unsigned int n = 0;
-	u16 i, k;
+	u16 i, k, ctp;
 
 	for (i = 0; o && i < OMCI_STORE_MAX; i++) {
-		const struct omci_me_inst *f = &o->store[i], *e;
-		u16 ctp, port_id, alloc = 0;
-		struct gpon_gem_td td_us = { 0 }, td_ds = { 0 };
-		bool alloc_known, td_us_set, td_ds_set;
+		const struct omci_me_inst *f = &o->store[i];
 
-		if (!omci_is_vlan_filter(f) || !omci_filter_ctp(o, f, &ctp))
+		if (!omci_is_vlan_filter(f) || !omci_filter_ctp(o, f, &ctp) ||
+		    !omci_ctp_service(o, ctp, omcc_gem, mcast_gem, &s))
 			continue;
-		e = omci_store_get(o, OMCI_ME_GEM_CTP, ctp);
-		if (!e || omci_dgem_classify(e->body, e->blen, omcc_gem, mcast_gem, &port_id) != OMCI_DGEM_YES)
-			continue;
-		alloc_known = omci_ctp_alloc(o, e, &alloc);
-		td_us_set = omci_ctp_td(o, e, 7, &td_us);	/* ME 268 #5 */
-		td_ds_set = omci_ctp_td(o, e, 13, &td_ds);	/* ME 268 #9 */
 		for (k = 0; k < f->body[25] && k < 12 && n < max; k++, n++) {
+			svc[n] = s;
 			svc[n].vid = omci_filter_vid(f, k);
-			svc[n].gem_port = port_id;
-			svc[n].alloc_id = alloc;
-			svc[n].alloc_known = alloc_known;
-			svc[n].td_us_set = td_us_set;
-			svc[n].td_ds_set = td_ds_set;
-			svc[n].td_us = td_us;
-			svc[n].td_ds = td_ds;
 		}
+	}
+	for (i = 0; o && i < OMCI_STORE_MAX && n < max; i++) {
+		const struct omci_me_inst *bp = &o->store[i];
+
+		if (!bp->used || bp->class_id != OMCI_ME_MAC_BRIDGE_PORT ||
+		    omci_store_get(o, OMCI_ME_VLAN_TAG_FILTER, bp->inst) ||
+		    !omci_port_ctp(o, bp, &ctp) || !omci_ctp_service(o, ctp, omcc_gem, mcast_gem, &s))
+			continue;
+		svc[n++] = s;
 	}
 	return n;
 }

@@ -886,8 +886,9 @@ struct omci_vlan_service {
 	struct gpon_gem_td td_us, td_ds;
 };
 
-/* Every (VID, data GEM) pair ME 84 -> ME 47 -> ME 266 -> ME 268 resolves to, at most @max, in store
- * order. Caller holds the store's serialization. -> the count written. */
+/* Every (VID, data GEM) pair ME 84 -> ME 47 -> ME 266 -> ME 268 resolves to, then VID 0 for each
+ * data GEM bridge port without ME 84 (untagged), at most @max, in store order. Caller holds the
+ * store's serialization. -> the count written. */
 unsigned int omci_vlan_services(const struct omci_onu *o, u16 omcc_gem, u16 mcast_gem,
 				struct omci_vlan_service *svc, unsigned int max);
 

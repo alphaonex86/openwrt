@@ -190,6 +190,30 @@ static inline int eth_reg_ops_dt(struct device *dev, void __iomem *base, size_t 
 	return ret ?: wrote;
 }
 
+/* One plain-word eth_reg_ops_dt list per register window, in array order. */
+struct eth_reg_window {
+	void __iomem *base;
+	size_t size;
+	const char *prop;
+};
+
+/* -> 0, or the first window's -errno (the windows before it are written) */
+static inline int eth_reg_ops_dt_windows(struct device *dev, const struct device_node *np,
+					 const struct eth_reg_window *win, unsigned int count)
+{
+	unsigned int i;
+	int ret;
+
+	for (i = 0; i < count; i++) {
+		ret = eth_reg_ops_dt(dev, win[i].base, win[i].size, np, win[i].prop, NULL, NULL);
+		if (ret < 0)
+			return ret;
+		if (ret)
+			dev_info(dev, "%s: %d words applied\n", win[i].prop, ret);
+	}
+	return 0;
+}
+
 /* Read-modify-writes as DT data, <offset clear set> triplets applied in order; an absent @prop writes nothing, an
  * offset past the @size window refuses the whole list. -> the words written, or -errno */
 static inline int eth_reg_rmw_dt(struct device *dev, void __iomem *base, size_t size, const struct device_node *np,

@@ -339,6 +339,7 @@ struct cortina_ni {
 	u16			gphy_page[CA_NI_GPHY_COUNT];
 	/* internal-GPHY SRAM firmware applied, per bank (one-shot per boot) */
 	bool			gphy_patched[CA_NI_GPHY_COUNT];
+	bool			gphy_uc_patch;	/* DT cortina,gphy-uc-patch: the APRO uC patch/establish/cal path */
 	struct cortina_ni_tx	*tx;
 	struct cortina_ni_rx	*rx;
 	struct eth_port_set	ports;	/* front-panel socket netdevs, by NI port (eth_port_netdev.h) */

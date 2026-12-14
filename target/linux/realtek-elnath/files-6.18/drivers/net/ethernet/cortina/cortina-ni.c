@@ -206,8 +206,8 @@ void cortina_ni_gphy_patch_and_resume(struct cortina_ni *ni)
 	unsigned int nwords = 0;
 	unsigned int b, i, t;
 
-	if (!win)
-		return;		/* GPHY window not mapped */
+	if (!win || !ni->gphy_uc_patch)
+		return;		/* GPHY window not mapped, or no uC patch on this SoC */
 
 	/* One load for all four banks.  Every malformed shape yields NO words
 	 * rather than the ones that happened to fit: seeding the uC with half an
@@ -1128,6 +1128,11 @@ static int cortina_ni_probe(struct platform_device *pdev)
 	ret = cortina_ni_mdio_init(ni);
 	if (ret)
 		return ret;
+
+	/* without the uC patch the PHYs are ready at start: stock's PHY init comes from cortina,gphy-stock */
+	ni->gphy_uc_patch = of_property_read_bool(dev->of_node, "cortina,gphy-uc-patch");
+	if (!ni->gphy_uc_patch)
+		memset(ni->gphy_patched, true, sizeof(ni->gphy_patched));
 
 	cortina_ni_scan_phys(ni);
 

@@ -2732,7 +2732,7 @@ static void cortina_ni_rx_l3fe_axi_reo_init(struct cortina_ni *ni)
 {
 	void __iomem *reo = ni->win[CA_NI_WIN_AXI_REO];
 
-	if (of_property_present(ni->dev->of_node, "cortina,axi-reo"))
+	if (of_property_present(ni->dev->of_node, "cortina,reo-stock"))
 		return;	/* that stock list holds this channel too */
 	if (!reo) {
 		dev_warn(ni->dev, "RX: L3FE AXI-REO window (idx %d) not mapped\n",
@@ -3701,9 +3701,11 @@ static void cortina_ni_rx_axi_reo_init(struct cortina_ni *ni)
 			 CA_NI_WIN_AXI_REO);
 		return;
 	}
-	if (of_property_present(ni->dev->of_node, "cortina,axi-reo"))
-		eth_reg_runs_dt(ni->dev, reo, ni->winsz[CA_NI_WIN_AXI_REO], ni->dev->of_node, "cortina,axi-reo");
-	else
+	if (of_property_present(ni->dev->of_node, "cortina,reo-stock")) {
+		if (eth_reg_ops_dt(ni->dev, reo, ni->winsz[CA_NI_WIN_AXI_REO], ni->dev->of_node,
+				   "cortina,reo-stock", NULL, NULL) < 0)
+			dev_err(ni->dev, "cortina,reo-stock: not applied\n");
+	} else
 		for (i = 0; i < ARRAY_SIZE(cortina_ni_axi_reo_cfg); i++)
 			writel(cortina_ni_axi_reo_cfg[i].val,
 			       reo + cortina_ni_axi_reo_cfg[i].off);
@@ -3818,7 +3820,7 @@ static void cortina_ni_rx_gphy_cal_save(struct cortina_ni *ni)
 	unsigned int b;
 	int i;
 
-	if (!gphy)
+	if (!gphy || !ni->gphy_uc_patch)
 		return;
 
 	/* taken at probe: the U-Boot-initialized state that just TFTP'd the kernel over
@@ -3854,7 +3856,7 @@ static void cortina_ni_rx_gphy_intf_establish_locked(struct cortina_ni *ni,
 	u32 val;
 	int i;
 
-	if (!gphy || !ni->mii || port >= CA_NI_GPHY_COUNT)
+	if (!gphy || !ni->gphy_uc_patch || !ni->mii || port >= CA_NI_GPHY_COUNT)
 		return;
 	bank = gphy + CA_NI_GPHY_BANK(port);
 
@@ -3926,7 +3928,8 @@ static void cortina_ni_rx_recovery_work(struct work_struct *work)
 						struct cortina_ni_rx,
 						recovery_work);
 	struct cortina_ni *ni = rx->ni;
-	u32 fault = cortina_ni_rx_gphy_fault(ni);
+	/* the fault latch and its reinit belong to the uC-patched GPHY */
+	u32 fault = ni->gphy_uc_patch ? cortina_ni_rx_gphy_fault(ni) : 0;
 
 	rx->last_fault = fault;
 	if (unlikely(fault)) {
@@ -5626,6 +5629,20 @@ int cortina_ni_rx_probe(struct cortina_ni *ni)
 	}
 	dev_info(ni->dev, "cortina,ne-stock: %d stock words/entries applied\n", ret);
 	ni->ne_stock = ret > 0;
+	{	/* stock's MDIO, GPHY, GLB and SGMII words, in stock's order (ne_stock_state.py) */
+		const struct eth_reg_window stock[] = {
+			{ ni->win[CA_NI_WIN_MDIO], ni->winsz[CA_NI_WIN_MDIO], "cortina,mdio-stock" },
+			{ ni->win[CA_NI_WIN_GPHY], ni->winsz[CA_NI_WIN_GPHY], "cortina,gphy-stock" },
+			{ ni->win[CA_NI_WIN_GLB], ni->winsz[CA_NI_WIN_GLB], "cortina,glb-stock" },
+			{ ni->win[CA_NI_WIN_SGMII_PCS], ni->winsz[CA_NI_WIN_SGMII_PCS], "cortina,sgmii-stock" },
+		};
+
+		ret = eth_reg_ops_dt_windows(ni->dev, ni->dev->of_node, stock, ARRAY_SIZE(stock));
+	}
+	if (ret) {
+		ni->rx = NULL;
+		return ret;
+	}
 
 	/* U-Boot TFTP'd through port 0 and may have left the MAC RX on;
 	 * force it off so nothing feeds the ring before ndo_open */

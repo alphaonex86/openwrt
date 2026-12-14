@@ -318,6 +318,8 @@
 			     <0x00 0x4c 0x04>, <0x00 0x4d 0x04>, <0x00 0x4e 0x04>, <0x00 0x4f 0x04>,
 			     <0x00 0x48 0x04>, <0x00 0x49 0x04>, <0x00 0x4a 0x04>, <0x00 0x4b 0x04>;
 		memory-region = <&ddr_cache_buffer>, <&ddr_noncache_buffer>;
+		/* the internal GPHYs take the APRO uC patch, interface establish and calibration restore */
+		cortina,gphy-uc-patch;
 		/* ★★ 2026-07-15: NO dma-coherent - the NE runs FULLY NON-COHERENT on our
 		 * kernel.  The ACE/coherent fabric path does not work here even though it
 		 * does on stock: the CPU-EPP descriptor writeback with the stock coherent

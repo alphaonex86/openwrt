@@ -1,5 +1,5 @@
-# rtl8277c subtarget kernel config overrides: four cores, no radio, and none of the RTL9607F ONU's NE/GPON/PCIe
-# drivers (the OLT's NE is not ported yet).
+# rtl8277c subtarget kernel config overrides: four cores, no radio; the NE (cortina-ni) without the RTL9607F ONU's
+# GPON MAC, flow offload or PCIe.
 CONFIG_NR_CPUS=4
 # The boot loader owns the command line: the stock bootcmd composes the flash bank's (ubi.mtd...), a rig/lab RAM
 # boot sets its own without the flash (rig/olt_uboot.py UBOOT_RAM_BOOT); this default serves only a loader giving none.
@@ -7,7 +7,8 @@ CONFIG_CMDLINE="console=ttyS0,115200"
 CONFIG_CMDLINE_FROM_BOOTLOADER=y
 # CONFIG_CMDLINE_FORCE is not set
 # CONFIG_CORTINA_GPON is not set
-# CONFIG_CORTINA_NI is not set
+CONFIG_CORTINA_NI=y
+CONFIG_CORTINA_NI_RTL8277C=y
 # CONFIG_CORTINA_NI_FLOWOFFLOAD is not set
 # CONFIG_GPON_FLOW_DIAG is not set
 # CONFIG_GPON_GEM_DIAG is not set

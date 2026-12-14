@@ -2046,15 +2046,13 @@ static void cortina_ni_rx_l2fe_forwarding(struct cortina_ni *ni)
 		writel(CA_NI_L2FE_ARB_ALLOW_MASK_VAL,
 		       ni_base(ni) + CA_NI_L2FE_ARB_ALLOW_MASK(i));
 
-	dev_info(ni->dev,
-		 "l2fe-fwd: arb_ctrl=0x%08x reg1608=0x%08x allow[0..3]=0x%08x/0x%08x/0x%08x/0x%08x ple_dflt=0x%08x\n",
+	dev_info(ni->dev, "l2fe-fwd: arb_ctrl=0x%08x reg1608=0x%08x ple_dflt=0x%08x\n",
 		 readl(ni_base(ni) + CA_NI_L2FE_ARB_CTRL),
 		 readl(ni_base(ni) + CA_NI_L2FE_ARB_REG_1608),
-		 readl(ni_base(ni) + CA_NI_L2FE_ARB_ALLOW_MASK(0)),
-		 readl(ni_base(ni) + CA_NI_L2FE_ARB_ALLOW_MASK(1)),
-		 readl(ni_base(ni) + CA_NI_L2FE_ARB_ALLOW_MASK(2)),
-		 readl(ni_base(ni) + CA_NI_L2FE_ARB_ALLOW_MASK(3)),
 		 readl(ni_base(ni) + CA_NI_L2FE_PLE_DEFAULT_REG));
+	for (i = 0; i < CA_NI_L2FE_ARB_ALLOW_MASK_COUNT; i++)
+		dev_info(ni->dev, "l2fe-fwd: allow[%d]=0x%08x\n", i,
+			 readl(ni_base(ni) + CA_NI_L2FE_ARB_ALLOW_MASK(i)));
 }
 
 /* RX steer = the FULL FORWARDING-ENGINE path, matching ...
@@ -3164,7 +3162,8 @@ static void cortina_ni_rx_stock_routing(struct cortina_ni *ni)
 {
 	cortina_ni_rx_log_qm_sts(ni, "before");
 
-	writel(CA_NI_QM_AXIM2_STOCK_VAL, ni_base(ni) + CA_NI_QM_AXIM2_CONFIG);
+	if (ca_soc_has(CA_NI_QM_AXIM2_CONFIG))
+		writel(CA_NI_QM_AXIM2_STOCK_VAL, ni_base(ni) + CA_NI_QM_AXIM2_CONFIG);
 	writel(CA_NI_NI_DEMUX1_STOCK_VAL,
 	       ni_base(ni) + CA_NI_NI_L3QMRX_DEMUX_CFG1);
 	writel(CA_NI_NI_DEMUX0_STOCK_VAL,
@@ -3974,12 +3973,12 @@ void cortina_ni_rx_link_up(struct cortina_ni *ni)
 	/* ★ DIAGNOSTIC: dphy_rst reset-manager (GLB+0xa0) = internal digital-PHY reset.
 	 * Ours boots 0x50302340 (many reset bits set), STOCK(working)=0x10000000, so
 	 * ours holds internal-GPHY/datapath sub-blocks in reset. */
-	if (ni->win[CA_NI_WIN_GLB]) {
+	if (ni->win[CA_NI_WIN_GLB] && ca_soc_has(CA_NI_GLB_EARLY_RELEASE_VAL)) {
 		void __iomem *glb = ni->win[CA_NI_WIN_GLB];
 
-		dev_info(ni->dev, "dphy_rst(glb+0xa0) was 0x%08x -> writing 0x10000000\n",
-			 readl(glb + CA_NI_GLB_BLOCK_RESET));
-		writel(0x10000000, glb + CA_NI_GLB_BLOCK_RESET);
+		dev_info(ni->dev, "block_reset was 0x%08x -> writing 0x%08x\n",
+			 readl(glb + CA_NI_GLB_BLOCK_RESET), CA_NI_GLB_EARLY_RELEASE_VAL);
+		writel(CA_NI_GLB_EARLY_RELEASE_VAL, glb + CA_NI_GLB_BLOCK_RESET);
 	}
 
 	/* ★ Load the internal-GPHY SRAM firmware + resume the uC HERE ...
@@ -4563,10 +4562,12 @@ static void rx_dump_dft_fwd_and_rmu(struct seq_file *m, struct cortina_ni *ni)
 	/* the full mc_fib[0x19] entry - all 5 Elnath data words (want all 0) */
 	{
 		cortina_ni_rx_ind_read(ni, CA_NI_L2FE_MC_FIB_ACCESS, 0x19);
+		if (ca_soc_has(CA_NI_L2FE_MC_FIB_DATA4))
+			seq_printf(m, "mc_fib[0x19] D4 D3: %08x %08x\n",
+				   readl(ni_base(ni) + CA_NI_L2FE_MC_FIB_DATA4),
+				   readl(ni_base(ni) + CA_NI_L2FE_MC_FIB_DATA3));
 		seq_printf(m,
-			   "mc_fib[0x19] full D4..D0(0x1648..0x1658): %08x %08x %08x %08x %08x (want all 0 = stock)\n",
-			   readl(ni_base(ni) + CA_NI_L2FE_MC_FIB_DATA4),
-			   readl(ni_base(ni) + CA_NI_L2FE_MC_FIB_DATA3),
+			   "mc_fib[0x19] D2..D0: %08x %08x %08x (want all 0 = stock)\n",
 			   readl(ni_base(ni) + CA_NI_L2FE_MC_FIB_DATA2),
 			   readl(ni_base(ni) + CA_NI_L2FE_MC_FIB_DATA1),
 			   readl(ni_base(ni) + CA_NI_L2FE_MC_FIB_DATA0));

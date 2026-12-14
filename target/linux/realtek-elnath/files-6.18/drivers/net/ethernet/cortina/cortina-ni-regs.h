@@ -48,6 +48,11 @@
 
 #include <linux/bits.h>
 
+/* CA_SOC_NONE = a register this SoC lacks (callers test ca_soc_has()); the RTL8277C
+ * overrides of this RTL9607F map live in cortina-ni-regs-rtl8277c.h, included at the end. */
+#define CA_SOC_NONE			0xffffffffu
+#define ca_soc_has(reg)			((reg) != CA_SOC_NONE)
+
 /*
  * DT "reg" windows of the ethernet@f4300000 node, by POSITIONAL index.
  * The stock probe (ca_ne_reg_init) maps them with of_address_to_resource()
@@ -137,6 +142,8 @@ enum cortina_ni_win {
  * dphy_rst is the known-mapped reference (reads ~0x10000000). */
 #define CA_NI_GLB_OPT_MODULE_STATUS	0x98
 #define CA_NI_GLB_PON_CNTL	0x9c
+/* the RTL9607F stock early release word; it would also free the RTL8277C's RCPU/PE/PCIe blocks */
+#define CA_NI_GLB_EARLY_RELEASE_VAL	0x10000000u
 #define CA_NI_GLB_BLOCK_RESET_EXT		0xa4
 /* ★ GLOBAL_FABRIC_RESET bit5 = the NI-MCE (multicast-expansion) sub-block reset.
  * "rsrvd1" in the rtl8277c header, but the ours-vs-stock devmem differential
@@ -1066,7 +1073,7 @@ enum cortina_ni_win {
 #define  CA_DMA_LSO_LSPID_MAP_VALID	BIT(18)
 #define  CA_DMA_LSO_LSPID_MAP_LSPID	GENMASK(17, 12)
 #define CA_DMA_LSO_LSPID_MAP_DATA1	0x0e0
-#define CA_DMA_LSO_LSPID_MAP_ENTRIES	16
+#define CA_DMA_LSO_LSPID_MAP_ENTRIES	16	/* the RTL8277C DMA LSO has no LSPID map */
 #define CA_DMA_LSO_LSPID_CPU0		0x10	/* AAL_LPORT_CPU_0 */
 
 /* ------------------------------------------------------------------ *
@@ -2133,7 +2140,7 @@ enum cortina_ni_win {
  * keep the ARB block byte-identical to stock.  (Elnath: NOT the rtl8277c REDIR table -
  * that moved to 0x1624.) */
 #define CA_NI_L2FE_ARB_ALLOW_MASK(n)	(0x1614 + (n) * 4)
-#define CA_NI_L2FE_ARB_ALLOW_MASK_COUNT	4
+#define CA_NI_L2FE_ARB_ALLOW_MASK_COUNT	4	/* RTL8277C 0x1614 = REDIR_LDPID access */
 #define  CA_NI_L2FE_ARB_ALLOW_MASK_VAL	0xffffffffu
 /* redir-LDPID config table (indirect; aal FIND_INDIRCT_ADDRESS = GO|(rbw<<30)|
  * idx, poll GO clear).  DATA: rdir_cos_vld[0], rdir_cos[3:1], rdir_ldpid[9:4],
@@ -2418,7 +2425,7 @@ enum cortina_ni_win {
  * populated stock content (D2: 0F 04 0F 09 0F 05 0F 0A 0F 0B 0F 0C) was mistaken
  * for a flood table; build70's writes re-wrote stock's own values into it. */
 #define CA_NI_L2FE_MC_FIB_ACCESS	0x1644		/* real Elnath MC_FIB (stock = EMPTY) */
-#define CA_NI_L2FE_MC_FIB_DATA4		0x1648
+#define CA_NI_L2FE_MC_FIB_DATA4		0x1648	/* RTL8277C: 3 data words */
 #define CA_NI_L2FE_MC_FIB_DATA3		0x164c
 #define CA_NI_L2FE_MC_FIB_DATA2		0x1650
 #define CA_NI_L2FE_MC_FIB_DATA1		0x1654
@@ -2724,5 +2731,9 @@ static_assert(CA_NI_L3FE_STG0_CTRL_VAL & CA_NI_NI_FLOWCTRL_EN_BIT,
 #define  CA_NI_NI_RXFIFO_THR_B4_VAL	0xAAAA0000u
 #define CA_NI_NI_RXFIFO_THR_B8		0xa1b8
 #define  CA_NI_NI_RXFIFO_THR_B8_VAL	0x00086FFCu	/* [6:0]=0x7C = l3qm_rxfifo_hi */
+
+#ifdef CONFIG_CORTINA_NI_RTL8277C
+#include "cortina-ni-regs-rtl8277c.h"
+#endif
 
 #endif /* _CORTINA_NI_REGS_H */

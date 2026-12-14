@@ -2732,6 +2732,9 @@ static_assert(CA_NI_L3FE_STG0_CTRL_VAL & CA_NI_NI_FLOWCTRL_EN_BIT,
 #define CA_NI_NI_RXFIFO_THR_B8		0xa1b8
 #define  CA_NI_NI_RXFIFO_THR_B8_VAL	0x00086FFCu	/* [6:0]=0x7C = l3qm_rxfifo_hi */
 
+/* the stock QM config table (cortina_ni_stock_qm_cfg) is the Elnath's register map */
+#define CA_NI_QM_STOCK_CFG_ELNATH	1
+
 #ifdef CONFIG_CORTINA_NI_RTL8277C
 #include "cortina-ni-regs-rtl8277c.h"
 #endif

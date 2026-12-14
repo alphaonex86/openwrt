@@ -3277,6 +3277,10 @@ static void __maybe_unused cortina_ni_rx_match_stock_qm(struct cortina_ni *ni)
 {
 	unsigned int wrote;
 
+	if (!CA_NI_QM_STOCK_CFG_ELNATH) {
+		dev_warn(ni->dev, "match-stock-qm: NOT PORTED on this SoC: the stock QM table is the Elnath's register map, nothing written\n");
+		return;
+	}
 	wrote = cortina_ni_rx_write_runs(ni, cortina_ni_stock_qm_cfg,
 					 ARRAY_SIZE(cortina_ni_stock_qm_cfg));
 	dev_info(ni->dev, "match-stock-qm: wrote %u QM cfg regs (EQ8/12 pools, DWRR, per-queue, misc)\n",

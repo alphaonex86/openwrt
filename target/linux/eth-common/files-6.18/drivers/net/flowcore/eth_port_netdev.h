@@ -20,13 +20,21 @@
 
 /* What a socket has none of its own: the ring, its watch and timeout belong to the CPU port. */
 #define ETH_PORT_ABSENT	(ETH_NO_ndo_tx_timeout | ETH_NO_get_pauseparam | ETH_NO_set_pauseparam | \
-			 ETH_NO_get_ringparam | ETH_NO_get_regs | ETH_NO_get_ethtool_stats | ETH_NO_rx_watch)
+			 ETH_NO_get_ringparam | ETH_NO_get_regs | ETH_NO_rx_watch)
+
+/* A socket's own MAC counters as `ethtool -S` rows: @read fills @n values in @names' order (under RTNL). */
+struct eth_port_stats {
+	const char *const	*names;
+	unsigned int		n;
+	void			(*read)(void *owner, unsigned int port, u64 *data);
+};
 
 struct eth_port_ops {
 	netdev_tx_t	(*xmit)(struct sk_buff *skb, struct net_device *ndev, unsigned int port);
 	void		(*link_up)(void *owner, unsigned int port, const struct phy_device *phydev);
 	int		(*xge_open)(void *owner, unsigned int port, struct device_node *np);	/* XFI: up, link not awaited */
 	bool		(*xge_link)(void *owner, unsigned int port);	/* XFI: PCS link now */
+	const struct eth_port_stats *ge_stats, *xge_stats;
 	const char	*driver;
 	unsigned int	rx_queues;
 };
@@ -184,6 +192,35 @@ static inline int eth_port_set_ksettings(struct net_device *ndev, const struct e
 	return phy_ethtool_set_link_ksettings(ndev, cmd);
 }
 
+static inline const struct eth_port_stats *eth_port_stats(struct net_device *ndev)
+{
+	struct eth_port *p = netdev_priv(ndev);
+
+	return p->xge ? p->ops->xge_stats : p->ops->ge_stats;
+}
+
+static inline int eth_port_sset_count(struct net_device *ndev, int sset)
+{
+	return sset == ETH_SS_STATS ? eth_port_stats(ndev)->n : -EOPNOTSUPP;
+}
+
+static inline void eth_port_strings(struct net_device *ndev, u32 sset, u8 *data)
+{
+	const struct eth_port_stats *s = eth_port_stats(ndev);
+	unsigned int i;
+
+	if (sset == ETH_SS_STATS)
+		for (i = 0; i < s->n; i++)
+			ethtool_puts(&data, s->names[i]);
+}
+
+static inline void eth_port_ethtool_stats(struct net_device *ndev, struct ethtool_stats *stats, u64 *data)
+{
+	struct eth_port *p = netdev_priv(ndev);
+
+	eth_port_stats(ndev)->read(p->owner, p->id, data);
+}
+
 static inline void eth_port_drvinfo(struct net_device *ndev, struct ethtool_drvinfo *info)
 {
 	struct eth_port *p = netdev_priv(ndev);
@@ -207,6 +244,9 @@ static inline void eth_port_set_ops(struct net_device *ndev)
 		.get_link		= ethtool_op_get_link,
 		.get_link_ksettings	= eth_port_get_ksettings,
 		.set_link_ksettings	= eth_port_set_ksettings,
+		.get_sset_count		= eth_port_sset_count,
+		.get_strings		= eth_port_strings,
+		.get_ethtool_stats	= eth_port_ethtool_stats,
 	};
 
 	ndev->netdev_ops = &ndo;
@@ -251,6 +291,10 @@ static inline int eth_ports_probe(struct device *dev, struct eth_port_set *set, 
 		set->port[id] = p;
 		if (p->xge && (!ops->xge_open || !ops->xge_link)) {
 			ret = dev_err_probe(dev, -EOPNOTSUPP, "%pOF: 10gbase-r but the driver has no XFI\n", np);
+			break;
+		}
+		if (!(p->xge ? ops->xge_stats : ops->ge_stats)) {
+			ret = dev_err_probe(dev, -EOPNOTSUPP, "%pOF: the driver gives no counters for this socket\n", np);
 			break;
 		}
 		if (!p->xge && !p->phy_np) {

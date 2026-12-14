@@ -1384,13 +1384,32 @@ static void cortina_ni_port_link_up(void *owner, unsigned int port, const struct
 	cortina_ni_link_mirror(owner, port, phydev);
 }
 
+static const char *const cortina_ni_ge_stat_names[] = { "rx_unicast", "rx_multicast", "rx_broadcast" };
+
+/* the NI RX MIB of the socket's port, ids 0..2 in the names' order; ~0 on a stuck access */
+static void cortina_ni_ge_stats_read(void *owner, unsigned int port, u64 *data)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(cortina_ni_ge_stat_names); i++)
+		data[i] = cortina_ni_rx_mib_read(owner, port, CA_NI_MIB_RX_UC_PKT + i);
+}
+
+static const struct eth_port_stats cortina_ni_ge_stats = {
+	.names = cortina_ni_ge_stat_names,
+	.n = ARRAY_SIZE(cortina_ni_ge_stat_names),
+	.read = cortina_ni_ge_stats_read,
+};
+
 static const struct eth_port_ops cortina_ni_port_ops = {
 	.xmit		= cortina_ni_port_xmit,
 	.link_up	= cortina_ni_port_link_up,
 #ifdef CONFIG_CORTINA_NI_RTL8277C
 	.xge_open	= cortina_ni_xfi_open,
 	.xge_link	= cortina_ni_xfi_link,
+	.xge_stats	= &cortina_ni_xfi_stats,
 #endif
+	.ge_stats	= &cortina_ni_ge_stats,
 	.driver		= CA_NI_DRV_NAME,
 	.rx_queues	= ONU_RX_QUEUES,
 };

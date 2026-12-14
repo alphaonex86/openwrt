@@ -381,6 +381,7 @@ int cortina_ni_tx_probe(struct cortina_ni *ni);
 int cortina_ni_ports_probe(struct cortina_ni *ni);
 int cortina_ni_xfi_open(void *owner, unsigned int port, struct device_node *np);
 bool cortina_ni_xfi_link(void *owner, unsigned int port);
+extern const struct eth_port_stats cortina_ni_xfi_stats;
 /*
  * Close the PON TX entry and take the netdev down WHILE the rx and l3e
  * contexts still exist. See cortina_ni_teardown() for why the order matters.

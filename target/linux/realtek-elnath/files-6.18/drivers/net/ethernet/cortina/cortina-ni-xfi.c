@@ -2,6 +2,7 @@
 /* TIER: FAMILY */
 /* The NI's XFI port: SerDes and 10G MAC up, link read (eth_port_ops xge_open / xge_link). */
 #include <linux/delay.h>
+#include <linux/iopoll.h>
 
 #include "cortina-ni.h"
 #include "eth_init_table.h"
@@ -75,3 +76,34 @@ bool cortina_ni_xfi_link(void *owner, unsigned int port)
 
 	return readl(ni->win[CA_NI_WIN_QX] + CA_XFI_QX_STS) & CA_XFI_QX_STS_LINK;
 }
+
+/* The 10G MAC MIB: GO | id to the access word, the counter in DATA_HI:DATA_LO (cumulative). Under RTNL, so one reader. */
+static const u8 ca_xfi_mib[] = { 0x00, 0x01, 0x03, 0x04, 0x06, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x1e, 0x1f, 0x27, 0x28 };
+static const char *const ca_xfi_mib_names[] = {
+	"tx_good_frames", "tx_good_octets", "rx_good_frames", "rx_good_octets", "rx_crc_errors", "rx_unicast",
+	"rx_multicast", "rx_broadcast", "rx_errors", "rx_octets", "rx_frames", "tx_octets", "tx_frames", "drop_crc",
+	"drop_align",
+};
+static_assert(ARRAY_SIZE(ca_xfi_mib_names) == ARRAY_SIZE(ca_xfi_mib));
+
+/* ~0 on a stuck access: a broken read is visible, never a zero */
+static void ca_xfi_stats_read(void *owner, unsigned int port, u64 *data)
+{
+	void __iomem *ne = ((struct cortina_ni *)owner)->win[CA_NI_WIN_NI];
+	unsigned int i;
+	u32 v;
+
+	for (i = 0; i < ARRAY_SIZE(ca_xfi_mib); i++) {
+		writel(CA_XFI_MIB_GO | ca_xfi_mib[i], ne + CA_XFI_MIB_ACCESS);
+		if (readl_poll_timeout_atomic(ne + CA_XFI_MIB_ACCESS, v, !(v & CA_XFI_MIB_GO), 1, 100))
+			data[i] = ~0ULL;
+		else
+			data[i] = (u64)readl(ne + CA_XFI_MIB_DATA_HI) << 32 | readl(ne + CA_XFI_MIB_DATA_LO);
+	}
+}
+
+const struct eth_port_stats cortina_ni_xfi_stats = {
+	.names = ca_xfi_mib_names,
+	.n = ARRAY_SIZE(ca_xfi_mib_names),
+	.read = ca_xfi_stats_read,
+};

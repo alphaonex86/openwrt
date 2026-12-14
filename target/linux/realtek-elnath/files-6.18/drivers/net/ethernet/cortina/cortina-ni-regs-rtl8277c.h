@@ -326,6 +326,10 @@
 #define CA_XFI_MAC_CFG		0xb200		/* [15:14] reset pulse, [13] and [6:4] cleared */
 #define CA_XFI_MAC_MODE		0xb208		/* [1:0] = 1: 10G */
 #define CA_XFI_MAC_IPG		0xb20c		/* [12:8] = 0xc, [4:0] = 0xe */
+#define CA_XFI_MIB_ACCESS	0xb270		/* GO | counter id, GO self-clears */
+#define  CA_XFI_MIB_GO		BIT(31)
+#define CA_XFI_MIB_DATA_HI	0xb274
+#define CA_XFI_MIB_DATA_LO	0xb278
 #define CA_XFI_MAC_PCS		0xb2a8		/* [31], [29:28]: 0, 3, 0, 2 */
 
 #endif /* _CORTINA_NI_REGS_RTL8277C_H */

@@ -314,6 +314,8 @@
 #define CA_XFI_QX_SDS_DATA	0x050
 #define CA_XFI_SDS_WRITE	(BIT(31) | BIT(30))
 #define CA_XFI_SDS_PRE		0x405		/* = 0x9f before the profile */
+#define CA_XFI_SDS_POL		0x0c2		/* 10G mode: [13] RX invert, [14] TX invert; resets to 0 */
+#define  CA_XFI_SDS_POL_RX_INV	BIT(13)
 #define CA_XFI_QX_STS		0x058
 #define  CA_XFI_QX_STS_LINK	BIT(13)
 #define CA_XFI_L2TM_ES_EN	BIT(6)		/* in CA_NI_L2TM_ES_CTRL */

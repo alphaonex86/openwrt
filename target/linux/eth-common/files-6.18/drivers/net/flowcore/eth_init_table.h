@@ -14,6 +14,7 @@
 #include <linux/of.h>
 #include <linux/slab.h>
 #include <linux/types.h>
+#include <dt-bindings/phy/phy.h>
 
 struct eth_reg_val {
 	u32 off, val;
@@ -93,6 +94,26 @@ static inline int eth_sds_ind_profile(struct device *dev, const struct eth_sds_i
 		eth_sds_ind_write(s, pv[i], pv[i + 1]);
 	kfree(pv);
 	return ret;
+}
+
+/* A DT polarity (phy-common-props "rx-polarity"/"tx-polarity", absent = normal) as @bit of SerDes word @idx; the
+ * word holds nothing else and resets to 0, so one write is its read-modify-write. */
+static inline int eth_sds_ind_polarity(struct device *dev, const struct eth_sds_ind *s, const struct device_node *np,
+				       const char *prop, u16 idx, u16 bit)
+{
+	u32 pol = PHY_POL_NORMAL;
+	int ret = of_property_read_u32(np, prop, &pol);
+
+	if (ret && ret != -EINVAL) {
+		dev_err(dev, "%pOF: %s unreadable (%d)\n", np, prop, ret);
+		return ret;
+	}
+	if (pol != PHY_POL_NORMAL && pol != PHY_POL_INVERT) {
+		dev_err(dev, "%pOF: %s %u not supported\n", np, prop, pol);
+		return -EINVAL;
+	}
+	eth_sds_ind_write(s, idx, pol == PHY_POL_INVERT ? bit : 0);
+	return 0;
 }
 
 /* A register block as DT data, <offset count value> triplets: @count words from @offset take @value, in order, as

@@ -59,6 +59,9 @@ int cortina_ni_xfi_open(void *owner, unsigned int port, struct device_node *np)
 	ret = eth_sds_ind_profile(ni->dev, &sds, np, "realtek,serdes-init");
 	if (ret)
 		return ret;
+	ret = eth_sds_ind_polarity(ni->dev, &sds, np, "rx-polarity", CA_XFI_SDS_POL, CA_XFI_SDS_POL_RX_INV);
+	if (ret)
+		return ret;
 	ca_xfi_rmw(qx + CA_XFI_QX_CTRL, BIT(0), 0);
 	ca_xfi_mac_10g(ni->win[CA_NI_WIN_NI]);
 	dev_info(ni->dev, "port %u: XFI 10G SerDes and MAC set, link %s\n", port,

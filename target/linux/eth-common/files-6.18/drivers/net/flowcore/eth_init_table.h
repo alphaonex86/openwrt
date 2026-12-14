@@ -7,9 +7,12 @@
 #ifndef _ETH_INIT_TABLE_H
 #define _ETH_INIT_TABLE_H
 
+#include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
+#include <linux/of.h>
+#include <linux/slab.h>
 #include <linux/types.h>
 
 struct eth_reg_val {
@@ -52,6 +55,43 @@ static inline int eth_tbl_write_rows(const struct eth_tbl *t, u32 eng, const u32
 
 	for (; count && !ret; count--, rows += 1 + n)
 		ret = eth_tbl_write(t, eng, rows[0], rows + 1, n);
+	return ret;
+}
+
+/* A SerDes behind an indirect pair: the value to the data register, then go | write | index to the command one.
+ * Its profile is DT data, <index value> pairs (/bits/ 16), written in order as stock writes them. */
+struct eth_sds_ind {
+	void __iomem *data, *cmd;
+	u32 write;
+};
+
+static inline void eth_sds_ind_write(const struct eth_sds_ind *s, u16 idx, u16 val)
+{
+	writel(val, s->data);
+	udelay(10);
+	writel(s->write | idx, s->cmd);
+	udelay(10);
+}
+
+static inline int eth_sds_ind_profile(struct device *dev, const struct eth_sds_ind *s, const struct device_node *np,
+				      const char *prop)
+{
+	int n = of_property_count_u16_elems(np, prop), i, ret;
+	u16 *pv;
+
+	if (n <= 0 || n % 2) {
+		dev_err(dev, "%pOF: %s absent or not <index value> pairs (%d)\n", np, prop, n);
+		return n < 0 ? n : -EINVAL;
+	}
+	pv = kmalloc_array(n, sizeof(*pv), GFP_KERNEL);
+	if (!pv)
+		return -ENOMEM;
+	ret = of_property_read_u16_array(np, prop, pv, n);
+	if (ret)
+		dev_err(dev, "%pOF: %s unreadable (%d)\n", np, prop, ret);
+	for (i = 0; !ret && i < n; i += 2)
+		eth_sds_ind_write(s, pv[i], pv[i + 1]);
+	kfree(pv);
 	return ret;
 }
 

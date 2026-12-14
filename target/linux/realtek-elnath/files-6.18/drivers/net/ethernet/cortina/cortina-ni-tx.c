@@ -1384,6 +1384,10 @@ static void cortina_ni_port_link_up(void *owner, unsigned int port, const struct
 static const struct eth_port_ops cortina_ni_port_ops = {
 	.xmit		= cortina_ni_port_xmit,
 	.link_up	= cortina_ni_port_link_up,
+#ifdef CONFIG_CORTINA_NI_RTL8277C
+	.xge_open	= cortina_ni_xfi_open,
+	.xge_link	= cortina_ni_xfi_link,
+#endif
 	.driver		= CA_NI_DRV_NAME,
 	.rx_queues	= ONU_RX_QUEUES,
 };

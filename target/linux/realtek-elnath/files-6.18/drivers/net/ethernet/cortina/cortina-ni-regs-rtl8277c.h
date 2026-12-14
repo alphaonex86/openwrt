@@ -288,4 +288,24 @@
 #undef CA_NI_STOCK_TABLES_ELNATH
 #define CA_NI_STOCK_TABLES_ELNATH	0
 
+/* NI port 6 XFI: the QX window (reg 14), GLB 0x98 bit31, the 10G MAC (ca-ne aal_sds_mode_set 10G path) */
+#define CA_XFI_GLB_RESET_P6	BIT(31)		/* in CA_NI_GLB_BLOCK_RESET, pulsed */
+#define CA_XFI_QX_CTRL		0x000		/* bit0: SerDes held while programmed */
+#define CA_XFI_QX_CLK		0x004		/* [4:0]: 0x1f, 1 ms, then 0x1a */
+#define CA_XFI_QX_MODE		0x008		/* [16:0] = 0x5cf4 */
+#define CA_XFI_QX_EN		0x018		/* bit1 */
+#define CA_XFI_QX_SDS_CMD	0x04c		/* go | write | SerDes index */
+#define CA_XFI_QX_SDS_DATA	0x050
+#define CA_XFI_SDS_WRITE	(BIT(31) | BIT(30))
+#define CA_XFI_SDS_PRE		0x405		/* = 0x9f before the profile */
+#define CA_XFI_QX_STS		0x058
+#define  CA_XFI_QX_STS_LINK	BIT(13)
+#define CA_XFI_L2TM_ES_EN	BIT(6)		/* in CA_NI_L2TM_ES_CTRL */
+#define CA_XFI_QM_ES_EN		BIT(14)		/* in CA_NI_QM_ES_CTRL */
+#define CA_XFI_HV_HOLD		BIT(20)		/* in CA_NI_HV_CFG_A1B8 */
+#define CA_XFI_MAC_CFG		0xb200		/* [15:14] reset pulse, [13] and [6:4] cleared */
+#define CA_XFI_MAC_MODE		0xb208		/* [1:0] = 1: 10G */
+#define CA_XFI_MAC_IPG		0xb20c		/* [12:8] = 0xc, [4:0] = 0xe */
+#define CA_XFI_MAC_PCS		0xb2a8		/* [31], [29:28]: 0, 3, 0, 2 */
+
 #endif /* _CORTINA_NI_REGS_RTL8277C_H */

@@ -376,6 +376,8 @@ netdev_tx_t cortina_ni_pon_data_tx(struct sk_buff *skb,
 int cortina_ni_tx_probe(struct cortina_ni *ni);
 /* The front-panel sockets the DT declares, as netdevs riding eth0 (allocated after eth0). */
 int cortina_ni_ports_probe(struct cortina_ni *ni);
+int cortina_ni_xfi_open(void *owner, unsigned int port, struct device_node *np);
+bool cortina_ni_xfi_link(void *owner, unsigned int port);
 /*
  * Close the PON TX entry and take the netdev down WHILE the rx and l3e
  * contexts still exist. See cortina_ni_teardown() for why the order matters.

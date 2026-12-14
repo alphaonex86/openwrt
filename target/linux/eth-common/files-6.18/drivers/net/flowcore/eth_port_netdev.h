@@ -13,6 +13,7 @@
 #include <linux/of_mdio.h>
 #include <linux/of_net.h>
 #include <linux/phy.h>
+#include <linux/workqueue.h>
 #include <linux/eth_netdev_contract.h>
 
 #define ETH_PORT_SLOTS	8
@@ -24,6 +25,8 @@
 struct eth_port_ops {
 	netdev_tx_t	(*xmit)(struct sk_buff *skb, struct net_device *ndev, unsigned int port);
 	void		(*link_up)(void *owner, unsigned int port, const struct phy_device *phydev);
+	int		(*xge_open)(void *owner, unsigned int port, struct device_node *np);	/* XFI: up, link not awaited */
+	bool		(*xge_link)(void *owner, unsigned int port);	/* XFI: PCS link now */
 	const char	*driver;
 	unsigned int	rx_queues;
 };
@@ -34,9 +37,11 @@ struct eth_port {
 	struct net_device	*cpu;
 	struct net_device	*ndev;
 	struct device_node	*phy_np;	/* GE: its PHY; NULL on an XFI port */
+	struct device_node	*np;		/* the port's own node */
 	unsigned int		id;		/* hardware port: source port on RX, destination on TX */
 	bool			xge;
 	bool			registered;
+	struct delayed_work	xge_poll;	/* XFI: the carrier follows the PCS link */
 };
 
 struct eth_port_set {
@@ -78,6 +83,23 @@ static inline void eth_port_adjust_link(struct net_device *ndev)
 	phy_print_status(ndev->phydev);
 }
 
+#define ETH_PORT_XGE_POLL	HZ
+
+static inline void eth_port_xge_poll(struct work_struct *work)
+{
+	struct eth_port *p = container_of(to_delayed_work(work), struct eth_port, xge_poll);
+	bool link = p->ops->xge_link(p->owner, p->id);
+
+	if (link != netif_carrier_ok(p->ndev)) {
+		if (link)
+			netif_carrier_on(p->ndev);
+		else
+			netif_carrier_off(p->ndev);
+		netdev_info(p->ndev, "Link is %s\n", link ? "Up - 10Gbps/Full" : "Down");
+	}
+	schedule_delayed_work(&p->xge_poll, ETH_PORT_XGE_POLL);
+}
+
 static inline int eth_port_open(struct net_device *ndev)
 {
 	struct eth_port *p = netdev_priv(ndev);
@@ -92,10 +114,14 @@ static inline int eth_port_open(struct net_device *ndev)
 		}
 	}
 	if (p->xge) {
-		/* no SerDes bring-up of our own yet: no carrier is claimed (pending.py: the real unit's SFP+ row) */
-		netdev_err(ndev, "XFI SerDes bring-up not implemented: carrier stays down\n");
+		ret = p->ops->xge_open(p->owner, p->id, p->np);
+		if (ret) {
+			netdev_err(ndev, "XFI bring-up failed (%d)\n", ret);
+			return ret;
+		}
 		netif_carrier_off(ndev);
 		netif_start_queue(ndev);
+		schedule_delayed_work(&p->xge_poll, 0);
 		return 0;
 	}
 	phydev = of_phy_connect(ndev, p->phy_np, eth_port_adjust_link, 0, PHY_INTERFACE_MODE_INTERNAL);
@@ -112,6 +138,10 @@ static inline int eth_port_open(struct net_device *ndev)
 
 static inline int eth_port_stop(struct net_device *ndev)
 {
+	struct eth_port *p = netdev_priv(ndev);
+
+	if (p->xge)
+		cancel_delayed_work_sync(&p->xge_poll);
 	netif_stop_queue(ndev);
 	if (ndev->phydev) {
 		phy_stop(ndev->phydev);
@@ -216,7 +246,13 @@ static inline int eth_ports_probe(struct device *dev, struct eth_port_set *set, 
 		*p = (struct eth_port){ .owner = owner, .ops = ops, .cpu = cpu, .ndev = ndev, .id = id };
 		p->xge = !of_get_phy_mode(np, &mode) && mode == PHY_INTERFACE_MODE_10GBASER;
 		p->phy_np = of_parse_phandle(np, "phy-handle", 0);
+		p->np = of_node_get(np);
+		INIT_DELAYED_WORK(&p->xge_poll, eth_port_xge_poll);
 		set->port[id] = p;
+		if (p->xge && (!ops->xge_open || !ops->xge_link)) {
+			ret = dev_err_probe(dev, -EOPNOTSUPP, "%pOF: 10gbase-r but the driver has no XFI\n", np);
+			break;
+		}
 		if (!p->xge && !p->phy_np) {
 			ret = dev_err_probe(dev, -EINVAL, "%pOF: neither phy-handle nor 10gbase-r\n", np);
 			break;
@@ -267,6 +303,8 @@ static inline void eth_ports_withdraw(struct eth_port_set *set)
 		p->registered = false;
 		of_node_put(p->phy_np);
 		p->phy_np = NULL;
+		of_node_put(p->np);
+		p->np = NULL;
 	}
 }
 

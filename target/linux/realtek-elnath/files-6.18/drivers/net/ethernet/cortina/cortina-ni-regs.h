@@ -78,7 +78,7 @@ enum cortina_ni_win {
 	CA_NI_WIN_GPHY		= 11,	/* 0x4_f4600000 1M   quad-GPHY+SerDes */
 	/* 12 = null placeholder */
 	CA_NI_WIN_SGMII_PCS	= 13,	/* 0x4_f4330000 64K  SGMII PCS LP     */
-	/* 14 = null placeholder */
+	CA_NI_WIN_QX		= 14,	/* 0x4_f550d000 4K   XFI SerDes (QX)  */
 	CA_NI_WIN_GPHY_WRAP	= 15,	/* 0x4_f4700000 256  GPHY wrapper     */
 	CA_NI_WIN_LDMA_AUX	= 16,	/* 0x0_90301000 8K   LDMA aux         */
 	/* 17 = null placeholder */

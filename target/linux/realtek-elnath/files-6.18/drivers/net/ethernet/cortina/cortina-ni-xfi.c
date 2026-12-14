@@ -17,13 +17,18 @@ static void ca_xfi_mac_10g(void __iomem *ne)
 	void __iomem *pcs = ne + CA_XFI_MAC_PCS, *cfg = ne + CA_XFI_MAC_CFG;
 	const u32 pcs_bits = BIT(31) | BIT(29) | BIT(28), cfg_clr = BIT(13) | 0x70;
 
+	/* stock's XGE MAC init (aal_ni_xge_rx_config_set, _mac_frame_len_set, __ni_flow_ctrl_init, set_mac_address) */
+	writel(CA_XFI_MAC_RX_CFG_STOCK, ne + CA_XFI_MAC_RX_CFG);
+	writel(CA_XFI_MAC_FRAME_LEN_STOCK, ne + CA_XFI_MAC_FRAME_LEN);
+	writel(CA_XFI_MAC_FC_STOCK, ne + CA_XFI_MAC_FC);
+	ca_xfi_rmw(ne + CA_NI_PORT_STATIC_CFG(CA_XFI_LSPID), CA_XFI_STATIC_LOW, 0);
 	ca_xfi_rmw(ne + CA_NI_L2TM_ES_CTRL, CA_XFI_L2TM_ES_EN, 0);
 	ca_xfi_rmw(ne + CA_NI_QM_ES_CTRL, CA_XFI_QM_ES_EN, 0);
 	ca_xfi_rmw(ne + CA_NI_HV_CFG_A1B8, 0, CA_XFI_HV_HOLD);
 	ca_xfi_rmw(pcs, pcs_bits, 0);
 	ca_xfi_rmw(pcs, pcs_bits, BIT(29) | BIT(28));
 	msleep(10);
-	ca_xfi_rmw(ne + CA_XFI_MAC_MODE, 0x3, 0x1);
+	ca_xfi_rmw(ne + CA_XFI_MAC_MODE, 0x3, CA_XFI_MAC_MODE_TX | 0x1);
 	ca_xfi_rmw(ne + CA_XFI_MAC_IPG, 0x1f1f, 0xc0e);
 	ca_xfi_rmw(cfg, cfg_clr, BIT(15) | BIT(14));
 	msleep(10);
@@ -41,6 +46,7 @@ int cortina_ni_xfi_open(void *owner, unsigned int port, struct device_node *np)
 	void __iomem *qx = ni->win[CA_NI_WIN_QX], *glb = ni->win[CA_NI_WIN_GLB] + CA_NI_GLB_BLOCK_RESET;
 	struct eth_sds_ind sds = { .data = qx + CA_XFI_QX_SDS_DATA, .cmd = qx + CA_XFI_QX_SDS_CMD,
 				   .write = CA_XFI_SDS_WRITE };
+	u32 v;
 	int ret;
 
 	if (!qx) {
@@ -60,11 +66,15 @@ int cortina_ni_xfi_open(void *owner, unsigned int port, struct device_node *np)
 	ret = eth_sds_ind_profile(ni->dev, &sds, np, "realtek,serdes-init");
 	if (ret)
 		return ret;
+	ca_xfi_rmw(qx + CA_XFI_QX_CTRL, BIT(0), 0);
+	ret = readl_poll_timeout(qx + CA_XFI_QX_CLK_STS, v, v & CA_XFI_QX_CLK_READY, 10000, 15000000);
+	if (ret)
+		return dev_err_probe(ni->dev, ret, "port %u: XFI SerDes clock not ready (0x%08x)\n", port, v);
+	msleep(400);
+	ca_xfi_mac_10g(ni->win[CA_NI_WIN_NI]);
 	ret = eth_sds_ind_polarity(ni->dev, &sds, np, "rx-polarity", CA_XFI_SDS_POL, CA_XFI_SDS_POL_RX_INV);
 	if (ret)
 		return ret;
-	ca_xfi_rmw(qx + CA_XFI_QX_CTRL, BIT(0), 0);
-	ca_xfi_mac_10g(ni->win[CA_NI_WIN_NI]);
 	dev_info(ni->dev, "port %u: XFI 10G SerDes and MAC set, link %s\n", port,
 		 cortina_ni_xfi_link(owner, port) ? "up" : "down");
 	return 0;

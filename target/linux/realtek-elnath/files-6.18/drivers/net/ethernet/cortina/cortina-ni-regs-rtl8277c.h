@@ -314,18 +314,28 @@
 #define CA_XFI_QX_EN		0x018		/* bit1 */
 #define CA_XFI_QX_SDS_CMD	0x04c		/* go | write | SerDes index */
 #define CA_XFI_QX_SDS_DATA	0x050
+#define CA_XFI_QX_CLK_STS	0x058
+#define  CA_XFI_QX_CLK_READY	BIT(13)		/* SerDes clock: stock polls it 10 ms x 1501, then 400 ms before the MAC */
 #define CA_XFI_SDS_WRITE	(BIT(31) | BIT(30))
 #define CA_XFI_SDS_PRE		0x405		/* = 0x9f before the profile */
 #define CA_XFI_SDS_POL		0x0c2		/* 10G mode: [13] RX invert, [14] TX invert; resets to 0 */
 #define  CA_XFI_SDS_POL_RX_INV	BIT(13)
 #define CA_XFI_QX_STS		0x034		/* IF_STATUS, the word stock reads for the link */
-#define  CA_XFI_QX_STS_LINK	BIT(31)		/* link_ok (0x058 bit 13 is only the SerDes clock ready) */
+#define  CA_XFI_QX_STS_LINK	BIT(31)		/* link_ok */
 #define CA_XFI_L2TM_ES_EN	BIT(6)		/* in CA_NI_L2TM_ES_CTRL */
 #define CA_XFI_QM_ES_EN		BIT(14)		/* in CA_NI_QM_ES_CTRL */
 #define CA_XFI_HV_HOLD		BIT(20)		/* in CA_NI_HV_CFG_A1B8 */
 #define CA_XFI_MAC_CFG		0xb200		/* [15:14] reset pulse, [13] and [6:4] cleared */
-#define CA_XFI_MAC_MODE		0xb208		/* [1:0] = 1: 10G */
+#define CA_XFI_MAC_RX_CFG	0xb204
+#define  CA_XFI_MAC_RX_CFG_STOCK 0x232
+#define CA_XFI_MAC_MODE		0xb208		/* [1:0] = 1: 10G; [5:4] = 3 stock's TX config */
+#define  CA_XFI_MAC_MODE_TX	(BIT(5) | BIT(4))
 #define CA_XFI_MAC_IPG		0xb20c		/* [12:8] = 0xc, [4:0] = 0xe */
+#define CA_XFI_MAC_FRAME_LEN	0xb230
+#define  CA_XFI_MAC_FRAME_LEN_STOCK 0x2ee0
+#define CA_XFI_MAC_FC		0xb240		/* flow control */
+#define  CA_XFI_MAC_FC_STOCK	0xffff
+#define CA_XFI_STATIC_LOW	GENMASK(23, 0)	/* port 6 static cfg below MAC byte 5: stock 0 */
 #define CA_XFI_MIB_ACCESS	0xb270		/* GO | counter id, GO self-clears */
 #define  CA_XFI_MIB_GO		BIT(31)
 #define CA_XFI_MIB_DATA_HI	0xb274

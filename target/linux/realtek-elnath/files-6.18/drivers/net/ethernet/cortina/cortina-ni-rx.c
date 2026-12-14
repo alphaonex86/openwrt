@@ -3069,10 +3069,10 @@ static void cortina_ni_rx_axi_attrib_init(struct cortina_ni *ni)
 			   CA_NI_QM_AXI_ATTR_EQ_BASE + CA_NI_RX_EQ_ID);
 	rx_show_axi_attrib(ni, "eq", CA_NI_RX_EQ_ID2,
 			   CA_NI_QM_AXI_ATTR_EQ_BASE + CA_NI_RX_EQ_ID2);
-	/* ⚠ 0x6a30 STAYS BARE ON PURPOSE. This header calls it ...
-	 * dev/MEASURED-cortina-ni-rx.c.md sec 180. */
-	dev_info(ni->dev, "epp-ctrl: 0x6a30=0x%08x 0x6a34=0x%08x 0x6a38=0x%08x 0x6a3c=0x%08x\n",
-		 readl(ni_base(ni) + 0x6a30), readl(ni_base(ni) + CA_NI_QM_BURST_BUF_SEG_ID_MON),
+	/* through the SoC table: the RTL8277C QM block is shifted and a bare Elnath
+	 * offset there is undecoded (a synchronous external abort on the real G01) */
+	dev_info(ni->dev, "epp-ctrl: es_ctrl2_real=0x%08x seg_id_mon=0x%08x debug_cfg=0x%08x epp=0x%08x\n",
+		 readl(ni_base(ni) + CA_NI_QM_ES_CTRL2_REAL), readl(ni_base(ni) + CA_NI_QM_BURST_BUF_SEG_ID_MON),
 		 readl(ni_base(ni) + CA_NI_QM_DEBUG_CFG), readl(ni_base(ni) + CA_NI_QM_EPP));
 }
 
@@ -3257,14 +3257,10 @@ static const struct cortina_ni_reg_run cortina_ni_stock_qm_cfg[] = {
 static void cortina_ni_rx_eqm_readback(struct cortina_ni *ni, const char *label)
 {
 	dev_info(ni->dev,
-		 "eqm-readback(%s): pa_req eq13(0x63bc)=0x%08x eq14(0x63c0)=0x%08x | eq_prof13(0x615c)=0x%08x | fifo_prof4(0x66b4)=0x%08x (want 0xE00040F1) | int_en0(0x6110)=0x%08x en1(0x6114)=0x%08x refill_en(0x611c)=0x%08x REAL_int_src(0x6120)=0x%08x [b22=eqm_cfg_err b21=buf_size b20=cpuepp_fifo] | no_buf(0x6940)=%u rmu_rx(0x6900)=%u tx_cntr(0x690c)=%u epp_wptr(0x7000)=0x%06x\n",
+		 "eqm-readback(%s): pa_req eq13=0x%08x eq14=0x%08x | eq_prof13(0x615c)=0x%08x | fifo_prof4(0x66b4)=0x%08x (want 0xE00040F1) | int_en0(0x6110)=0x%08x en1(0x6114)=0x%08x refill_en(0x611c)=0x%08x REAL_int_src(0x6120)=0x%08x [b22=eqm_cfg_err b21=buf_size b20=cpuepp_fifo] | no_buf(0x6940)=%u rmu_rx(0x6900)=%u tx_cntr(0x690c)=%u epp_wptr(0x7000)=0x%06x\n",
 		 label,
-		 /* 0x63bc/0x63c0: NOT in the vendor NAME->ADDRESS table, so there
-		  * is nothing to name them FROM -- see
-		  * FINDING-the-vendor-table-does-not-cover-the-serdes-windows.md
-		  * for the same shape in another window.  Bare is honest here. */
-		 readl(ni_base(ni) + 0x63bc),
-		 readl(ni_base(ni) + 0x63c0),
+		 readl(ni_base(ni) + CA_NI_QM_EQM_PA_REQ(13)),
+		 readl(ni_base(ni) + CA_NI_QM_EQM_PA_REQ(14)),
 		 readl(ni_base(ni) + CA_NI_QM_EQ_PROFILE(CA_NI_RX_EQ_PROFILE)),
 		 readl(ni_base(ni) + CA_NI_QM_CPU_EPP_FIFO_PROF(CA_NI_RX_PROFILE_ID)),
 		 readl(ni_base(ni) + CA_NI_QM_EPP64_INT_EN0),
@@ -5035,7 +5031,7 @@ int cortina_ni_rx_debug_show(struct seq_file *m, void *v)
 		   readl(ni_base(ni) + CA_NI_L2TM_ES_SCH_CFG(CA_NI_L2TM_ES_PORT_L3QM)),
 		   (unsigned long)(readl(ni_base(ni) + CA_NI_L2TM_ES_SCH_CFG(CA_NI_L2TM_ES_PORT_L3QM)) & CA_NI_L2TM_ES_VOQ_EN_ALL),
 		   readl(ni_base(ni) + CA_NI_L2TM_BM_DQ_PORT_MAP));
-	seq_printf(m, "ni_qm_hol: es_ctrl2_real(0x6a30)=0x%08x (bit1=%u want 1) rmu0_ctrl=0x%08x qm_es_ctrl=0x%08x\n",
+	seq_printf(m, "ni_qm_hol: es_ctrl2_real=0x%08x (bit1=%u want 1) rmu0_ctrl=0x%08x qm_es_ctrl=0x%08x\n",
 		   readl(ni_base(ni) + CA_NI_QM_ES_CTRL2_REAL),
 		   !!(readl(ni_base(ni) + CA_NI_QM_ES_CTRL2_REAL) & CA_NI_QM_ES_CTRL2_NI_QM_HOL),
 		   readl(ni_base(ni) + CA_NI_QM_RMU0_CTRL),

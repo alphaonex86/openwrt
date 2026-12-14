@@ -2500,6 +2500,11 @@ static void cortina_ni_rx_deepq_sched_init(struct cortina_ni *ni)
 {
 	unsigned int i;
 
+	if (!CA_NI_STOCK_TABLES_ELNATH) {
+		dev_warn(ni->dev, "deepq-sched: NOT PORTED on this SoC: the deep-queue table is the Elnath's register map, nothing written\n");
+		return;
+	}
+
 	/* (1) DIRECT threshold/watermark/credit/per-queue config (stock resting values) */
 	cortina_ni_rx_write_runs(ni, cortina_ni_deepq_cb_cfg,
 				 ARRAY_SIZE(cortina_ni_deepq_cb_cfg));
@@ -3277,7 +3282,7 @@ static void __maybe_unused cortina_ni_rx_match_stock_qm(struct cortina_ni *ni)
 {
 	unsigned int wrote;
 
-	if (!CA_NI_QM_STOCK_CFG_ELNATH) {
+	if (!CA_NI_STOCK_TABLES_ELNATH) {
 		dev_warn(ni->dev, "match-stock-qm: NOT PORTED on this SoC: the stock QM table is the Elnath's register map, nothing written\n");
 		return;
 	}

@@ -277,9 +277,10 @@
 #undef CA_NI_NI_RXFIFO_THR_B8
 #define CA_NI_NI_RXFIFO_THR_B8	0xa1f4
 
-/* the RTL8277C QM block is another map: stock G01 writes nothing above 0x68f8, and
- * the Elnath table's 0x69b4.. writes end in an SError on the real unit */
-#undef CA_NI_QM_STOCK_CFG_ELNATH
-#define CA_NI_QM_STOCK_CFG_ELNATH	0
+/* the RTL8277C QM and L2TM CB blocks are other maps: stock G01 writes nothing above
+ * 0x68f8 nor at 0x23b8..0x2750 / 0x25f4..0x260c, and the Elnath tables' writes there
+ * end in an SError on the real unit */
+#undef CA_NI_STOCK_TABLES_ELNATH
+#define CA_NI_STOCK_TABLES_ELNATH	0
 
 #endif /* _CORTINA_NI_REGS_RTL8277C_H */

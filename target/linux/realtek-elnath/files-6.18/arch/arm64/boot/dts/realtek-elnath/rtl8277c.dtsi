@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include <dt-bindings/phy/phy.h>
-
 /* The RTL8277C ("Taurus") SoC: four Cortex-A55, GICv3, the Cortina peripheral block. A board includes this and
  * adds its model, RAM and flash. Addresses, interrupts and clocks are the stock firmware's device tree. */
 
@@ -205,7 +203,7 @@
 				reg = <6>;
 				label = "xge1";
 				phy-mode = "10gbase-r";
-				rx-polarity = <PHY_POL_INVERT>;	/* stock startup inverts this port's SerDes RX */
+				rx-polarity = <1>;	/* PHY_POL_INVERT: stock startup inverts this port's SerDes RX */
 				realtek,serdes-init = /bits/ 16 <
 					0x420 0x4802  0x421 0x0000  0x422 0x0000  0x423 0x0000  0x424 0xf0f0  0x425 0xf0f0
 					0x426 0xf0f0  0x427 0xf0f0  0x428 0x0000  0x429 0x0000  0x42a 0x0304  0x42b 0x0180

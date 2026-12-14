@@ -207,16 +207,31 @@ static int cortina_ni_tx_lspid_map_init(struct cortina_ni *ni)
 	return 0;
 }
 
+/* 07f-only: AXI reorder slots for the DMA-LSO read path */
+static void cortina_ni_tx_reo_init(struct cortina_ni *ni)
+{
+	void __iomem *reo = ni->win[CA_NI_WIN_AXI_REO];
+	int i;
+
+	if (!reo) {
+		dev_warn(ni->dev, "axi-reo window unmapped, skipping reorder cfg\n");
+		return;
+	}
+	for (i = 0; i < CA_AXI_REO_SLOT_COUNT; i++)
+		writel(CA_AXI_REO_SLOT_VAL, reo + CA_AXI_REO_SLOT(i));
+}
+
 /* Global TX-engine enable - the "silent stall" block: without ...
  * dev/MEASURED-cortina-ni-tx.c.md sec 31. */
 static int cortina_ni_tx_engine_init(struct cortina_ni *ni)
 {
 	void __iomem *dma = dma_base(ni);
-	void __iomem *reo = ni->win[CA_NI_WIN_AXI_REO];
 	int i, ret;
 
-	if (ni->dma_stock)	/* stock's DMA-LSO state came from DT: only the LSPID map table is ours */
+	if (ni->dma_stock) {	/* stock's DMA-LSO state came from DT: the REO slots and LSPID map stay ours */
+		cortina_ni_tx_reo_init(ni);
 		return cortina_ni_tx_lspid_map_init(ni);
+	}
 
 	/* non-ACE mode: clear the SRAM-test byte (stock companion of the
 	 * DATA1 addr[39:32]=0 ring programming) */
@@ -246,14 +261,7 @@ static int cortina_ni_tx_engine_init(struct cortina_ni *ni)
 	writel(CA_DMA_LSO_CTRL_VAL, dma + CA_DMA_LSO_CTRL);
 	readl(dma + CA_DMA_LSO_CTRL);		/* stock reads back */
 
-	/* 07f-only: AXI reorder slots for the DMA-LSO read path */
-	if (reo) {
-		for (i = 0; i < CA_AXI_REO_SLOT_COUNT; i++)
-			writel(CA_AXI_REO_SLOT_VAL, reo + CA_AXI_REO_SLOT(i));
-	} else {
-		dev_warn(ni->dev,
-			 "axi-reo window unmapped, skipping reorder cfg\n");
-	}
+	cortina_ni_tx_reo_init(ni);
 
 	/* 07f-only trio written unconditionally by stock TX init */
 	writel(CA_DMA_LSO_MISC_C0_VAL, dma + CA_DMA_LSO_MISC_C0);

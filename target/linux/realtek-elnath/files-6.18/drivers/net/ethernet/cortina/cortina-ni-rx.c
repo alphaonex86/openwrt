@@ -4741,17 +4741,95 @@ static void rx_dump_hv_init_and_rdy(struct seq_file *m, struct cortina_ni *ni)
 			   readl(glb + CA_NI_GLB_BLOCK_RESET_EXT));
 }
 
+/* the software side of rx_state: no register read, so it is the whole answer on a SoC
+ * whose NE map the dump below does not decode */
+static void rx_dump_sw_state(struct seq_file *m, struct cortina_ni_rx *rx)
+{
+	int i;
+
+	/* THE WITNESS FOR THE COUNT-CAP DEFECT (2026-08-20).  `intf_done` is the single
+	 * bit that says whether any RJ45 can ingress at all, and the two bring-up
+	 * counters say whether the recovery is still trying and at what cadence.  Without
+	 * these a board whose LAN is dead reads exactly like a board with no cable. */
+	seq_printf(m, "bringup: intf_done=%d ticks=%llu calls=%llu period=%us\n",
+		   rx->intf_done ? 1 : 0, rx->bringup_ticks, rx->bringup_calls,
+		   cortina_ni_rx_bringup_period(rx->bringup_ticks));
+	seq_printf(m, "frames=%llu bytes=%llu polls=%llu swid=%llu pon=%llu wan=%llu wan_l3=%llu\n",
+		   rx->frames, rx->bytes, rx->polls, rx->swid_frames,
+		   rx->pon_frames, rx->wan_frames, rx->wan_l3_frames);
+	/* packet-order spy: one flow must stay on ONE voq (>=2 climbing under a
+	 * unidirectional bench = HW spreads the flow, drain order can reorder) */
+	seq_puts(m, "voq_frames:");
+	for (i = 0; i < CA_NI_RX_VOQ_COUNT; i++)
+		seq_printf(m, " %d:%llu", i, rx->voq_frames[i]);
+	seq_puts(m, "\n");
+	seq_printf(m, "drops: nosop=%llu badpa=%llu len=%llu (runt=%llu oversize=%llu) nobuf=%llu dead=%llu\n",
+		   rx->drop_nosop, rx->drop_badpa, rx->drop_len,
+		   rx->drop_runt, rx->drop_oversize,
+		   rx->drop_nobuf, rx->slot_dead);
+	/* Multi-buffer receive. frames>0 is the witness that the path ...
+	 * dev/MEASURED-cortina-ni-rx.c.md sec 153. */
+	{
+		unsigned int open = 0;
+
+		for (i = 0; i < CA_NI_RX_VOQ_COUNT; i++)
+			if (rx->chain[i].st.open)
+				open++;
+		seq_printf(m, "chain: mode=%s rest_off=+0x%02x frames=%llu segs=%llu max_segs=%llu open_now=%u\n",
+			   rx_chain ? "on" : "OFF", rx->chain_geom.cont,
+			   rx->chain_frames, rx->chain_segs,
+			   rx->chain_max_segs, open);
+		seq_printf(m, "chain-bad: abort=%llu reopen=%llu orphan=%llu badtotal=%llu toolong=%llu short=%llu swid=%llu (all want 0)\n",
+			   rx->chain_abort, rx->chain_reopen, rx->chain_orphan,
+			   rx->chain_badtotal, rx->chain_toolong,
+			   rx->chain_short, rx->chain_swid);
+		if (rx->chain_frames) {
+			seq_printf(m, "chain-end: diff=%llu desc/calc", rx->chain_dlen_diff);
+			for (i = 0; i < CA_NI_RX_CHAIN_MAX_SEGS &&
+				    rx->chain_end_calc[i]; i++)
+				seq_printf(m, " %u:+0x%x/+0x%x", i,
+					   rx->chain_end_desc[i],
+					   rx->chain_end_calc[i]);
+			seq_puts(m, " (observation, not a fault)\n");
+		}
+	}
+	/* pool ownership: stale_buf MUST be 0 - non-zero means a buffer was
+	 * reused before NAPI copied it out (the fragmented-datagram defect) */
+	seq_printf(m, "pool-own: mode=%s stale_buf=%llu (want 0) push_fail=%llu (want 0)\n",
+		   cpu_pool_push ? "sw-owned(cpu_eq=1)" : "hw-managed(cpu_eq=0)",
+		   rx->stale_buf, rx->push_fail);
+	seq_printf(m, "last_desc=%016llx last_hdra=%016llx\n",
+		   rx->last_desc, rx->last_hdra);
+	/* ★ TEMP DIAG (rx_crc_tap): machine-readable HW lookup-CRC witness */
+	if (rx_crc_tap)
+		seq_printf(m,
+			   "crc_tap: hits=%llu hw_crc32=%08x hw_crc16=%04x cpu_flg=%u (TEMP DIAG - diff vs install crc)\n",
+			   rx->tap_hits, rx->tap_crc32, rx->tap_crc16,
+			   rx->tap_cpuflg);
+	seq_puts(m, "irq_hits:");
+	for (i = 0; i < CA_NI_RX_NUM_IRQS; i++)
+		seq_printf(m, " %d:%llu", rx->irq[i], rx->irq_hits[i]);
+	seq_puts(m, "\n");
+}
+
 int cortina_ni_rx_debug_show(struct seq_file *m, void *v)
 {
 	struct cortina_ni *ni = m->private;
 	struct cortina_ni_rx *rx = ni->rx;
 	u32 pa_req;
-	int i;
 	/* ★★ THE CLEAR-ON-READ NI_HV COUNTERS ARE NOT READ HERE ANY ...
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 149. */
 	u64 nihv[CA_NI_NIHV_CNT_COUNT];
 	u64 l3fe_rx, l3qm_rx;
 
+	/* the register dump reads the Elnath NE map: on a SoC that map does not decode, those
+	 * words abort the unit (real G01, 2026-12-14), so only the software state is answered */
+	if (!CA_NI_STATS_ELNATH_MAP) {
+		if (rx)
+			rx_dump_sw_state(m, rx);
+		seq_puts(m, "regs: COULD NOT ASK (NE map not decoded on this SoC)\n");
+		return 0;
+	}
 	cortina_ni_nihv_sample(ni, nihv);
 	l3fe_rx = nihv[CA_NI_NIHV_L3FE_RX];
 	l3qm_rx = nihv[CA_NI_NIHV_L3QM_RX];
@@ -5288,57 +5366,7 @@ int cortina_ni_rx_debug_show(struct seq_file *m, void *v)
 	seq_printf(m, "gphy: fault=0x%04x last=0x%04x recoveries=%llu rearms=%llu\n",
 		   cortina_ni_rx_gphy_fault(ni), rx->last_fault,
 		   rx->recoveries, rx->rearms);
-	/* THE WITNESS FOR THE COUNT-CAP DEFECT (2026-08-20).  `intf_done` is the single
-	 * bit that says whether any RJ45 can ingress at all, and the two bring-up
-	 * counters say whether the recovery is still trying and at what cadence.  Without
-	 * these a board whose LAN is dead reads exactly like a board with no cable. */
-	seq_printf(m, "bringup: intf_done=%d ticks=%llu calls=%llu period=%us\n",
-		   rx->intf_done ? 1 : 0, rx->bringup_ticks, rx->bringup_calls,
-		   cortina_ni_rx_bringup_period(rx->bringup_ticks));
-	seq_printf(m, "frames=%llu bytes=%llu polls=%llu swid=%llu pon=%llu wan=%llu wan_l3=%llu\n",
-		   rx->frames, rx->bytes, rx->polls, rx->swid_frames,
-		   rx->pon_frames, rx->wan_frames, rx->wan_l3_frames);
-	/* packet-order spy: one flow must stay on ONE voq (>=2 climbing under a
-	 * unidirectional bench = HW spreads the flow, drain order can reorder) */
-	seq_puts(m, "voq_frames:");
-	for (i = 0; i < CA_NI_RX_VOQ_COUNT; i++)
-		seq_printf(m, " %d:%llu", i, rx->voq_frames[i]);
-	seq_puts(m, "\n");
-	seq_printf(m, "drops: nosop=%llu badpa=%llu len=%llu (runt=%llu oversize=%llu) nobuf=%llu dead=%llu\n",
-		   rx->drop_nosop, rx->drop_badpa, rx->drop_len,
-		   rx->drop_runt, rx->drop_oversize,
-		   rx->drop_nobuf, rx->slot_dead);
-	/* Multi-buffer receive. frames>0 is the witness that the path ...
-	 * dev/MEASURED-cortina-ni-rx.c.md sec 153. */
-	{
-		unsigned int open = 0;
-
-		for (i = 0; i < CA_NI_RX_VOQ_COUNT; i++)
-			if (rx->chain[i].st.open)
-				open++;
-		seq_printf(m, "chain: mode=%s rest_off=+0x%02x frames=%llu segs=%llu max_segs=%llu open_now=%u\n",
-			   rx_chain ? "on" : "OFF", rx->chain_geom.cont,
-			   rx->chain_frames, rx->chain_segs,
-			   rx->chain_max_segs, open);
-		seq_printf(m, "chain-bad: abort=%llu reopen=%llu orphan=%llu badtotal=%llu toolong=%llu short=%llu swid=%llu (all want 0)\n",
-			   rx->chain_abort, rx->chain_reopen, rx->chain_orphan,
-			   rx->chain_badtotal, rx->chain_toolong,
-			   rx->chain_short, rx->chain_swid);
-		if (rx->chain_frames) {
-			seq_printf(m, "chain-end: diff=%llu desc/calc", rx->chain_dlen_diff);
-			for (i = 0; i < CA_NI_RX_CHAIN_MAX_SEGS &&
-				    rx->chain_end_calc[i]; i++)
-				seq_printf(m, " %u:+0x%x/+0x%x", i,
-					   rx->chain_end_desc[i],
-					   rx->chain_end_calc[i]);
-			seq_puts(m, " (observation, not a fault)\n");
-		}
-	}
-	/* pool ownership: stale_buf MUST be 0 - non-zero means a buffer was
-	 * reused before NAPI copied it out (the fragmented-datagram defect) */
-	seq_printf(m, "pool-own: mode=%s stale_buf=%llu (want 0) push_fail=%llu (want 0)\n",
-		   cpu_pool_push ? "sw-owned(cpu_eq=1)" : "hw-managed(cpu_eq=0)",
-		   rx->stale_buf, rx->push_fail);
+	rx_dump_sw_state(m, rx);
 	/* deep-queue pool witness: dq_frames > 0 proves EQ12 is populated and the
 	 * deep-queue admission path is delivering (the GPON DS punt rides it); inactive
 	 * is the shortfall gauge, 0 = the QM self-populated it. */
@@ -5358,18 +5386,6 @@ int cortina_ni_rx_debug_show(struct seq_file *m, void *v)
 			   (unsigned long)FIELD_GET(CA_NI_QM_PA_INACTIVE_CNT,
 						    dq_req));
 	}
-	seq_printf(m, "last_desc=%016llx last_hdra=%016llx\n",
-		   rx->last_desc, rx->last_hdra);
-	/* ★ TEMP DIAG (rx_crc_tap): machine-readable HW lookup-CRC witness */
-	if (rx_crc_tap)
-		seq_printf(m,
-			   "crc_tap: hits=%llu hw_crc32=%08x hw_crc16=%04x cpu_flg=%u (TEMP DIAG - diff vs install crc)\n",
-			   rx->tap_hits, rx->tap_crc32, rx->tap_crc16,
-			   rx->tap_cpuflg);
-	seq_puts(m, "irq_hits:");
-	for (i = 0; i < CA_NI_RX_NUM_IRQS; i++)
-		seq_printf(m, " %d:%llu", rx->irq[i], rx->irq_hits[i]);
-	seq_puts(m, "\n");
 
 	cortina_ni_rx_dump_regs(m, ni);
 

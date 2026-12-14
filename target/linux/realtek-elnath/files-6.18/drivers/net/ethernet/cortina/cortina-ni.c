@@ -53,6 +53,7 @@ static const struct cortina_ni_window_desc cortina_ni_windows[] = {
 	{ CA_NI_WIN_GPHY,	"gphy",		false },
 	{ CA_NI_WIN_GPHY_WRAP,	"gphy-wrap",	false },
 	{ CA_NI_WIN_QX,		"qx-xfi",	false },	/* port 6 XFI SerDes */
+	{ CA_NI_WIN_SGMII_PCS,	"sgmii-pcs",	false },	/* cortina,sgmii-stock */
 };
 
 static bool cortina_ni_phy_is_internal(int addr)

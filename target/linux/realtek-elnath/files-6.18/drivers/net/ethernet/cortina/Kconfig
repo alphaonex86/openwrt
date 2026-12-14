@@ -38,6 +38,12 @@ config CORTINA_NI_RTL8277C
 	  Selects the RTL8277C offsets of the NE registers whose address differs
 	  from the RTL9607F (CA_SOC() in cortina-ni-regs.h).
 
+config CORTINA_NI_XFI
+	def_bool CORTINA_NI_RTL8277C
+	help
+	  The NI has an XFI 10G port (cortina-ni-xfi.c); a DT port with an XGE
+	  phy-mode uses it.
+
 config CORTINA_NI_FLOWOFFLOAD
 	bool "Cortina-Access NI L3FE nf_flow_table hardware flow offload"
 	depends on CORTINA_NI

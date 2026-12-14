@@ -1927,6 +1927,29 @@ static void cortina_ni_rx_mymac_trap(struct cortina_ni *ni)
 		dev_info(ni->dev,
 			 "mymac-trap: comparator A cleared under hw_l3_fwd (0x3218 my_mac_enable kept stock/set) -> transit rides FDB into L3FE\n");
 
+	if (!ni->ne_stock) {	/* else the LPB profiles are stock's, applied from DT */
+		/* ★ match stock STG0 LPB profiles + ldpid_map (tier-1; ours ...
+		 * dev/MEASURED-cortina-ni-rx.c.md sec 170. */
+		dev_emerg(ni->dev, "MYMAC 3: STG0 LPB match (0x3404-3434)\n");
+		/* ★ WAN LPB profiles (prof0 @HIGH0, prof2 @HIGH2) = stock ...
+		 * dev/MEASURED-cortina-ni-rx.c.md sec 66. */
+		hi_p0 = CA_NI_L3FE_LPB_HIGH_P0;
+		writel(CA_NI_L3FE_STG0_LDPID_MAP_VAL,
+		       ni_base(ni) + CA_NI_L3FE_STG0_LDPID_MAP);
+		writel(0, ni_base(ni) + CA_NI_L3FE_STG0_LPB_LOW0);
+		writel(CA_NI_L3FE_LPB_MID_SEL0, ni_base(ni) + CA_NI_L3FE_STG0_LPB_MID0);
+		writel(hi_p0, ni_base(ni) + CA_NI_L3FE_STG0_LPB_HIGH0);
+		writel(0, ni_base(ni) + CA_NI_L3FE_STG0_LPB_LOW1);
+		writel(CA_NI_L3FE_LPB_MID_SEL1, ni_base(ni) + CA_NI_L3FE_STG0_LPB_MID1);
+		writel(CA_NI_L3FE_LPB_HIGH_P1, ni_base(ni) + CA_NI_L3FE_STG0_LPB_HIGH1);
+		writel(0, ni_base(ni) + CA_NI_L3FE_STG0_LPB_LOW2);
+		writel(CA_NI_L3FE_LPB_MID_SEL0, ni_base(ni) + CA_NI_L3FE_STG0_LPB_MID2);
+		writel(hi_p0, ni_base(ni) + CA_NI_L3FE_STG0_LPB_HIGH2);
+		writel(0, ni_base(ni) + CA_NI_L3FE_STG0_LPB_LOW3);
+		writel(CA_NI_L3FE_LPB_MID_SEL1, ni_base(ni) + CA_NI_L3FE_STG0_LPB_MID3);
+		writel(CA_NI_L3FE_LPB_HIGH_P3, ni_base(ni) + CA_NI_L3FE_STG0_LPB_HIGH3);
+	}
+
 	/* ★ Program the L3FE STG0 my-MAC (0x3210/0x3214) from our per-board MAC + the
 	 * valid bit (0x3210 bit16).  Tier-1 stock diff (2026-07-12): stock sets these to
 	 * its board MAC WITH the valid bit; ours were 0 (no MAC, valid clear).  Encoding:
@@ -1935,30 +1958,8 @@ static void cortina_ni_rx_mymac_trap(struct cortina_ni *ni)
 	       ni_base(ni) + CA_NI_L3FE_MY_MAC_LO);
 	writel(((u32)mac[2] << 24) | ((u32)mac[3] << 16) | ((u32)mac[4] << 8) | mac[5],
 	       ni_base(ni) + CA_NI_L3FE_MY_MAC_HI);
-
-	if (ni->ne_stock)	/* the LPB profiles are stock's, applied from DT */
+	if (ni->ne_stock)
 		return;
-
-	/* ★ match stock STG0 LPB profiles + ldpid_map (tier-1; ours ...
-	 * dev/MEASURED-cortina-ni-rx.c.md sec 170. */
-	dev_emerg(ni->dev, "MYMAC 3: STG0 LPB match (0x3404-3434)\n");
-	/* ★ WAN LPB profiles (prof0 @HIGH0, prof2 @HIGH2) = stock ...
-	 * dev/MEASURED-cortina-ni-rx.c.md sec 66. */
-	hi_p0 = CA_NI_L3FE_LPB_HIGH_P0;
-	writel(CA_NI_L3FE_STG0_LDPID_MAP_VAL,
-	       ni_base(ni) + CA_NI_L3FE_STG0_LDPID_MAP);
-	writel(0, ni_base(ni) + CA_NI_L3FE_STG0_LPB_LOW0);
-	writel(CA_NI_L3FE_LPB_MID_SEL0, ni_base(ni) + CA_NI_L3FE_STG0_LPB_MID0);
-	writel(hi_p0, ni_base(ni) + CA_NI_L3FE_STG0_LPB_HIGH0);
-	writel(0, ni_base(ni) + CA_NI_L3FE_STG0_LPB_LOW1);
-	writel(CA_NI_L3FE_LPB_MID_SEL1, ni_base(ni) + CA_NI_L3FE_STG0_LPB_MID1);
-	writel(CA_NI_L3FE_LPB_HIGH_P1, ni_base(ni) + CA_NI_L3FE_STG0_LPB_HIGH1);
-	writel(0, ni_base(ni) + CA_NI_L3FE_STG0_LPB_LOW2);
-	writel(CA_NI_L3FE_LPB_MID_SEL0, ni_base(ni) + CA_NI_L3FE_STG0_LPB_MID2);
-	writel(hi_p0, ni_base(ni) + CA_NI_L3FE_STG0_LPB_HIGH2);
-	writel(0, ni_base(ni) + CA_NI_L3FE_STG0_LPB_LOW3);
-	writel(CA_NI_L3FE_LPB_MID_SEL1, ni_base(ni) + CA_NI_L3FE_STG0_LPB_MID3);
-	writel(CA_NI_L3FE_LPB_HIGH_P3, ni_base(ni) + CA_NI_L3FE_STG0_LPB_HIGH3);
 
 	dev_info(ni->dev,
 		 "l3fe-mymac: tcp_cos2=0x%08x remap_ctrl=0x%08x hash_smac/dmac=0x%08x/0x%08x my_mac lo=0x%08x hi=0x%08x\n",
@@ -2989,15 +2990,6 @@ static int cortina_ni_rx_steer_init(struct cortina_ni *ni)
 					"PLE dft-fwd (PON lspid %u type %d) failed (%d): downstream broadcast (an ARP request for our WAN address, a broadcast DHCP OFFER) will be DROPPED instead of trapped to the CPU\n",
 					CA_NI_LSPID_PON, type, ret);
 		}
-#ifdef CONFIG_CORTINA_NI_RTL8277C
-		for (type = 0; type < CA_NI_PLE_TYPE_COUNT; type++)
-			if (type != CA_XFI_PLE_TYPE_UUC) {
-				ret = cortina_ni_rx_ple_dft_fwd(ni, CA_XFI_LSPID, type);
-				if (ret)
-					dev_err(ni->dev, "PLE dft-fwd (XFI lspid %u type %d) failed (%d): its lookup misses are dropped\n",
-						CA_XFI_LSPID, type, ret);
-			}
-#endif
 		ret = 0;
 	}
 

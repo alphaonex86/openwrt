@@ -8,6 +8,8 @@
 
 #undef CA_NI_GLB_BLOCK_RESET
 #define CA_NI_GLB_BLOCK_RESET	0x98
+#undef CA_NI_GLB_BLOCK_RESET_VAL
+#define CA_NI_GLB_BLOCK_RESET_VAL	0x003c0000u	/* stock's word around its NE block pulses (its VM run) */
 #undef CA_NI_GLB_OPT_MODULE_STATUS
 #define CA_NI_GLB_OPT_MODULE_STATUS	0x90
 #undef CA_NI_GLB_PON_CNTL
@@ -310,7 +312,6 @@
 /* NI port 6 XFI: the QX window (reg 14), GLB 0x98 bit31, the 10G MAC (ca-ne aal_sds_mode_set 10G path) */
 #define CA_XFI_GLB_RESET_P6	BIT(31)		/* in CA_NI_GLB_BLOCK_RESET, pulsed */
 #define CA_XFI_LSPID		6		/* the port's PLE source port */
-#define CA_XFI_PLE_TYPE_UUC	1		/* the one default-forward type stock leaves 0 for it */
 #define CA_XFI_QX_CTRL		0x000		/* bit0: SerDes held while programmed */
 #define CA_XFI_QX_CLK		0x004		/* [4:0]: 0x1f, 1 ms, then 0x1a */
 #define CA_XFI_QX_MODE		0x008		/* [16:0] = 0x5cf4 */

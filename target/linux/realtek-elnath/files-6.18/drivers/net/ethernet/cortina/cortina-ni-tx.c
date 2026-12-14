@@ -26,6 +26,7 @@
 
 #include "cortina-access.h"	/* the ONE indirect transaction */
 #include "cortina-ni.h"
+#include "eth_init_table.h"	/* eth_reg_ops_dt(): stock's DMA-LSO state from DT */
 #include "gpon_hwaddr.h"	/* the ONE station-address ladder (drivers/net/gpon) */
 
 /* Fallback / revert destination for the eth0 LAN TX path, and ...
@@ -213,6 +214,9 @@ static int cortina_ni_tx_engine_init(struct cortina_ni *ni)
 	void __iomem *dma = dma_base(ni);
 	void __iomem *reo = ni->win[CA_NI_WIN_AXI_REO];
 	int i, ret;
+
+	if (ni->dma_stock)	/* stock's DMA-LSO state came from DT: only the LSPID map table is ours */
+		return cortina_ni_tx_lspid_map_init(ni);
 
 	/* non-ACE mode: clear the SRAM-test byte (stock companion of the
 	 * DATA1 addr[39:32]=0 ring programming) */
@@ -552,6 +556,13 @@ static int cortina_ni_tx_hw_init(struct cortina_ni *ni)
 	 * port-to-cpu debug bits, the RX demux cfg (0xa180/88/8c), SCH-cfg
 	 * field [23:16]=6 on instances 8/10/13, aal_l2_te/l3_tm/l3_te init,
 	 * and the streamid/dmaaft/l2fib table clears (reset defaults 0) */
+
+	/* stock's DMA-LSO window state (dev/virt/taurus/ne_stock_state.py); the rings below are ours */
+	ret = eth_reg_ops_dt(ni->dev, dma_base(ni), ni->winsz[CA_NI_WIN_DMA], ni->dev->of_node,
+			     "cortina,dma-stock", NULL, NULL);
+	if (ret < 0)
+		return ret;
+	ni->dma_stock = ret > 0;
 
 	ret = cortina_ni_tx_engine_init(ni);
 	if (ret)

@@ -445,6 +445,15 @@ void gpon_olt_pon_ranging_burst(struct gpon_olt_pon *p, u8 onu_id, u32 rtd,
 	start_omcc(p, r, now_ms);
 }
 
+/* G.984.3: a Serial_Number_ONU from an assigned ONU-ID is that ONU's answer to its ranging grant. */
+void gpon_olt_pon_us_burst(struct gpon_olt_pon *p, const u8 m[GPON_OLT_PLOAM_US_LEN], u32 rtd, u32 now_ms)
+{
+	if (m[1] == GPON_OLT_US_SN && m[0] != GPON_ONU_ID_BROADCAST)
+		gpon_olt_pon_ranging_burst(p, m[0], rtd, now_ms);
+	else
+		gpon_olt_pon_us(p, m, GPON_OLT_PLOAM_US_LEN, now_ms);
+}
+
 void gpon_olt_pon_los(struct gpon_olt_pon *p, u8 onu_id, u32 now_ms)
 {
 	struct gpon_olt_link_rec *r = gpon_olt_pon_find(p, onu_id);

@@ -178,6 +178,8 @@ void gpon_olt_pon_us(struct gpon_olt_pon *p, const u8 *m, unsigned int len,
 		     u32 now_ms);
 void gpon_olt_pon_ranging_burst(struct gpon_olt_pon *p, u8 onu_id, u32 rtd,
 				u32 now_ms);
+/* an upstream PLOAM with its burst's round trip: a ranging answer or gpon_olt_pon_us() */
+void gpon_olt_pon_us_burst(struct gpon_olt_pon *p, const u8 m[GPON_OLT_PLOAM_US_LEN], u32 rtd, u32 now_ms);
 void gpon_olt_pon_los(struct gpon_olt_pon *p, u8 onu_id, u32 now_ms);
 void gpon_olt_pon_deactivate(struct gpon_olt_pon *p, u8 onu_id, u32 now_ms);
 int gpon_olt_pon_disable_sn(struct gpon_olt_pon *p, const u8 sn[8],

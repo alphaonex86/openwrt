@@ -113,13 +113,9 @@ static const struct gpon_olt_port_ops MAC_PORT = {
 	.ds_omci = link_ds_omci, .event = link_event, .unsupported = link_unsupported,
 };
 
-/* G.984.3: a Serial_Number_ONU from an assigned ONU-ID is that ONU's answer to its ranging grant. */
 static void link_us_ploam(struct gpon_olt_mac_link *l, const u8 *m, u32 rtd, u32 now)
 {
-	if (m[1] == GPON_OLT_US_SN && m[0] != GPON_ONU_ID_BROADCAST)
-		gpon_olt_port_ranging_burst(&l->port, m[0], rtd, now);
-	else
-		gpon_olt_port_us_ploam(&l->port, m, GPON_OLT_PLOAM_US_LEN, now);
+	gpon_olt_pon_us_burst(&l->port.pon, m, rtd, now);
 	l->us_ploam++;
 }
 

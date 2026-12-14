@@ -8,6 +8,7 @@
 #include "cortina_ni_rx_geom.h"	/* RX pool ownership + PON punt, host-tested */
 #include "cortina_l3fe_logic.h"	/* l3fe_wan_mac_derive(): the ONE WAN-MAC = LAN-MAC + 1 */
 #include "gpon_omci_vlan.h"	/* gpon_vlan_census_note(), gpon_vlan_frame_vid() */
+#include "eth_init_table.h"	/* eth_reg_runs_dt(): a SoC's stock table from its DT */
 #include <linux/crc32.h>	/* ★ TEMP DIAG rx_frag_tap - revert with it */
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
@@ -2174,6 +2175,15 @@ static unsigned int cortina_ni_rx_write_runs(struct cortina_ni *ni,
 	return wrote;
 }
 
+/* -> the words of a stock table written: the Elnath's @runs, another SoC's from its DT @prop; < 0 when it has none */
+static int cortina_ni_rx_stock_runs(struct cortina_ni *ni, const struct cortina_ni_reg_run *runs,
+				    unsigned int nruns, const char *prop)
+{
+	if (CA_NI_STOCK_TABLES_ELNATH)
+		return cortina_ni_rx_write_runs(ni, runs, nruns);
+	return eth_reg_runs_dt(ni->dev, ni_base(ni), ni->winsz[CA_NI_WIN_NI], ni->dev->of_node, prop);
+}
+
 /* ★★ Deep-queue / central-buffer SCHEDULER init (L2TE_CB + ...
  * dev/MEASURED-cortina-ni-rx.c.md sec 72. */
 static const struct cortina_ni_reg_run cortina_ni_deepq_cb_cfg[] = {
@@ -2500,14 +2510,13 @@ static void cortina_ni_rx_deepq_sched_init(struct cortina_ni *ni)
 {
 	unsigned int i;
 
-	if (!CA_NI_STOCK_TABLES_ELNATH) {
-		dev_warn(ni->dev, "deepq-sched: NOT PORTED on this SoC: the deep-queue table is the Elnath's register map, nothing written\n");
+	/* (1) DIRECT threshold/watermark/credit/per-queue config (stock resting values) */
+	i = cortina_ni_rx_stock_runs(ni, cortina_ni_deepq_cb_cfg, ARRAY_SIZE(cortina_ni_deepq_cb_cfg),
+				     "cortina,deepq-stock");
+	if ((int)i < 0) {
+		dev_err(ni->dev, "deepq-sched: no stock deep-queue table for this SoC (%d), nothing written\n", (int)i);
 		return;
 	}
-
-	/* (1) DIRECT threshold/watermark/credit/per-queue config (stock resting values) */
-	cortina_ni_rx_write_runs(ni, cortina_ni_deepq_cb_cfg,
-				 ARRAY_SIZE(cortina_ni_deepq_cb_cfg));
 
 	/* (2) L2TM CB per-port free-buffer count (indexed, ports 0-15) - without it the CB
 	 * has 0 free deep-queue buffers and drops the frame at the L2TM->CB enqueue. */
@@ -2527,8 +2536,10 @@ static void cortina_ni_rx_deepq_sched_init(struct cortina_ni *ni)
 	/* ★★ (4b) THE DQSCH-OUTPUT -> TM-port binding (0x2f00/04/08) ...
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 174. */
 	writel(CA_NI_L2TM_DQSCH_OUT_CFG0_VAL,	  ni_base(ni) + CA_NI_L2TM_DQSCH_OUT_CFG0);
-	writel(CA_NI_L2TM_DQSCH_OUT_PORT_MAP_VAL, ni_base(ni) + CA_NI_L2TM_DQSCH_OUT_PORT_MAP);
-	writel(CA_NI_L2TM_DQSCH_OUT_CFG2_VAL,	  ni_base(ni) + CA_NI_L2TM_DQSCH_OUT_CFG2);
+	if (cortina_ni_decoded(CA_NI_L2TM_DQSCH_OUT_PORT_MAP)) {
+		writel(CA_NI_L2TM_DQSCH_OUT_PORT_MAP_VAL, ni_base(ni) + CA_NI_L2TM_DQSCH_OUT_PORT_MAP);
+		writel(CA_NI_L2TM_DQSCH_OUT_CFG2_VAL,	  ni_base(ni) + CA_NI_L2TM_DQSCH_OUT_CFG2);
+	}
 
 	/* (5) THE TWO MASTER ENABLES - LAST, IN ORDER (cb_ctrl then abr_ctrl) */
 	writel(CA_NI_L2TM_CB_CTRL_STOCK, ni_base(ni) + CA_NI_L2TM_CB_CTRL);
@@ -2538,7 +2549,7 @@ static void cortina_ni_rx_deepq_sched_init(struct cortina_ni *ni)
 		 "deepq-sched: cb_ctrl(0x2d0c)=0x%08x abr(0x2eec)=0x%08x out_map(0x2f04)=0x%08x dqschA(0x2e70)=0x%08x cbB(0x2da0)=0x%08x arb=0x%08x\n",
 		 readl(ni_base(ni) + CA_NI_L2TM_CB_CTRL),
 		 readl(ni_base(ni) + CA_NI_L2TM_CB_ABR_CTRL),
-		 readl(ni_base(ni) + CA_NI_L2TM_DQSCH_OUT_PORT_MAP),
+		 cortina_ni_stat_readl(ni, CA_NI_L2TM_DQSCH_OUT_PORT_MAP),
 		 readl(ni_base(ni) + CA_NI_L2TM_DQSCH_VOQ_THRSH_ACCESS),
 		 readl(ni_base(ni) + CA_NI_L2TM_CB_VOQ_THRSH_ACCESS),
 		 readl(ni_base(ni) + CA_NI_L2FE_ARB_CTRL));
@@ -3282,16 +3293,13 @@ static void cortina_ni_rx_eqm_readback(struct cortina_ni *ni, const char *label)
 
 static void __maybe_unused cortina_ni_rx_match_stock_qm(struct cortina_ni *ni)
 {
-	unsigned int wrote;
+	int wrote = cortina_ni_rx_stock_runs(ni, cortina_ni_stock_qm_cfg, ARRAY_SIZE(cortina_ni_stock_qm_cfg),
+					     "cortina,qm-stock");
 
-	if (!CA_NI_STOCK_TABLES_ELNATH) {
-		dev_warn(ni->dev, "match-stock-qm: NOT PORTED on this SoC: the stock QM table is the Elnath's register map, nothing written\n");
-		return;
-	}
-	wrote = cortina_ni_rx_write_runs(ni, cortina_ni_stock_qm_cfg,
-					 ARRAY_SIZE(cortina_ni_stock_qm_cfg));
-	dev_info(ni->dev, "match-stock-qm: wrote %u QM cfg regs (EQ8/12 pools, DWRR, per-queue, misc)\n",
-		 wrote);
+	if (wrote < 0)
+		dev_err(ni->dev, "match-stock-qm: no stock QM table for this SoC (%d), nothing written\n", wrote);
+	else
+		dev_info(ni->dev, "match-stock-qm: wrote %d QM cfg regs (EQ8/12 pools, DWRR, per-queue, misc)\n", wrote);
 }
 
 static int cortina_ni_rx_eq_init(struct cortina_ni *ni)

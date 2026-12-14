@@ -95,6 +95,32 @@ static inline int eth_sds_ind_profile(struct device *dev, const struct eth_sds_i
 	return ret;
 }
 
+/* A register block as DT data, <offset count value> triplets: @count words from @offset take @value, in order, as
+ * stock leaves them; a triplet past the @size window refuses the whole block. -> the words written, or -errno */
+static inline int eth_reg_runs_dt(struct device *dev, void __iomem *base, size_t size, const struct device_node *np,
+				  const char *prop)
+{
+	int n = of_property_count_u32_elems(np, prop), i, ret, wrote = 0;
+	u32 *r, k;
+
+	if (n <= 0 || n % 3)
+		return n < 0 ? n : -EINVAL;
+	r = kmalloc_array(n, sizeof(*r), GFP_KERNEL);
+	if (!r)
+		return -ENOMEM;
+	ret = of_property_read_u32_array(np, prop, r, n);
+	for (i = 0; !ret && i < n; i += 3)
+		if ((u64)r[i] + 4ULL * r[i + 1] > size || r[i] % 4)
+			ret = -ERANGE;
+	if (ret)
+		dev_err(dev, "%pOF: %s refused (%d)\n", np, prop, ret);
+	for (i = 0; !ret && i < n; i += 3)
+		for (k = 0; k < r[i + 1]; k++, wrote++)
+			writel(r[i + 2], base + r[i] + 4 * k);
+	kfree(r);
+	return ret ?: wrote;
+}
+
 /* -> @off is one of the @n words of @list */
 static inline bool eth_word_listed(const u32 *list, size_t n, u32 off)
 {

@@ -617,8 +617,11 @@ static unsigned int cortina_ni_tx_reclaim_q(struct cortina_ni *ni,
 		dma_unmap_single(ni->dev, q->slot[q->finished].addr,
 				 q->slot[q->finished].len, DMA_TO_DEVICE);
 		if (!q->slot[q->finished].pon) {
-			ndev->stats.tx_packets++;
-			ndev->stats.tx_bytes += q->slot[q->finished].len;
+			/* the port netdev it left by (ge1..xge1), as ip -s reads it */
+			struct net_device *out = skb->dev ?: ndev;
+
+			out->stats.tx_packets++;
+			out->stats.tx_bytes += q->slot[q->finished].len;
 		} else {
 			/* PON data skb (pon=1 + skb): counted on the WAN
 			 * netdev at enqueue, not on eth0 */

@@ -158,15 +158,26 @@
 			local-mac-address = [00 00 00 00 00 00];
 		};
 
-		/* the four GE ports' integrated PHYs (stock kmsg: MDIO 1-4) */
+		/* the four GE ports' integrated PHYs (stock kmsg: MDIO 1-4, PHY = NI port + 1) */
 		mdio {
 			#address-cells = <0x01>;
 			#size-cells = <0x00>;
+			ni_gphy1: phy@1 { compatible = "ethernet-phy-ieee802.3-c22"; reg = <0x01>; };
+			ni_gphy2: phy@2 { compatible = "ethernet-phy-ieee802.3-c22"; reg = <0x02>; };
+			ni_gphy3: phy@3 { compatible = "ethernet-phy-ieee802.3-c22"; reg = <0x03>; };
+			ni_gphy4: phy@4 { compatible = "ethernet-phy-ieee802.3-c22"; reg = <0x04>; };
+		};
 
-			phy@1 { compatible = "ethernet-phy-ieee802.3-c22"; reg = <0x01>; };
-			phy@2 { compatible = "ethernet-phy-ieee802.3-c22"; reg = <0x02>; };
-			phy@3 { compatible = "ethernet-phy-ieee802.3-c22"; reg = <0x03>; };
-			phy@4 { compatible = "ethernet-phy-ieee802.3-c22"; reg = <0x04>; };
+		/* front-panel sockets by NI port; panel order from the stock eth0.N map
+		 * (NI 3..0 = eth0.2..5 = GE1..4, NI 6 = eth0.7 = the SFP+ XGE) */
+		ports {
+			#address-cells = <0x01>;
+			#size-cells = <0x00>;
+			port@0 { reg = <0>; label = "ge4"; phy-handle = <&ni_gphy1>; };
+			port@1 { reg = <1>; label = "ge3"; phy-handle = <&ni_gphy2>; };
+			port@2 { reg = <2>; label = "ge2"; phy-handle = <&ni_gphy3>; };
+			port@3 { reg = <3>; label = "ge1"; phy-handle = <&ni_gphy4>; };
+			port@6 { reg = <6>; label = "xge1"; phy-mode = "10gbase-r"; };
 		};
 	};
 };

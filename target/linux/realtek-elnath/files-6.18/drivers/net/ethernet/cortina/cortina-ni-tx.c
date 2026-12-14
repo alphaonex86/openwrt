@@ -659,6 +659,8 @@ static void cortina_ni_tx_reclaim_timer(struct timer_list *t)
 
 	if (freed && netif_queue_stopped(tx->netdev))
 		netif_wake_queue(tx->netdev);
+	if (freed)
+		eth_ports_wake(&ni->ports);
 	if (pending)
 		mod_timer(&tx->reclaim_timer,
 			  jiffies + CA_NI_RECLAIM_INTERVAL);
@@ -683,15 +685,15 @@ EXPORT_SYMBOL_GPL(cortina_ni_pon_data_set_tcont);
 /* xmit                                                                */
 /* ------------------------------------------------------------------ */
 
-static netdev_tx_t cortina_ni_start_xmit(struct sk_buff *skb,
-					 struct net_device *ndev)
+/* TX of one frame to an explicit egress port set (eth0 picks it, a socket forces its own). */
+static netdev_tx_t cortina_ni_xmit_ports(struct sk_buff *skb, struct net_device *ndev, u32 ports)
 {
 	struct cortina_ni *ni = *(struct cortina_ni **)netdev_priv(ndev);
 	struct cortina_ni_tx *tx = ni->tx;
 	struct cortina_ni_txq *q;
 	dma_addr_t daddr;
 	__le32 *desc;
-	u32 word1, w = 0, ports;
+	u32 word1, w = 0;
 	unsigned int len, first, nports, port;
 
 	/* short frames: pad to the wire minimum (also covers the engine's
@@ -719,12 +721,9 @@ static netdev_tx_t cortina_ni_start_xmit(struct sk_buff *skb,
 	 * dev/MEASURED-cortina-ni-tx.c.md sec 15. */
 	q = &tx->txq[CA_NI_TX_ETH_RING];
 
-	/* Egress port set for this frame: one learned/fixed port, or ...
-	 * dev/MEASURED-cortina-ni-tx.c.md sec 34. */
-	ports = ca_ni_lan_tx_ports(tx, skb->data);
 	/* An empty set must be impossible: it would map the skb below and then
 	 * attach it to no descriptor, leaking both and dropping the frame with
-	 * no counter moving.  ca_ni_lan_tx_ports() guarantees non-empty; this
+	 * no counter moving.  Every caller passes a non-empty set; this
 	 * keeps a future edit from reintroducing that silently. */
 	if (WARN_ONCE(!ports, "lan_tx: empty egress port set\n"))
 		ports = BIT(CA_NI_TX_PORT);
@@ -810,6 +809,16 @@ static netdev_tx_t cortina_ni_start_xmit(struct sk_buff *skb,
 
 	mod_timer(&tx->reclaim_timer, jiffies + CA_NI_RECLAIM_INTERVAL);
 	return NETDEV_TX_OK;
+}
+
+static netdev_tx_t cortina_ni_start_xmit(struct sk_buff *skb,
+					 struct net_device *ndev)
+{
+	struct cortina_ni *ni = *(struct cortina_ni **)netdev_priv(ndev);
+
+	/* Egress port set for this frame: one learned/fixed port, or ...
+	 * dev/MEASURED-cortina-ni-tx.c.md sec 34. */
+	return cortina_ni_xmit_ports(skb, ndev, ca_ni_lan_tx_ports(ni->tx, skb->data));
 }
 
 /* US PON control-frame (OMCI) TX — see cortina-ni.h / ...
@@ -1055,35 +1064,40 @@ static void cortina_ni_tx_announce(struct work_struct *work)
 	dev_queue_xmit(skb);
 }
 
+/* Mirror a GE PHY's link into its NI port config and re-arm the RX chain. */
+static void cortina_ni_link_mirror(struct cortina_ni *ni, unsigned int port, const struct phy_device *phydev)
+{
+	u32 clr = 0, set = 0;
+
+	/* MAC autosync tracks the PHY in HW; mirror speed/duplex in
+	 * the port config bits like stock does (bit0: 1 = 10M) */
+	if (phydev->speed == SPEED_10)
+		set |= CA_NI_PORT_GLB_SPEED_10M;
+	else
+		clr |= CA_NI_PORT_GLB_SPEED_10M;
+	if (phydev->duplex == DUPLEX_HALF)
+		set |= CA_NI_PORT_GLB_HALF_DUPLEX;
+	else
+		clr |= CA_NI_PORT_GLB_HALF_DUPLEX;
+	/* ...but never power TX back up on a UNI the OLT has locked.
+	 * ★ THE DECISION AND THE WRITE ARE ONE CRITICAL SECTION: read
+	 *   outside it and an administrative lock landing in between is
+	 *   undone by this very write. */
+	cortina_ni_uni_port_glb_rmw(ni, port, clr, set, CA_NI_PORT_GLB_PWR_DWN_TX);
+
+	/* every link-up (incl. each boot-time bounce): idempotently
+	 * re-arm the RX chain + run one GPHY fault-latch check (the
+	 * nondeterministic zero-RX wedge latches across a bounce) */
+	cortina_ni_rx_link_up(ni);
+}
+
 static void cortina_ni_tx_adjust_link(struct net_device *ndev)
 {
 	struct cortina_ni *ni = *(struct cortina_ni **)netdev_priv(ndev);
 	struct phy_device *phydev = ndev->phydev;
-	u32 clr = 0, set = 0;
 
 	if (phydev->link) {
-		/* MAC autosync tracks the PHY in HW; mirror speed/duplex in
-		 * the port config bits like stock does (bit0: 1 = 10M) */
-		if (phydev->speed == SPEED_10)
-			set |= CA_NI_PORT_GLB_SPEED_10M;
-		else
-			clr |= CA_NI_PORT_GLB_SPEED_10M;
-		if (phydev->duplex == DUPLEX_HALF)
-			set |= CA_NI_PORT_GLB_HALF_DUPLEX;
-		else
-			clr |= CA_NI_PORT_GLB_HALF_DUPLEX;
-		/* ...but never power TX back up on a UNI the OLT has locked.
-		 * ★ THE DECISION AND THE WRITE ARE ONE CRITICAL SECTION: read
-		 *   outside it and an administrative lock landing in between is
-		 *   undone by this very write. */
-		cortina_ni_uni_port_glb_rmw(ni, CA_NI_TX_PORT, clr, set,
-					    CA_NI_PORT_GLB_PWR_DWN_TX);
-
-		/* every link-up (incl. each boot-time bounce): idempotently
-		 * re-arm the RX chain + run one GPHY fault-latch check (the
-		 * nondeterministic zero-RX wedge latches across a bounce) */
-		cortina_ni_rx_link_up(ni);
-
+		cortina_ni_link_mirror(ni, CA_NI_TX_PORT, phydev);
 		netif_wake_queue(ndev);
 		if (!ni->tx->announced) {
 			ni->tx->announced = true;
@@ -1113,6 +1127,13 @@ static int cortina_ni_open(struct net_device *ndev)
 	struct cortina_ni *ni = *(struct cortina_ni **)netdev_priv(ndev);
 	struct phy_device *phydev;
 	int ret;
+
+	if (eth_ports_any(&ni->ports)) {
+		/* each socket netdev owns its PHY (eth_port_netdev.h): eth0 is the CPU port alone */
+		cortina_ni_rx_open(ni);
+		netif_start_queue(ndev);
+		return 0;
+	}
 
 	/* PHY @ addr 1 drives port 0; U-Boot left it linked - no reset */
 	phydev = phy_find_first(ni->mii);
@@ -1348,6 +1369,28 @@ int cortina_ni_tx_probe(struct cortina_ni *ni)
 	/* ⚠ NOTHING IS REGISTERED OR PUBLISHED HERE. This is the ...
 	 * dev/MEASURED-cortina-ni-tx.c.md sec 27. */
 	return 0;
+}
+
+static netdev_tx_t cortina_ni_port_xmit(struct sk_buff *skb, struct net_device *ndev, unsigned int port)
+{
+	return cortina_ni_xmit_ports(skb, ndev, BIT(port));
+}
+
+static void cortina_ni_port_link_up(void *owner, unsigned int port, const struct phy_device *phydev)
+{
+	cortina_ni_link_mirror(owner, port, phydev);
+}
+
+static const struct eth_port_ops cortina_ni_port_ops = {
+	.xmit		= cortina_ni_port_xmit,
+	.link_up	= cortina_ni_port_link_up,
+	.driver		= CA_NI_DRV_NAME,
+	.rx_queues	= ONU_RX_QUEUES,
+};
+
+int cortina_ni_ports_probe(struct cortina_ni *ni)
+{
+	return eth_ports_probe(ni->dev, &ni->ports, ni, ni->tx->netdev, &cortina_ni_port_ops);
 }
 
 int cortina_ni_tx_publish(struct cortina_ni *ni)

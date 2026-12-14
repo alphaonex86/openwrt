@@ -822,6 +822,7 @@ static noinline u32 cortina_ni_rx_chain_seg(struct cortina_ni *ni,
 			cortina_ni_rx_deliver(rx, skb, wan, true);
 			return rpa;
 		}
+		ndev = eth_port_rx_dev(&ni->ports, FIELD_GET(CA_NI_HDRA_W1_LSPID, ch->hdra_lo), ndev);
 		rx->frames++;
 		rx->bytes += flen;
 		ndev->stats.rx_packets++;
@@ -1102,6 +1103,7 @@ static u32 cortina_ni_rx_frame(struct cortina_ni *ni, unsigned int voq, u64 desc
 	if (unlikely(rx_frag_tap > 0))
 		cortina_ni_rx_frag_tap(ndev, buf, off, len, desc, pa,
 				       hdra_lo, skb->data);
+	ndev = eth_port_rx_dev(&ni->ports, FIELD_GET(CA_NI_HDRA_W1_LSPID, hdra_lo), ndev);
 	cortina_ni_rx_deliver(rx, skb, ndev, false);
 
 	rx->frames++;

@@ -1,0 +1,286 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* TIER: CORE */
+/* eth_port_netdev.h -- one netdev per front-panel socket behind a CPU port, declared in DT: a "ports" child of the
+ * MAC node holds port@<hardware port> { label; phy-handle | phy-mode = "10gbase-r"; }. The driver gives how a frame
+ * leaves through one port and what a GE link-up writes; its RX hands a frame to eth_port_rx_dev(<source port>).
+ * A socket rides the CPU port's rings: opening it opens the CPU port. */
+#ifndef _ETH_PORT_NETDEV_H
+#define _ETH_PORT_NETDEV_H
+
+#include <linux/etherdevice.h>
+#include <linux/ethtool.h>
+#include <linux/of.h>
+#include <linux/of_mdio.h>
+#include <linux/of_net.h>
+#include <linux/phy.h>
+#include <linux/eth_netdev_contract.h>
+
+#define ETH_PORT_SLOTS	8
+
+/* What a socket has none of its own: the ring, its watch and timeout belong to the CPU port. */
+#define ETH_PORT_ABSENT	(ETH_NO_ndo_tx_timeout | ETH_NO_get_pauseparam | ETH_NO_set_pauseparam | \
+			 ETH_NO_get_ringparam | ETH_NO_get_regs | ETH_NO_get_ethtool_stats | ETH_NO_rx_watch)
+
+struct eth_port_ops {
+	netdev_tx_t	(*xmit)(struct sk_buff *skb, struct net_device *ndev, unsigned int port);
+	void		(*link_up)(void *owner, unsigned int port, const struct phy_device *phydev);
+	const char	*driver;
+	unsigned int	rx_queues;
+};
+
+struct eth_port {
+	void			*owner;	/* first: a driver reading netdev_priv() as its context pointer still can */
+	const struct eth_port_ops *ops;
+	struct net_device	*cpu;
+	struct net_device	*ndev;
+	struct device_node	*phy_np;	/* GE: its PHY; NULL on an XFI port */
+	unsigned int		id;		/* hardware port: source port on RX, destination on TX */
+	bool			xge;
+	bool			registered;
+};
+
+struct eth_port_set {
+	struct eth_port		*port[ETH_PORT_SLOTS];
+	struct net_device	*rx_dev[ETH_PORT_SLOTS];	/* the RX view, published once registered */
+};
+
+static inline bool eth_ports_any(const struct eth_port_set *set)
+{
+	unsigned int id;
+
+	for (id = 0; id < ETH_PORT_SLOTS; id++)
+		if (set->port[id])
+			return true;
+	return false;
+}
+
+/* The socket netdev an RX frame belongs to, else the CPU port. */
+static inline struct net_device *eth_port_rx_dev(struct eth_port_set *set, unsigned int port, struct net_device *cpu)
+{
+	struct net_device *dev = port < ETH_PORT_SLOTS ? READ_ONCE(set->rx_dev[port]) : NULL;
+
+	return dev ?: cpu;
+}
+
+static inline netdev_tx_t eth_port_xmit(struct sk_buff *skb, struct net_device *ndev)
+{
+	struct eth_port *p = netdev_priv(ndev);
+
+	return p->ops->xmit(skb, ndev, p->id);
+}
+
+static inline void eth_port_adjust_link(struct net_device *ndev)
+{
+	struct eth_port *p = netdev_priv(ndev);
+
+	if (ndev->phydev->link)
+		p->ops->link_up(p->owner, p->id, ndev->phydev);
+	phy_print_status(ndev->phydev);
+}
+
+static inline int eth_port_open(struct net_device *ndev)
+{
+	struct eth_port *p = netdev_priv(ndev);
+	struct phy_device *phydev;
+	int ret;
+
+	if (!(p->cpu->flags & IFF_UP)) {
+		ret = dev_open(p->cpu, NULL);
+		if (ret) {
+			netdev_err(ndev, "CPU port %s does not open (%d)\n", p->cpu->name, ret);
+			return ret;
+		}
+	}
+	if (p->xge) {
+		/* no SerDes bring-up of our own yet: no carrier is claimed (pending.py: the real unit's SFP+ row) */
+		netdev_err(ndev, "XFI SerDes bring-up not implemented: carrier stays down\n");
+		netif_carrier_off(ndev);
+		netif_start_queue(ndev);
+		return 0;
+	}
+	phydev = of_phy_connect(ndev, p->phy_np, eth_port_adjust_link, 0, PHY_INTERFACE_MODE_INTERNAL);
+	if (!phydev) {
+		netdev_err(ndev, "cannot attach PHY %pOF\n", p->phy_np);
+		return -ENODEV;
+	}
+	phy_set_max_speed(phydev, SPEED_1000);
+	phy_disable_eee(phydev);
+	phy_start(phydev);
+	netif_start_queue(ndev);
+	return 0;
+}
+
+static inline int eth_port_stop(struct net_device *ndev)
+{
+	netif_stop_queue(ndev);
+	if (ndev->phydev) {
+		phy_stop(ndev->phydev);
+		phy_disconnect(ndev->phydev);
+	}
+	netif_carrier_off(ndev);
+	return 0;
+}
+
+static inline int eth_port_get_ksettings(struct net_device *ndev, struct ethtool_link_ksettings *cmd)
+{
+	struct eth_port *p = netdev_priv(ndev);
+	bool up = netif_carrier_ok(ndev);
+
+	if (!p->xge) {
+		if (!ndev->phydev)
+			return -ENODEV;
+		phy_ethtool_ksettings_get(ndev->phydev, cmd);
+		return 0;
+	}
+	ethtool_link_ksettings_zero_link_mode(cmd, supported);
+	ethtool_link_ksettings_add_link_mode(cmd, supported, 10000baseSR_Full);
+	ethtool_link_ksettings_add_link_mode(cmd, supported, FIBRE);
+	linkmode_copy(cmd->link_modes.advertising, cmd->link_modes.supported);
+	cmd->base.port = PORT_FIBRE;
+	cmd->base.autoneg = AUTONEG_DISABLE;
+	cmd->base.speed = up ? SPEED_10000 : SPEED_UNKNOWN;
+	cmd->base.duplex = up ? DUPLEX_FULL : DUPLEX_UNKNOWN;
+	return 0;
+}
+
+static inline int eth_port_set_ksettings(struct net_device *ndev, const struct ethtool_link_ksettings *cmd)
+{
+	struct eth_port *p = netdev_priv(ndev);
+
+	if (p->xge)
+		return -EOPNOTSUPP;	/* fixed 10G XFI */
+	if (!ndev->phydev)
+		return -ENODEV;
+	return phy_ethtool_set_link_ksettings(ndev, cmd);
+}
+
+static inline void eth_port_drvinfo(struct net_device *ndev, struct ethtool_drvinfo *info)
+{
+	struct eth_port *p = netdev_priv(ndev);
+
+	strscpy(info->driver, p->ops->driver, sizeof(info->driver));
+	strscpy(info->bus_info, dev_name(ndev->dev.parent), sizeof(info->bus_info));
+}
+
+/* The tables live in the one function that hands them out: only the translation unit calling it holds a copy. */
+static inline void eth_port_set_ops(struct net_device *ndev)
+{
+	static const struct net_device_ops ndo = {
+		.ndo_open		= eth_port_open,
+		.ndo_stop		= eth_port_stop,
+		.ndo_start_xmit		= eth_port_xmit,
+		.ndo_validate_addr	= eth_validate_addr,
+		.ndo_set_mac_address	= eth_mac_addr,
+	};
+	static const struct ethtool_ops eto = {
+		.get_drvinfo		= eth_port_drvinfo,
+		.get_link		= ethtool_op_get_link,
+		.get_link_ksettings	= eth_port_get_ksettings,
+		.set_link_ksettings	= eth_port_set_ksettings,
+	};
+
+	ndev->netdev_ops = &ndo;
+	ndev->ethtool_ops = &eto;
+}
+
+/* Allocate the sockets the DT declares under @dev's "ports" (none: nothing, 0). Freed with @dev (devm). */
+static inline int eth_ports_probe(struct device *dev, struct eth_port_set *set, void *owner, struct net_device *cpu,
+				  const struct eth_port_ops *ops)
+{
+	struct device_node *ports = of_get_child_by_name(dev->of_node, "ports");
+	int ret = 0;
+
+	if (!ports)
+		return 0;
+	for_each_available_child_of_node_scoped(ports, np) {
+		struct net_device *ndev;
+		struct eth_port *p;
+		phy_interface_t mode;
+		const char *label;
+		u32 id;
+
+		if (of_property_read_u32(np, "reg", &id) || id >= ETH_PORT_SLOTS || set->port[id] ||
+		    of_property_read_string(np, "label", &label)) {
+			ret = dev_err_probe(dev, -EINVAL, "%pOF: bad reg or label\n", np);
+			break;
+		}
+		ndev = devm_alloc_etherdev_mqs(dev, sizeof(*p), 1, ops->rx_queues);
+		if (!ndev) {
+			ret = -ENOMEM;
+			break;
+		}
+		SET_NETDEV_DEV(ndev, dev);
+		strscpy(ndev->name, label, IFNAMSIZ);
+		eth_port_set_ops(ndev);
+		p = netdev_priv(ndev);
+		*p = (struct eth_port){ .owner = owner, .ops = ops, .cpu = cpu, .ndev = ndev, .id = id };
+		p->xge = !of_get_phy_mode(np, &mode) && mode == PHY_INTERFACE_MODE_10GBASER;
+		p->phy_np = of_parse_phandle(np, "phy-handle", 0);
+		set->port[id] = p;
+		if (!p->xge && !p->phy_np) {
+			ret = dev_err_probe(dev, -EINVAL, "%pOF: neither phy-handle nor 10gbase-r\n", np);
+			break;
+		}
+	}
+	of_node_put(ports);
+	return ret;
+}
+
+/* Register every socket (the CPU port registered first: they take its address). */
+static inline int eth_ports_publish(struct device *dev, struct eth_port_set *set)
+{
+	unsigned int id;
+	int ret;
+
+	for (id = 0; id < ETH_PORT_SLOTS; id++) {
+		struct eth_port *p = set->port[id];
+
+		if (!p)
+			continue;
+		eth_hw_addr_set(p->ndev, p->cpu->dev_addr);
+		netif_carrier_off(p->ndev);
+		ret = eth_register_netdev(p->ndev, NULL, ETH_PORT_ABSENT);
+		if (ret)
+			return dev_err_probe(dev, ret, "port %u: register_netdev failed\n", id);
+		p->registered = true;
+		WRITE_ONCE(set->rx_dev[id], p->ndev);
+		dev_info(dev, "port %u: %s (%s)\n", id, p->ndev->name, p->xge ? "XFI 10G" : "GE PHY");
+	}
+	return 0;
+}
+
+/* Before the CPU port and its rings go: no RX reader left, then every socket unregistered. */
+static inline void eth_ports_withdraw(struct eth_port_set *set)
+{
+	unsigned int id;
+
+	for (id = 0; id < ETH_PORT_SLOTS; id++)
+		WRITE_ONCE(set->rx_dev[id], NULL);
+	synchronize_net();
+	for (id = 0; id < ETH_PORT_SLOTS; id++) {
+		struct eth_port *p = set->port[id];
+
+		if (!p)
+			continue;
+		if (p->registered)
+			unregister_netdev(p->ndev);
+		p->registered = false;
+		of_node_put(p->phy_np);
+		p->phy_np = NULL;
+	}
+}
+
+/* The shared TX ring freed descriptors: wake the sockets it stopped. */
+static inline void eth_ports_wake(struct eth_port_set *set)
+{
+	unsigned int id;
+
+	for (id = 0; id < ETH_PORT_SLOTS; id++) {
+		struct net_device *ndev = READ_ONCE(set->rx_dev[id]);
+
+		if (ndev && netif_queue_stopped(ndev))
+			netif_wake_queue(ndev);
+	}
+}
+
+#endif /* _ETH_PORT_NETDEV_H */

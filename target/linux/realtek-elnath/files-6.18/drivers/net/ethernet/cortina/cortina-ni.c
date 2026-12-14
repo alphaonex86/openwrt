@@ -1074,6 +1074,7 @@ static void cortina_ni_teardown(void *data)
 {
 	struct cortina_ni *ni = data;
 
+	eth_ports_withdraw(&ni->ports);		/* the sockets ride eth0's rings */
 	cortina_ni_rx_unpublish();		/* no new reader of this ni     */
 	cortina_ni_tx_withdraw(ni);		/* PON entry, then the netdev   */
 	cortina_ni_flowoffload_quiesce();	/* the self-requeuing sweep     */
@@ -1133,6 +1134,10 @@ static int cortina_ni_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	ret = cortina_ni_ports_probe(ni);
+	if (ret)
+		return ret;
+
 	ret = cortina_ni_rx_probe(ni);
 	if (ret)
 		return ret;
@@ -1155,6 +1160,10 @@ static int cortina_ni_probe(struct platform_device *pdev)
 		return ret;
 
 	ret = cortina_ni_tx_publish(ni);
+	if (ret)
+		return ret;
+
+	ret = eth_ports_publish(dev, &ni->ports);
 	if (ret)
 		return ret;
 

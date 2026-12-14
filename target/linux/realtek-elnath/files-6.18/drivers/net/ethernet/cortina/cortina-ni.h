@@ -16,6 +16,7 @@
 #include <linux/workqueue.h>
 
 #include "cortina-ni-regs.h"
+#include "eth_port_netdev.h"
 #include "eth_rx_geom.h"	/* the one RX frame geometry, chains included */
 
 /* platform driver name; also what `ethtool -i` reports */
@@ -335,6 +336,7 @@ struct cortina_ni {
 	bool			gphy_patched[CA_NI_GPHY_COUNT];
 	struct cortina_ni_tx	*tx;
 	struct cortina_ni_rx	*rx;
+	struct eth_port_set	ports;	/* front-panel socket netdevs, by NI port (eth_port_netdev.h) */
 	/* NI_HV read-and-clear counter totals - see cortina_ni_nihv_sample().
 	 * The lock is what makes "one reader" true when two files are cat'ed
 	 * at the same moment: the sample and the fold are one critical section,
@@ -372,6 +374,8 @@ netdev_tx_t cortina_ni_pon_data_tx(struct sk_buff *skb,
 				   struct net_device *ndev);
 
 int cortina_ni_tx_probe(struct cortina_ni *ni);
+/* The front-panel sockets the DT declares, as netdevs riding eth0 (allocated after eth0). */
+int cortina_ni_ports_probe(struct cortina_ni *ni);
 /*
  * Close the PON TX entry and take the netdev down WHILE the rx and l3e
  * contexts still exist. See cortina_ni_teardown() for why the order matters.

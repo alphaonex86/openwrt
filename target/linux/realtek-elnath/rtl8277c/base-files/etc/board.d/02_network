@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# The OLT's management port (lan): its first Ethernet. 03_olt_bridge then leaves it out of the PON bridge.
+# The OLT's management LAN: its front-panel sockets (cortina-ni socket netdevs), bridged.
 
 . /lib/functions/uci-defaults.sh
 
@@ -8,7 +8,7 @@ board_config_update
 
 case "$(board_name)" in
 hsgq,g01)
-	ucidef_set_interface_lan eth0
+	ucidef_set_interface_lan "ge1 ge2 ge3 ge4 xge1"
 	;;
 esac
 

@@ -2969,6 +2969,15 @@ static int cortina_ni_rx_steer_init(struct cortina_ni *ni)
 					"PLE dft-fwd (PON lspid %u type %d) failed (%d): downstream broadcast (an ARP request for our WAN address, a broadcast DHCP OFFER) will be DROPPED instead of trapped to the CPU\n",
 					CA_NI_LSPID_PON, type, ret);
 		}
+#ifdef CONFIG_CORTINA_NI_RTL8277C
+		for (type = 0; type < CA_NI_PLE_TYPE_COUNT; type++)
+			if (type != CA_XFI_PLE_TYPE_UUC) {
+				ret = cortina_ni_rx_ple_dft_fwd(ni, CA_XFI_LSPID, type);
+				if (ret)
+					dev_err(ni->dev, "PLE dft-fwd (XFI lspid %u type %d) failed (%d): its lookup misses are dropped\n",
+						CA_XFI_LSPID, type, ret);
+			}
+#endif
 		ret = 0;
 	}
 

@@ -149,7 +149,8 @@ list)
 		'"port_set": { "port": "", "key": "", "value": "" }, "autofind": { "port": "" },' \
 		'"onu_add": { "port": "", "sn": "", "vlan": 0, "name": "", "nap": "" },' \
 		'"onu_set": { "port": "", "sn": "", "vlan": 0, "name": "", "nap": "" }, "onu_delete": { "port": "", "sn": "" },' \
-		'"onu_wifi_set": { "port": "", "sn": "", "band": 0, "ssid": "", "key": "", "enabled": true } }'
+		'"onu_wifi_set": { "port": "", "sn": "", "band": 0, "ssid": "", "key": "", "enabled": true },' \
+		'"onu_reboot": { "port": "", "sn": "" }, "onu_activate": { "port": "", "sn": "", "active": true } }'
 	;;
 call)
 	read -r input
@@ -307,6 +308,37 @@ call)
 			else
 				olt_uci_keep "$section" onu "wifi${band}_ssid=$ssid" "wifi${band}_enabled=$enabled"
 			fi && json_add_boolean ok 1 || json_add_string error "WiFi of $sn applied, but not saved"
+		fi
+		json_dump
+		;;
+	onu_reboot)
+		# an OMCI Reboot of the online ONU; nothing kept: it ranges again and is provisioned once more
+		json_get_var sn sn
+		json_init
+		case "$sn" in
+		''|*[!A-Za-z0-9]*) json_add_string error "sn: letters and digits only" ;;
+		*) if err=$(olt_onu_cmd reboot "$sn" 2>&1); then json_add_boolean ok 1; else json_add_string error "$err"; fi ;;
+		esac
+		json_dump
+		;;
+	onu_activate)
+		# active false: an added ONU held in O7 by Disable_Serial_Number (no service) until active true; kept as UCI
+		# olt.onu_<SN>.disabled for the next boot (/etc/init.d/olt-port)
+		json_get_var sn sn
+		json_get_var active active
+		json_init
+		err=
+		case "$sn" in ''|*[!A-Za-z0-9]*) err="sn: letters and digits only" ;; esac
+		[ -z "$err" ] && ! uci -q get "olt.onu_$sn" >/dev/null && err="add $sn first: its state is kept with it"
+		case "$active" in 0|false) verb=disable ;; *) verb=enable ;; esac
+		if [ -z "$err" ] && err=$(olt_onu_cmd "$verb" "$sn" 2>&1); then
+			if [ "$verb" = disable ]; then
+				olt_uci_keep "olt.onu_$sn" onu disabled=1
+			else
+				olt_uci_drop "olt.onu_$sn" disabled
+			fi && json_add_boolean ok 1 || json_add_string error "$sn ${verb}d, but not saved in /etc/config/olt"
+		else
+			json_add_string error "$err"
 		fi
 		json_dump
 		;;

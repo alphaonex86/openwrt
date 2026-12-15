@@ -154,8 +154,22 @@ olt_wifi_key() {
 	[ -r "$OLT_WIFI_KEYS" ] && sed -n "s/^$1 $2 //p" "$OLT_WIFI_KEYS"
 }
 
-# olt_onu_delete <sn>: withdraws the serial's authorization; it falls back to the autofind table
+# olt_onu_cmd <reboot|disable|enable> <sn>: an OMCI Reboot of the online ONU, or Disable_Serial_Number holding it in
+# O7 (disable) until enable; refused: non-zero, why on stderr
+olt_onu_cmd() {
+	echo "$1 $2" 2>/dev/null > "$OLT_TABLE" || {
+		case "$1" in
+		reboot) echo "reboot $2: refused by the PON MAC (a serial it never heard, or an ONU not online)" >&2 ;;
+		*) echo "$1 $2: refused by the PON MAC (a serial it never heard)" >&2 ;;
+		esac
+		return 1
+	}
+}
+
+# olt_onu_delete <sn>: withdraws the serial's authorization (a disabled one enabled first); it falls back to the
+# autofind table
 olt_onu_delete() {
+	olt_onu_cmd enable "$1" 2>/dev/null
 	echo "delete $1" 2>/dev/null > "$OLT_TABLE" || {
 		echo "delete $1: the PON MAC never heard this serial" >&2
 		return 1

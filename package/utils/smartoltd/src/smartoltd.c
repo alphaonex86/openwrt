@@ -150,6 +150,7 @@ static struct {
 } olt;
 
 static const char *onus_cmd = "ubus call olt onus";
+static const char *olt_call = "ubus call olt";	/* + method + JSON: the OLT's ONU actions (OLT-MANAGEMENT.md) */
 static const char *startup_path;
 static time_t onus_read_at;
 static int onus_cache_s = 2;
@@ -409,13 +410,43 @@ static void load_identity(const char *path)
 
 /* The OLT's ONU table as the C320's ONUs on its first PON port; an ONU keeps what the CLI gave it
  * (type, name, description) and, while online, the time it came online. -> 0, or -1 (logged). */
-static int read_onus(void)
+/* What the OLT measured on one ONU (OLT-MANAGEMENT.md); a field it did not give stays unmeasured. */
+static void table_word(json_object *r, const char *key, char **dst)
 {
-	FILE *p = popen(onus_cmd, "r");
-	if (!p) {
-		syslog(LOG_ERR, "reading the ONU table (%s): %s", onus_cmd, strerror(errno));
-		return -1;
-	}
+	json_object *v;
+	if (json_object_object_get_ex(r, key, &v))
+		set_str(dst, json_object_get_string(v));
+}
+
+static void table_power(json_object *r, const char *key, double *dst)
+{
+	json_object *v;
+	if (json_object_object_get_ex(r, key, &v))
+		*dst = json_object_get_double(v);
+}
+
+static void table_fields(struct onu *o, json_object *r, int up, double now)
+{
+	json_object *v;
+	table_word(r, "vendor", &o->vendor);
+	table_word(r, "version", &o->version);
+	table_word(r, "equipment_id", &o->equipment_id);
+	table_power(r, "olt_rx_dbm", &o->olt_rx_dbm);
+	table_power(r, "onu_tx_dbm", &o->onu_tx_dbm);
+	table_power(r, "onu_rx_dbm", &o->onu_rx_dbm);
+	if (json_object_object_get_ex(r, "distance_m", &v))
+		o->distance_m = json_object_get_int(v);
+	if (up && json_object_object_get_ex(r, "uptime_s", &v) && json_object_get_int(v) > 0)
+		o->online_since = (time_t)now - json_object_get_int(v);
+}
+
+/* a shell command's output parsed as JSON (NULL: not JSON), its exit status in *rc (-1: it could not start, errno) */
+static json_object *command_json(const char *cmd, int *rc)
+{
+	FILE *p = popen(cmd, "r");
+	*rc = -1;
+	if (!p)
+		return NULL;
 	char *text = NULL;
 	size_t len = 0, got;
 	char chunk[4096];
@@ -424,9 +455,42 @@ static int read_onus(void)
 		memcpy(text + len, chunk, got);
 		len += got;
 	}
-	int rc = pclose(p);
-	json_object *t = text ? (text[len] = 0, json_tokener_parse(text)) : NULL, *rows, *err;
+	*rc = pclose(p);
+	json_object *t = text ? (text[len] = 0, json_tokener_parse(text)) : NULL;
 	free(text);
+	return t;
+}
+
+/* <method> {"sn": <sn>} of the OLT -> NULL done, else why (in @why) */
+static const char *olt_onu_action(const char *method, const char *sn, char *why, size_t size)
+{
+	for (const char *c = sn; *c; c++)
+		if (!isalnum((unsigned char)*c)) {
+			snprintf(why, size, "serial %s: letters and digits only", sn);
+			return why;
+		}
+	char cmd[512];
+	int rc;
+	snprintf(cmd, sizeof(cmd), "%s %s '{\"sn\":\"%s\"}'", olt_call, method, sn);
+	json_object *t = command_json(cmd, &rc), *v;
+	if (rc == 0 && t && json_object_object_get_ex(t, "ok", &v) && json_object_get_boolean(v))
+		why = NULL;
+	else if (t && json_object_object_get_ex(t, "error", &v))
+		snprintf(why, size, "%s", json_object_get_string(v));
+	else
+		snprintf(why, size, "olt %s: %s", method, rc == -1 ? strerror(errno) : "no answer");
+	json_object_put(t);
+	return why;
+}
+
+static int read_onus(void)
+{
+	int rc;
+	json_object *t = command_json(onus_cmd, &rc), *rows, *err;
+	if (rc == -1) {
+		syslog(LOG_ERR, "reading the ONU table (%s): %s", onus_cmd, strerror(errno));
+		return -1;
+	}
 	if (rc != 0 || !t || json_object_object_get_ex(t, "error", &err) ||
 	    !json_object_object_get_ex(t, "onus", &rows) || !json_object_is_type(rows, json_type_array)) {
 		syslog(LOG_ERR, "reading the ONU table (%s): exit %d, %s", onus_cmd, rc,
@@ -460,6 +524,7 @@ static int read_onus(void)
 				if (up && before[b].phase == WORKING)
 					o->online_since = before[b].online_since;
 			}
+		table_fields(o, r, up, now);
 	}
 	for (int b = 0; b < nbefore; b++)
 		onu_free(&before[b]);
@@ -858,16 +923,26 @@ static void do_onu_description(struct session *s, struct args *a, struct strv *o
 	replace_line(s, "description ", line);
 }
 
+/* the OLT's OMCI Reboot of the ONU; done: no output, as the C320 */
 static void do_onu_reboot(struct session *s, struct args *a, struct strv *out)
 {
-	(void)a; (void)out;
-	syslog(LOG_NOTICE, "onu reboot asked for %s: not wired to the OLT yet", s->stack[s->depth - 1].ctx);
+	(void)a;
+	const char *iface = s->stack[s->depth - 1].ctx;
+	struct onu *o = onu_by_iface(iface);
+	char why[256];
+	const char *err = o ? olt_onu_action("onu_reboot", o->sn, why, sizeof(why)) : "no ONU is configured there";
+	if (err) {
+		syslog(LOG_ERR, "onu reboot of %s refused: %s", iface, err);
+		sv_pushf(out, "%%Error: %s", err);
+	}
 }
 
+/* G.988 has no factory reset message: refused, never pretended */
 static void do_onu_restore(struct session *s, struct args *a, struct strv *out)
 {
-	(void)a; (void)out;
-	syslog(LOG_NOTICE, "onu restore factory asked for %s: not wired to the OLT yet", s->stack[s->depth - 1].ctx);
+	(void)a;
+	syslog(LOG_ERR, "onu restore factory of %s refused: no OMCI factory reset", s->stack[s->depth - 1].ctx);
+	sv_push(out, "%Error: restore factory is not available: OMCI has no factory reset");
 }
 
 static long long or0(long long v) { return v < 0 ? 0 : v; }
@@ -2348,7 +2423,7 @@ static int bound_socket(const char *ip, int port, int type)
 static void usage(void)
 {
 	die("usage: smartoltd --bind IP --identity FILE --state DIR [--telnet-port 2333] [--snmp-port 2161]\n"
-	    "                 [--onus-cmd 'ubus call olt onus'] [--onus-cache 2] [--foreground]");
+	    "                 [--onus-cmd 'ubus call olt onus'] [--olt-call 'ubus call olt'] [--onus-cache 2] [--foreground]");
 }
 
 int main(int argc, char **argv)
@@ -2368,6 +2443,7 @@ int main(int argc, char **argv)
 		else if (!strcmp(k, "--identity")) identity = v;
 		else if (!strcmp(k, "--state")) state = v;
 		else if (!strcmp(k, "--onus-cmd")) onus_cmd = v;
+		else if (!strcmp(k, "--olt-call")) olt_call = v;
 		else if (!strcmp(k, "--onus-cache")) onus_cache_s = atoi(v);
 		else if (!strcmp(k, "--telnet-port")) telnet_port = atoi(v);
 		else if (!strcmp(k, "--snmp-port")) snmp_port = atoi(v);

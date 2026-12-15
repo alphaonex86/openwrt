@@ -14,6 +14,8 @@ var callPortSet = rpc.declare({ object: 'olt', method: 'port_set', params: [ 'po
 var callAutofind = rpc.declare({ object: 'olt', method: 'autofind' });
 var callOnuAdd = rpc.declare({ object: 'olt', method: 'onu_add', params: [ 'sn', 'vlan', 'name', 'nap' ] });
 var callOnuDelete = rpc.declare({ object: 'olt', method: 'onu_delete', params: [ 'sn' ] });
+var callOnuReboot = rpc.declare({ object: 'olt', method: 'onu_reboot', params: [ 'sn' ] });
+var callOnuActivate = rpc.declare({ object: 'olt', method: 'onu_activate', params: [ 'sn', 'active' ] });
 var callOnuWifiSet = rpc.declare({ object: 'olt', method: 'onu_wifi_set', params: [ 'sn', 'band', 'ssid', 'key', 'enabled' ] });
 
 /* the PON port settings (OLT-MANAGEMENT.md): key, label, the values offered as [ value, label ] */
@@ -231,6 +233,9 @@ function showOnu(port, id) {
 			tabs,
 			E('div', { 'class': 'right' }, [
 				E('button', { 'class': 'btn cbi-button-action', 'click': function() { editOnu(onu); } }, _('Edit')),
+				E('button', { 'class': 'btn cbi-button-action', 'click': function() { rebootOnu(onu.sn); } }, _('Reboot')),
+				E('button', { 'class': 'btn cbi-button-action', 'click': function() { activateOnu(onu.sn, onu.link == 'disabled'); } },
+					onu.link == 'disabled' ? _('Enable') : _('Disable')),
 				E('button', { 'class': 'btn cbi-button-remove', 'click': function() { deleteOnu(onu.sn); } }, _('Delete')),
 				E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Close'))
 			])
@@ -263,6 +268,17 @@ function editOnu(onu) {
 			callOnuAdd(onu.sn, v('vlan') === '' ? null : +v('vlan'), v('name'), v('nap')).then(notify);
 		} }, _('Save'))
 	]) ]);
+}
+
+function rebootOnu(sn) {
+	if (confirm(_('Reboot %s? Its customers lose service until it is back online.').format(sn)))
+		callOnuReboot(sn).then(notify);
+}
+
+/* disable holds the ONU off the PON (O7) until enabled; kept across a reboot of the OLT */
+function activateOnu(sn, active) {
+	if (active || confirm(_('Disable %s? It stays off the PON until enabled.').format(sn)))
+		callOnuActivate(sn, active).then(notify);
 }
 
 function deleteOnu(sn) {

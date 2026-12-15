@@ -10,7 +10,7 @@
 #include "gpon_olt_omci.h"
 
 enum { SUB_NONE, SUB_UPLOAD, SUB_ALARMS, SUB_READBACK, SUB_TABLE };
-enum { LOCAL_PLAN = 1, LOCAL_GRAPH, LOCAL_ACS_DONE, LOCAL_ONLINE, LOCAL_WIFI_DONE };
+enum { LOCAL_PLAN = 1, LOCAL_GRAPH, LOCAL_ACS_DONE, LOCAL_ONLINE, LOCAL_WIFI_DONE, LOCAL_REBOOT_DONE };
 
 #define F_MDS		0x01	/* a success moves MIB data sync */
 #define F_READBACK	0x02	/* a Set is read back by Get */
@@ -235,6 +235,11 @@ static void fault(struct gpon_olt_omci *o, u8 why, u8 attr, u32 want, u32 got)
 		o->acs_fail = f;
 		while (o->cur < o->nsteps && (o->step[o->cur].flags & F_ACS))
 			o->cur++;
+		return;
+	}
+	if (s->mt == OMCI_MT_REBOOT) {	/* refused or unanswered: the ONU stays in service */
+		o->reboot = GPON_OLT_CHECK_FAIL;
+		o->cur = o->nsteps;
 		return;
 	}
 	if (s->flags & F_WIFI) {
@@ -627,6 +632,15 @@ void gpon_olt_omci_wifi(struct gpon_olt_omci *o, unsigned int band, const struct
 	o->prof.wifi[band] = *w;
 	o->wifi = GPON_OLT_CHECK_NONE;
 	o->wifi_due = true;
+}
+
+bool gpon_olt_omci_reboot(struct gpon_olt_omci *o)
+{
+	if (!o->online)
+		return false;
+	o->reboot = GPON_OLT_CHECK_NONE;
+	o->reboot_due = true;
+	return true;
 }
 
 static void plan_service(struct gpon_olt_omci *o)
@@ -1180,6 +1194,9 @@ static void run_local(struct gpon_olt_omci *o, const struct gpon_olt_step *s,
 	case LOCAL_WIFI_DONE:
 		o->wifi = GPON_OLT_CHECK_PASS;
 		break;
+	case LOCAL_REBOOT_DONE:
+		o->reboot = GPON_OLT_CHECK_PASS;
+		break;
 	case LOCAL_ONLINE:
 		o->online = true;
 		o->phase = GPON_OLT_PH_ONLINE;
@@ -1259,6 +1276,10 @@ void gpon_olt_omci_start(struct gpon_olt_omci *o, u32 now_ms)
 	o->wifi = GPON_OLT_CHECK_NONE;
 	o->wifi_fail = none;
 	o->wifi_due = true;	/* every provisioning sends the profile's WiFi again */
+	if (o->reboot_due) {	/* the link fell before it was sent */
+		o->reboot_due = false;
+		o->reboot = GPON_OLT_CHECK_FAIL;
+	}
 	o->alarm_resync = false;
 	add(o, GPON_OLT_PH_RESET, OMCI_MT_MIB_RESET, OMCI_ME_ONU_DATA, 0, 0);
 	get(o, GPON_OLT_PH_IDENTITY, OMCI_ME_ONU_G, 0,
@@ -1347,6 +1368,12 @@ void gpon_olt_omci_tick(struct gpon_olt_omci *o, u32 now_ms)
 		get(o, GPON_OLT_PH_ONLINE, OMCI_ME_ONU_DATA, 0, OMCI_ATTR_BIT(1),
 		    F_AUDIT);
 		local(o, GPON_OLT_PH_ONLINE, LOCAL_ONLINE, 0);
+	} else if (o->online && !o->pending && o->cur >= o->nsteps && o->reboot_due) {
+		o->reboot_due = false;
+		o->nsteps = 0;
+		o->cur = 0;
+		add(o, GPON_OLT_PH_ONLINE, OMCI_MT_REBOOT, OMCI_ME_ONU_G, 0, 0)->blen = 1;	/* type 0: unconditional */
+		local(o, GPON_OLT_PH_ONLINE, LOCAL_REBOOT_DONE, 0);
 	} else if (o->online && !o->pending && o->cur >= o->nsteps && o->wifi_due) {
 		o->wifi_due = false;
 		o->nsteps = 0;

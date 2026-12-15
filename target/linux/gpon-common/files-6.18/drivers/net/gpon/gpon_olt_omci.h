@@ -197,6 +197,8 @@ struct gpon_olt_omci {
 	u8 wifi;		/* enum gpon_olt_check */
 	bool wifi_due;		/* the profile's WiFi is sent once the ONU is online */
 	struct gpon_olt_fail wifi_fail;
+	u8 reboot;		/* enum gpon_olt_check: the last OMCI Reboot asked */
+	bool reboot_due;	/* asked, sent once the ONU is online and idle */
 
 	struct gpon_olt_alarm alarm[GPON_OLT_ALARMS];
 	u8 nalarm;
@@ -243,6 +245,8 @@ int gpon_olt_omci_anig(const struct gpon_olt_omci *o);
 
 /* Set band @band's WiFi in the profile; an online ONU gets it at its next tick. */
 void gpon_olt_omci_wifi(struct gpon_olt_omci *o, unsigned int band, const struct gpon_olt_wifi *w);
+/* An OMCI Reboot (ONU-G, unconditional) to an online ONU; not online: false, nothing asked */
+bool gpon_olt_omci_reboot(struct gpon_olt_omci *o);
 
 const char *gpon_olt_phase_name(unsigned int phase);
 const char *gpon_olt_why_name(unsigned int why);

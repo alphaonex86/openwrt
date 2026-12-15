@@ -335,6 +335,26 @@ static int wifi_command(struct gpon_olt_port *port, char *p, u32 now_ms)
 	return 0;
 }
 
+/* "reboot <SN>": an OMCI Reboot to the online ONU; "disable|enable <SN>": Disable_Serial_Number holds it in O7, or
+ * lets it range again; a serial already in that state is left as it is */
+static int onu_command(struct gpon_olt_port *port, const char *verb, const u8 sn[8], u32 now_ms)
+{
+	int slot = slot_of_sn(port, sn);
+	bool off = !strcmp(verb, "disable");
+
+	if (slot < 0)
+		return slot;
+	if (!strcmp(verb, "reboot")) {
+		if (!gpon_olt_omci_reboot(&port->eng[slot]))
+			return -ENOTCONN;
+		gpon_olt_omci_tick(&port->eng[slot], now_ms);	/* sent now when the engine is idle */
+		return 0;
+	}
+	if (off == (port->pon.onu[slot].state == GPON_OLT_LINK_DISABLED))
+		return 0;
+	return gpon_olt_pon_disable_sn(&port->pon, sn, off, now_ms) < 0 ? -ENOSPC : 0;
+}
+
 int gpon_olt_port_command(struct gpon_olt_port *port, const char *line, size_t len, u32 now_ms)
 {
 	char buf[GPON_OLT_COMMAND_LEN], *w[3];
@@ -359,6 +379,8 @@ int gpon_olt_port_command(struct gpon_olt_port *port, const char *line, size_t l
 	}
 	if (n == 2 && !strcmp(w[0], "delete"))
 		return gpon_sn_parse(w[1], sn) ? -EINVAL : gpon_olt_port_delete(port, sn, now_ms);
+	if (n == 2 && (!strcmp(w[0], "reboot") || !strcmp(w[0], "disable") || !strcmp(w[0], "enable")))
+		return gpon_sn_parse(w[1], sn) ? -EINVAL : onu_command(port, w[0], sn, now_ms);
 	return -EINVAL;
 }
 
@@ -538,7 +560,7 @@ int gpon_olt_port_show(const struct gpon_olt_port *port, unsigned int slot, u32 
 	return scnprintf(buf, size, "onu %u sn %s link %s down %s phase %s online %d gem %u alloc %u omci tx %u rx %u fail %s"
 			 " vlan %u up_s %u last_down %s down_s %d ups %u losses %u rtd %u eqd %u distance_m %u"
 			 " vendor %s version %s equipment_id %s onu_rx_dbm %s onu_tx_dbm %s olt_rx_dbm %s"
-			 " sw_active %s sw_standby %s sw_committed %s omcc_version %s\n",
+			 " sw_active %s sw_standby %s sw_committed %s omcc_version %s reboot %s\n",
 			 gpon_olt_onu_id(slot), sn, gpon_olt_link_name(r->state),
 			 r->state != GPON_OLT_LINK_UP && r->down ? gpon_olt_down_name(r->down) : "-", gpon_olt_phase_name(e->phase),
 			 e->online, e->prof.gem_port, e->prof.alloc_id, e->tx, e->rx,
@@ -551,7 +573,8 @@ int gpon_olt_port_show(const struct gpon_olt_port *port, unsigned int slot, u32 
 			 mib_word(e, OMCI_ME_ONU_G, 0, 2, version, sizeof(version)),
 			 mib_word(e, OMCI_ME_ONU2_G, 0, 1, eqid, sizeof(eqid)), anig_dbm(e, 10, onu_rx), anig_dbm(e, 14, onu_tx),
 			 dbm_word(r->olt_rx_valid, r->olt_rx_cdbm, olt_rx), sw_active, sw_standby,
-			 committed < 0 || active < 0 ? "-" : committed == active ? "active" : "standby", onu2g_hex(e, 2, omcc));
+			 committed < 0 || active < 0 ? "-" : committed == active ? "active" : "standby", onu2g_hex(e, 2, omcc),
+			 gpon_olt_check_name(e->reboot));
 }
 
 static int mib_byte(const struct gpon_olt_omci *e, u16 inst, u8 attr)

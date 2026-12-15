@@ -21,7 +21,9 @@
 					"onu_add",
 					"onu_set",
 					"onu_delete",
-					"onu_wifi_set"
+					"onu_wifi_set",
+					"onu_reboot",
+					"onu_activate"
 				]
 			},
 			"uci": [ "olt" ]

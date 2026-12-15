@@ -30,6 +30,7 @@ enum { LOCAL_PLAN = 1, LOCAL_GRAPH, LOCAL_ACS_DONE, LOCAL_ONLINE, LOCAL_WIFI_DON
 #define OLT_AUTH	1
 #define OLT_ADDRESS	1
 #define OLT_TD		1
+#define OLT_MAPPER	1	/* ME 130 instance of the first VLAN group */
 
 #define GET_VALUES	25	/* Get response value octets 11..35 */
 #define NEXT_VALUES	29	/* Get next response value octets 11..39 */
@@ -502,16 +503,143 @@ static void lowest(u16 inst, bool *have, u16 *best)
 	*have = true;
 }
 
-static bool pick_resources(struct gpon_olt_omci *o)
+/* The profile's service as GEMs, the service GEM first, grouped by C-VLAN (a group = one ANI bridge port) and by
+ * T-CONT (one per distinct Alloc-ID, the service's first).  PURE. */
+struct olt_plan {
+	struct olt_gem {
+		u16 gem;
+		u16 alloc;
+		u16 vlan;
+		u8 pbits;
+		u32 pir;
+	} g[GPON_OLT_GEMS];
+	u8 n;
+	u8 group[GPON_OLT_GEMS];	/* GEM i's VLAN group */
+	u8 lead[GPON_OLT_GEMS];		/* group k's first GEM */
+	u8 ngroup;
+	u8 tc[GPON_OLT_GEMS];		/* GEM i's T-CONT index */
+	u16 alloc[GPON_OLT_TCONTS];
+	u8 ntc;
+	bool too_many_tconts;
+};
+
+static void plan_of(const struct gpon_olt_profile *p, struct olt_plan *pl)
 {
-	bool tcont = false, pq = false;
+	unsigned int i, j, n = p->ngem < GPON_OLT_GEMS - 1 ? p->ngem : GPON_OLT_GEMS - 1;
+
+	memset(pl, 0, sizeof(*pl));
+	pl->g[0].gem = p->gem_port;
+	pl->g[0].alloc = p->alloc_id;
+	pl->g[0].vlan = p->vlan;
+	pl->g[0].pbits = 0xff;
+	pl->g[0].pir = p->us_pir;
+	for (i = 0; i < n; i++) {
+		struct olt_gem *g = &pl->g[i + 1];
+
+		g->gem = p->gem[i].gem_port;
+		g->alloc = p->gem[i].alloc_id;
+		g->vlan = p->gem[i].vlan;
+		g->pbits = p->gem[i].pbits;
+		g->pir = p->gem[i].us_pir;
+		if (g->vlan == p->vlan)
+			pl->g[0].pbits &= (u8)~g->pbits;	/* the service GEM keeps what the others leave */
+	}
+	pl->n = (u8)(n + 1);
+	for (i = 0; i < pl->n; i++) {
+		for (j = 0; j < i && pl->g[j].vlan != pl->g[i].vlan; j++)
+			;
+		if (j == i)
+			pl->lead[pl->ngroup++] = (u8)i;
+		pl->group[i] = j == i ? pl->ngroup - 1 : pl->group[j];
+		for (j = 0; j < pl->ntc && pl->alloc[j] != pl->g[i].alloc; j++)
+			;
+		if (j == pl->ntc) {
+			if (pl->ntc == GPON_OLT_TCONTS) {
+				pl->too_many_tconts = true;
+				j = 0;
+			} else {
+				pl->alloc[pl->ntc++] = pl->g[i].alloc;
+			}
+		}
+		pl->tc[i] = (u8)j;
+	}
+}
+
+/* group @k is reached through an 802.1p mapper: several GEMs, or one that takes only some p-bits */
+static bool mapped(const struct olt_plan *pl, unsigned int k)
+{
+	unsigned int i, n = 0;
+
+	for (i = 0; i < pl->n; i++)
+		n += pl->group[i] == k;
+	return n > 1 || pl->g[pl->lead[k]].pbits != 0xff;
+}
+
+/* -> the GEM of group @k that carries p-bit @b, -1 for none */
+static int gem_of_pbit(const struct olt_plan *pl, unsigned int k, unsigned int b)
+{
 	unsigned int i;
+
+	for (i = 0; i < pl->n; i++)
+		if (pl->group[i] == k && (pl->g[i].pbits & (1u << b)))
+			return (int)i;
+	return -1;
+}
+
+const char *gpon_olt_gems_check(const struct gpon_olt_profile *p)
+{
+	struct olt_plan pl;
+	unsigned int i, j;
+
+	if (p->ngem > GPON_OLT_GEMS - 1)
+		return "too many GEM ports";
+	plan_of(p, &pl);
+	if (pl.too_many_tconts)
+		return "too many T-CONTs";
+	for (i = 0; i < pl.n; i++) {
+		if (!pl.g[i].gem || pl.g[i].gem > 0xfff || !pl.g[i].alloc || pl.g[i].alloc > 0xfff)
+			return "a GEM port or Alloc-ID out of 1..4095";
+		if (pl.g[i].vlan > 4094)
+			return "a VLAN out of 0..4094";
+		if (!pl.g[i].pbits)
+			return i ? "a GEM port with no p-bit" : "the service GEM keeps no p-bit";
+		if (pl.ngroup > 1 && !pl.g[i].vlan)
+			return "VLAN 0 (every VLAN) with other VLANs";
+		for (j = 0; j < i; j++) {
+			if (pl.g[j].gem == pl.g[i].gem)
+				return "a GEM port twice";
+			if (pl.group[j] == pl.group[i] && (pl.g[j].pbits & pl.g[i].pbits))
+				return "two GEM ports of one VLAN share a p-bit";
+		}
+	}
+	return NULL;
+}
+
+/* @inst into the sorted @list of @n (at most @max) */
+static void insert_sorted(u16 *list, unsigned int *n, unsigned int max, u16 inst)
+{
+	unsigned int i, j;
+
+	if (*n >= max)
+		return;
+	for (i = 0; i < *n && list[i] < inst; i++)
+		;
+	for (j = *n; j > i; j--)
+		list[j] = list[j - 1];
+	list[i] = inst;
+	(*n)++;
+}
+
+static bool pick_resources(struct gpon_olt_omci *o, const struct olt_plan *pl)
+{
+	u16 free_tcont[GPON_OLT_TCONTS];
+	unsigned int i, t, nfree = 0;
+	bool pq;
 	u32 v;
 
 	o->nuni = 0;
 	o->has_veip = false;
 	o->has_tr069 = false;
-	o->pq_us = 0;
 	for (i = 0; i < o->nmib; i++) {
 		const struct gpon_olt_attr *e = &o->mib[i];
 
@@ -519,7 +647,7 @@ static bool pick_resources(struct gpon_olt_omci *o)
 		if (e->class_id == OMCI_ME_TCONT && e->attr == 1 &&
 		    mib_u32(o, e->class_id, e->inst, 1, &v) &&
 		    (v == 0xff || v > 0xfff))
-			lowest(e->inst, &tcont, &o->tcont);
+			insert_sorted(free_tcont, &nfree, pl->ntc, e->inst);
 		else if (e->class_id == OMCI_ME_PPTP_ETH_UNI)
 			insert_uni(o, e->inst);
 		else if (e->class_id == OMCI_ME_VEIP)
@@ -527,22 +655,28 @@ static bool pick_resources(struct gpon_olt_omci *o)
 		else if (e->class_id == OMCI_ME_TR069_SERVER)
 			lowest(e->inst, &o->has_tr069, &o->tr069);
 	}
-	if (!tcont) {
-		fault(o, GPON_OLT_WHY_NO_TCONT, 1, 0xffff, 0);
+	if (nfree < pl->ntc) {
+		fault(o, GPON_OLT_WHY_NO_TCONT, 1, pl->ntc, nfree);
 		return false;
 	}
 	if (!o->nuni && !o->has_veip) {
 		fault(o, GPON_OLT_WHY_NO_UNI, 0, 1, 0);
 		return false;
 	}
-	for (i = 0; i < o->nmib; i++) {
-		const struct gpon_olt_attr *e = &o->mib[i];
+	o->ntcont = pl->ntc;
+	for (t = 0; t < pl->ntc; t++) {
+		o->tcont[t] = free_tcont[t];
+		o->pq_us[t] = 0;
+		pq = false;
+		for (i = 0; i < o->nmib; i++) {
+			const struct gpon_olt_attr *e = &o->mib[i];
 
-		if (e->class_id == OMCI_ME_PRIORITY_QUEUE && e->attr == 6 &&
-		    e->inst >= 0x8000 &&
-		    mib_u32(o, e->class_id, e->inst, 6, &v) &&
-		    (v >> 16) == o->tcont)
-			lowest(e->inst, &pq, &o->pq_us);
+			if (e->class_id == OMCI_ME_PRIORITY_QUEUE && e->attr == 6 &&
+			    e->inst >= 0x8000 &&
+			    mib_u32(o, e->class_id, e->inst, 6, &v) &&
+			    (v >> 16) == o->tcont[t])
+				lowest(e->inst, &pq, &o->pq_us[t]);
+		}
 	}
 	return true;
 }
@@ -643,16 +777,32 @@ bool gpon_olt_omci_reboot(struct gpon_olt_omci *o)
 	return true;
 }
 
+/* the TCI an ANI port's VLAN filter admits for group @k: the service VLAN keeps its p-bit (the filter checks the VID) */
+static u16 group_tci(const struct gpon_olt_profile *p, const struct olt_plan *pl, unsigned int k)
+{
+	u16 vlan = pl->g[pl->lead[k]].vlan;
+
+	return (u16)((vlan == p->vlan ? p->pbit << 13 : 0) | vlan);
+}
+
 static void plan_service(struct gpon_olt_omci *o)
 {
 	const struct gpon_olt_profile *p = &o->prof;
 	struct gpon_olt_step *s;
+	struct olt_plan pl;
 	u16 port = 0;
-	unsigned int i;
+	unsigned int i, k, b;
+	const char *bad = gpon_olt_gems_check(p);
 
-	if (!pick_resources(o))
+	if (bad) {
+		fault(o, GPON_OLT_WHY_PLAN, 0, 0, p->ngem);
 		return;
-	put_num(set(o, OMCI_ME_TCONT, o->tcont, 0), 1, p->alloc_id);
+	}
+	plan_of(p, &pl);
+	if (!pick_resources(o, &pl))
+		return;
+	for (i = 0; i < pl.ntc; i++)
+		put_num(set(o, OMCI_ME_TCONT, o->tcont[i], 0), 1, pl.alloc[i]);
 	s = create(o, OMCI_ME_MAC_BRIDGE_SVC, OLT_BRIDGE, 0);
 	put_num(s, 1, 0);
 	put_num(s, 2, 1);
@@ -671,34 +821,58 @@ static void plan_service(struct gpon_olt_omci *o)
 		uni_port(o, ++port, OMCI_ME_VEIP, o->veip, 11, 10, false);
 	o->ani_port = ++port;
 	put_num(create(o, OMCI_ME_GAL_ETH_PROF, OLT_GAL, 0), 1, p->gem_payload);
-	if (p->us_pir) {
-		s = create(o, OMCI_ME_GEM_TRAFFIC_DESC, OLT_TD, 0);
-		put_num(s, 1, 0);
-		put_num(s, 2, p->us_pir);
-	}
-	s = create(o, OMCI_ME_GEM_CTP, OLT_CTP, 0);
-	put_num(s, 1, p->gem_port);
-	put_num(s, 2, o->tcont);
-	put_num(s, 3, GPON_GEM_BIDIR);
-	put_num(s, 4, o->pq_us);
-	put_num(s, 5, p->us_pir ? OLT_TD : 0);
-	put_num(s, 7, 0);
-	s = create(o, OMCI_ME_GEM_IW_TP, OLT_IWTP, 0);
-	put_num(s, 1, OLT_CTP);
-	put_num(s, 2, 1);	/* MAC bridged LAN */
-	put_num(s, 3, OLT_BRIDGE);
-	put_num(s, 4, 0);
-	put_num(s, 7, OLT_GAL);
-	bridge_port(create(o, OMCI_ME_MAC_BRIDGE_PORT, o->ani_port, 0),
-		    o->ani_port, OMCI_BRIDGE_TP_GEM_IW, OLT_IWTP);
-	if (p->vlan) {
-		u8 list[24] = { 0 };
+	for (i = 0; i < pl.n; i++) {
+		const struct olt_gem *g = &pl.g[i];
+		bool via_mapper = mapped(&pl, pl.group[i]);
 
-		omci_put_be16(list, (u16)((p->pbit << 13) | p->vlan));
-		s = create(o, OMCI_ME_VLAN_TAG_FILTER, o->ani_port, 0);
-		put_str(s, 1, list, sizeof(list));
-		put_num(s, 2, 0x10);
-		put_num(s, 3, 1);
+		if (g->pir) {
+			s = create(o, OMCI_ME_GEM_TRAFFIC_DESC, (u16)(OLT_TD + i), 0);
+			put_num(s, 1, 0);
+			put_num(s, 2, g->pir);
+		}
+		s = create(o, OMCI_ME_GEM_CTP, (u16)(OLT_CTP + i), 0);
+		put_num(s, 1, g->gem);
+		put_num(s, 2, o->tcont[pl.tc[i]]);
+		put_num(s, 3, GPON_GEM_BIDIR);
+		put_num(s, 4, o->pq_us[pl.tc[i]]);
+		put_num(s, 5, g->pir ? OLT_TD + i : 0);
+		put_num(s, 7, 0);
+		s = create(o, OMCI_ME_GEM_IW_TP, (u16)(OLT_IWTP + i), 0);
+		put_num(s, 1, OLT_CTP + i);
+		put_num(s, 2, via_mapper ? 5 : 1);	/* 802.1p mapper, else MAC bridged LAN */
+		put_num(s, 3, via_mapper ? OLT_MAPPER + pl.group[i] : OLT_BRIDGE);
+		put_num(s, 4, 0);
+		put_num(s, 7, OLT_GAL);
+	}
+	for (k = 0; k < pl.ngroup; k++) {
+		u16 ani = (u16)(o->ani_port + k);
+
+		if (mapped(&pl, k)) {
+			s = create(o, OMCI_ME_PBIT_MAPPER, (u16)(OLT_MAPPER + k), 0);
+			put_num(s, 1, 0xffff);
+			for (b = 0; b < 8; b++) {
+				int g = gem_of_pbit(&pl, k, b);
+
+				put_num(s, (u8)(2 + b), g < 0 ? 0xffff : OLT_IWTP + (unsigned int)g);
+			}
+			put_num(s, 10, 1);	/* an untagged frame takes the default p-bit */
+			put_num(s, 12, 0);
+			put_num(s, 13, 0);	/* bridging mapping */
+			bridge_port(create(o, OMCI_ME_MAC_BRIDGE_PORT, ani, 0), ani, OMCI_BRIDGE_TP_PBIT_MAPPER,
+				    (u16)(OLT_MAPPER + k));
+		} else {
+			bridge_port(create(o, OMCI_ME_MAC_BRIDGE_PORT, ani, 0), ani, OMCI_BRIDGE_TP_GEM_IW,
+				    (u16)(OLT_IWTP + pl.lead[k]));
+		}
+		if (pl.g[pl.lead[k]].vlan) {
+			u8 list[24] = { 0 };
+
+			omci_put_be16(list, group_tci(p, &pl, k));
+			s = create(o, OMCI_ME_VLAN_TAG_FILTER, ani, 0);
+			put_str(s, 1, list, sizeof(list));
+			put_num(s, 2, 0x10);
+			put_num(s, 3, 1);
+		}
 	}
 
 	get(o, GPON_OLT_PH_VERIFY, OMCI_ME_ONU_DATA, 0, OMCI_ATTR_BIT(1), 0);
@@ -755,20 +929,46 @@ static bool expect(struct gpon_olt_omci *o, u16 class_id, u16 inst, u8 attr,
 static void check_graph(struct gpon_olt_omci *o)
 {
 	const struct gpon_olt_profile *p = &o->prof;
+	struct olt_plan pl;
 	u16 port = 0;
-	unsigned int i;
+	unsigned int i, k, b;
 
-	if (!expect(o, OMCI_ME_TCONT, o->tcont, 1, p->alloc_id) ||
-	    !expect(o, OMCI_ME_GEM_CTP, OLT_CTP, 1, p->gem_port) ||
-	    !expect(o, OMCI_ME_GEM_CTP, OLT_CTP, 2, o->tcont) ||
-	    !expect(o, OMCI_ME_GEM_IW_TP, OLT_IWTP, 1, OLT_CTP) ||
-	    !expect(o, OMCI_ME_GEM_IW_TP, OLT_IWTP, 2, 1) ||
-	    !expect(o, OMCI_ME_GEM_IW_TP, OLT_IWTP, 3, OLT_BRIDGE) ||
-	    !expect(o, OMCI_ME_MAC_BRIDGE_PORT, o->ani_port, 1, OLT_BRIDGE) ||
-	    !expect(o, OMCI_ME_MAC_BRIDGE_PORT, o->ani_port, 3,
-		    OMCI_BRIDGE_TP_GEM_IW) ||
-	    !expect(o, OMCI_ME_MAC_BRIDGE_PORT, o->ani_port, 4, OLT_IWTP))
-		return;
+	plan_of(p, &pl);
+	for (i = 0; i < pl.ntc; i++)
+		if (!expect(o, OMCI_ME_TCONT, o->tcont[i], 1, pl.alloc[i]))
+			return;
+	for (i = 0; i < pl.n; i++) {
+		bool via_mapper = mapped(&pl, pl.group[i]);
+
+		if (!expect(o, OMCI_ME_GEM_CTP, (u16)(OLT_CTP + i), 1, pl.g[i].gem) ||
+		    !expect(o, OMCI_ME_GEM_CTP, (u16)(OLT_CTP + i), 2, o->tcont[pl.tc[i]]) ||
+		    !expect(o, OMCI_ME_GEM_IW_TP, (u16)(OLT_IWTP + i), 1, OLT_CTP + i) ||
+		    !expect(o, OMCI_ME_GEM_IW_TP, (u16)(OLT_IWTP + i), 2, via_mapper ? 5 : 1) ||
+		    !expect(o, OMCI_ME_GEM_IW_TP, (u16)(OLT_IWTP + i), 3,
+			    via_mapper ? OLT_MAPPER + pl.group[i] : OLT_BRIDGE))
+			return;
+	}
+	for (k = 0; k < pl.ngroup; k++) {
+		u16 ani = (u16)(o->ani_port + k);
+		bool via_mapper = mapped(&pl, k);
+
+		if (!expect(o, OMCI_ME_MAC_BRIDGE_PORT, ani, 1, OLT_BRIDGE) ||
+		    !expect(o, OMCI_ME_MAC_BRIDGE_PORT, ani, 3,
+			    via_mapper ? OMCI_BRIDGE_TP_PBIT_MAPPER : OMCI_BRIDGE_TP_GEM_IW) ||
+		    !expect(o, OMCI_ME_MAC_BRIDGE_PORT, ani, 4, via_mapper ? OLT_MAPPER + k : OLT_IWTP + (unsigned int)pl.lead[k]))
+			return;
+		for (b = 0; via_mapper && b < 8; b++) {
+			int g = gem_of_pbit(&pl, k, b);
+
+			if (!expect(o, OMCI_ME_PBIT_MAPPER, (u16)(OLT_MAPPER + k), (u8)(2 + b),
+				    g < 0 ? 0xffff : OLT_IWTP + (unsigned int)g))
+				return;
+		}
+		if (pl.g[pl.lead[k]].vlan &&
+		    (!expect(o, OMCI_ME_VLAN_TAG_FILTER, ani, 1, (u32)group_tci(p, &pl, k) << 16) ||
+		     !expect(o, OMCI_ME_VLAN_TAG_FILTER, ani, 3, 1)))
+			return;
+	}
 	if (mib_index(o, OMCI_ME_MAC_BRIDGE_SVC, OLT_BRIDGE, 0) < 0) {
 		graph_fail(o, OMCI_ME_MAC_BRIDGE_SVC, OLT_BRIDGE, 0, 1, 0);
 		return;
@@ -782,11 +982,6 @@ static void check_graph(struct gpon_olt_omci *o)
 		    !expect(o, OMCI_ME_EXT_VLAN, port, 7, tp))
 			return;
 	}
-	if (p->vlan &&
-	    (!expect(o, OMCI_ME_VLAN_TAG_FILTER, o->ani_port, 1,
-		     (u32)((p->pbit << 13) | p->vlan) << 16) ||
-	     !expect(o, OMCI_ME_VLAN_TAG_FILTER, o->ani_port, 3, 1)))
-		return;
 	o->configured = true;
 }
 

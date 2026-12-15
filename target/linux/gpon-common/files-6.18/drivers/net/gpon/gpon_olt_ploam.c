@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* TIER: CORE */
 /* gpon_olt_ploam.c -- the OLT role of G.984.3 activation (see the header). */
+#include <linux/errno.h>
 #include <linux/kernel.h>
 #include <linux/string.h>
 
@@ -189,14 +190,27 @@ static void send_owed(struct gpon_olt_pon *p, struct gpon_olt_link_rec *r)
 {
 	if (r->acks_owed & GPON_OLT_OWE_PORT)
 		send(p, r->sent_port);
+	unsigned int i;
+
 	if (r->acks_owed & GPON_OLT_OWE_ALLOC)
 		send(p, r->sent_alloc);
+	for (i = 0; i < GPON_OLT_TCONTS - 1; i++)
+		if (r->acks_owed & GPON_OLT_OWE_MORE(i))
+			send(p, r->sent_more[i]);
+}
+
+static void build_alloc(u8 *m, u8 id, u16 alloc)
+{
+	build(m, id, GPON_OLT_DS_ALLOC);
+	put12(&m[2], alloc);
+	m[4] = 0x01;	/* GEM-encapsulated payload */
 }
 
 static void start_omcc(struct gpon_olt_pon *p, struct gpon_olt_link_rec *r,
 		       u32 now)
 {
 	u8 id = id_of(p, r);
+	unsigned int i;
 
 	r->omcc_gem = id;
 	build(r->sent_port, id, GPON_OLT_DS_PORT);
@@ -204,11 +218,14 @@ static void start_omcc(struct gpon_olt_pon *p, struct gpon_olt_link_rec *r,
 	put12(&r->sent_port[3], r->omcc_gem);
 	r->acks_owed = GPON_OLT_OWE_PORT;
 	if (r->data_alloc) {
-		build(r->sent_alloc, id, GPON_OLT_DS_ALLOC);
-		put12(&r->sent_alloc[2], r->data_alloc);
-		r->sent_alloc[4] = 0x01;
+		build_alloc(r->sent_alloc, id, r->data_alloc);
 		r->acks_owed |= GPON_OLT_OWE_ALLOC;
 	}
+	for (i = 0; i < GPON_OLT_TCONTS - 1; i++)
+		if (r->more_alloc[i]) {
+			build_alloc(r->sent_more[i], id, r->more_alloc[i]);
+			r->acks_owed |= GPON_OLT_OWE_MORE(i);
+		}
 	set_link(p, r, GPON_OLT_LINK_OMCC, GPON_OLT_DOWN_NONE, now);
 	send_owed(p, r);
 }
@@ -258,6 +275,21 @@ int gpon_olt_pon_authorize(struct gpon_olt_pon *p, const u8 sn[8],
 	if (r->state == GPON_OLT_LINK_REJECTED)
 		r->state = GPON_OLT_LINK_FREE;
 	return id_of(p, r);
+}
+
+int gpon_olt_pon_more_allocs(struct gpon_olt_pon *p, u8 onu_id, const u16 *alloc, unsigned int n)
+{
+	struct gpon_olt_link_rec *r = gpon_olt_pon_find(p, onu_id);
+	unsigned int i;
+
+	if (!r || n > GPON_OLT_TCONTS - 1)
+		return -EINVAL;
+	for (i = 0; i < n; i++)
+		if (!alloc[i] || alloc[i] > 0xfff)
+			return -EINVAL;
+	memset(r->more_alloc, 0, sizeof(r->more_alloc));
+	memcpy(r->more_alloc, alloc, n * sizeof(*alloc));
+	return 0;
 }
 
 static void on_sn(struct gpon_olt_pon *p, const u8 *m, u32 now)
@@ -337,6 +369,18 @@ static bool ack_unnamed(const u8 *m)
 	return true;
 }
 
+static bool more_acked(struct gpon_olt_link_rec *r, const u8 *m)
+{
+	unsigned int i;
+
+	for (i = 0; i < GPON_OLT_TCONTS - 1; i++)
+		if ((r->acks_owed & GPON_OLT_OWE_MORE(i)) && ack_names(m, r->sent_more[i])) {
+			r->acks_owed &= (u8)~GPON_OLT_OWE_MORE(i);
+			return true;
+		}
+	return false;
+}
+
 static void on_ack(struct gpon_olt_pon *p, struct gpon_olt_link_rec *r,
 		   const u8 *m, u32 now)
 {
@@ -347,6 +391,8 @@ static void on_ack(struct gpon_olt_pon *p, struct gpon_olt_link_rec *r,
 	} else if ((r->acks_owed & GPON_OLT_OWE_ALLOC) &&
 		   ack_names(m, r->sent_alloc)) {
 		r->acks_owed &= (u8)~GPON_OLT_OWE_ALLOC;
+	} else if (more_acked(r, m)) {
+		/* one of the other T-CONTs' Assign_Alloc-ID */
 	} else if (ack_unnamed(m)) {
 		p->ack_unnamed++;
 		if (!p->ack_lenient)

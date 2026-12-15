@@ -17,12 +17,13 @@
 #include <linux/types.h>
 
 #include "gpon_common.h"
+#include "gpon_olt_ploam.h"	/* GPON_OLT_TCONTS */
 
 #define GPON_OLT_OMCI_LEN	48
 #define GPON_OLT_MIB_ATTRS	8192
 #define GPON_OLT_MIB_POOL	65536
 #define GPON_OLT_UPLOAD_MAX	2048
-#define GPON_OLT_STEPS		160
+#define GPON_OLT_STEPS		224
 #define GPON_OLT_UNIS		8
 #define GPON_OLT_ALARMS		32
 #define GPON_OLT_TABLE_MAX	256
@@ -90,6 +91,21 @@ struct gpon_olt_wifi {
 	bool enabled;
 };
 
+#define GPON_OLT_GEMS		8	/* one ONU's GEM ports: the service GEM and 7 more */
+
+/* A line profile's GEM port beyond the service GEM: it rides the T-CONT of @alloc_id and carries the frames of
+ * C-VLAN @vlan (0: every VLAN, then the only VLAN group) whose p-bit n has bit n set in @pbits; the service GEM
+ * carries the p-bits of its own VLAN no other GEM takes.  GEMs of one VLAN share one ANI bridge port, through an
+ * 802.1p mapper (ME 130) when there are several. */
+struct gpon_olt_gem {
+	u16 gem_port;
+	u16 alloc_id;
+	u8 tcont;		/* the port's word: 0 the service T-CONT, 1..GPON_OLT_TCONTS - 1 another (sets alloc_id) */
+	u16 vlan;
+	u8 pbits;
+	u32 us_pir;		/* bytes/s on its own ME 280; 0: none */
+};
+
 struct gpon_olt_profile {
 	u8 sn[8];			/* zero: not checked */
 	u16 alloc_id;
@@ -100,6 +116,8 @@ struct gpon_olt_profile {
 	u32 us_pir;			/* bytes/s on an ME 280 named by ME 268 #5; 0: none */
 	bool uni_transparent;		/* the UNIs pass the subscriber's own tags: no tagging row (service profile) */
 	u8 mac_limit;			/* ME 45 #9 MAC learning depth of the ONU's bridge, 0: no limit (service profile) */
+	u8 ngem;			/* GEMs in gem[] (line profile) */
+	struct gpon_olt_gem gem[GPON_OLT_GEMS - 1];
 	char loid[25];
 	char loid_password[13];
 	bool check_loid;
@@ -174,8 +192,9 @@ struct gpon_olt_omci {
 	u32 pool_used;
 	u8 pool[GPON_OLT_MIB_POOL];
 
-	u16 tcont;
-	u16 pq_us;
+	u16 tcont[GPON_OLT_TCONTS];	/* T-CONT instance per distinct Alloc-ID, the service's first */
+	u16 pq_us[GPON_OLT_TCONTS];	/* its upstream priority queue, 0: none found */
+	u8 ntcont;
 	u16 uni[GPON_OLT_UNIS];
 	u8 nuni;
 	bool has_veip;
@@ -249,6 +268,10 @@ int gpon_olt_omci_anig(const struct gpon_olt_omci *o);
 void gpon_olt_omci_wifi(struct gpon_olt_omci *o, unsigned int band, const struct gpon_olt_wifi *w);
 /* An OMCI Reboot (ONU-G, unconditional) to an online ONU; not online: false, nothing asked */
 bool gpon_olt_omci_reboot(struct gpon_olt_omci *o);
+
+/* -&gt; NULL when @p's GEMs make one service graph (distinct GEM ports, at most GPON_OLT_TCONTS Alloc-IDs, each VLAN
+ * group's p-bits disjoint, a VLAN-0 group alone), else what is wrong */
+const char *gpon_olt_gems_check(const struct gpon_olt_profile *p);
 
 const char *gpon_olt_phase_name(unsigned int phase);
 const char *gpon_olt_why_name(unsigned int why);

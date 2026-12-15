@@ -37,6 +37,43 @@ static void port_event(struct gpon_olt_port *port, u8 onu_id, const char *what, 
 		port->ops->event(port->sh, onu_id, what, detail);
 }
 
+/* @prof's extra GEMs numbered for @onu_id: GEM j and T-CONT t take the service's numbers plus 32 times their index
+ * -> 0, -ERANGE past 4095 */
+static int number_gems(const struct gpon_olt_port *port, struct gpon_olt_profile *prof, unsigned int onu_id)
+{
+	unsigned int j;
+
+	for (j = 0; j < prof->ngem; j++) {
+		prof->gem[j].alloc_id = (u16)(port->tmpl.alloc_id + onu_id + prof->gem[j].tcont * GPON_OLT_PON_ONUS);
+		prof->gem[j].gem_port = (u16)(port->tmpl.gem_port + onu_id + (j + 1) * GPON_OLT_PON_ONUS);
+		if (port->tmpl.alloc_id + onu_id + prof->gem[j].tcont * GPON_OLT_PON_ONUS > GPON_OLT_ID_MAX ||
+		    port->tmpl.gem_port + onu_id + (j + 1) * GPON_OLT_PON_ONUS > GPON_OLT_ID_MAX)
+			return -ERANGE;
+	}
+	return 0;
+}
+
+/* @slot's T-CONTs beyond the service's, assigned by PLOAM at its next activation -> 0, or -EINVAL */
+static int push_allocs(struct gpon_olt_port *port, unsigned int slot)
+{
+	const struct gpon_olt_profile *p = &port->eng[slot].prof;
+	u16 alloc[GPON_OLT_TCONTS - 1];
+	unsigned int i, j, n = 0;
+
+	for (i = 0; i < p->ngem; i++) {
+		if (p->gem[i].alloc_id == p->alloc_id)
+			continue;
+		for (j = 0; j < n && alloc[j] != p->gem[i].alloc_id; j++)
+			;
+		if (j == n) {
+			if (n == GPON_OLT_TCONTS - 1)
+				return -EINVAL;
+			alloc[n++] = p->gem[i].alloc_id;
+		}
+	}
+	return gpon_olt_pon_more_allocs(&port->pon, gpon_olt_onu_id(slot), alloc, n);
+}
+
 static void port_link(void *sh, u8 onu_id, enum gpon_olt_link link, enum gpon_olt_down why)
 {
 	struct gpon_olt_port *port = sh;
@@ -58,8 +95,11 @@ static void port_link(void *sh, u8 onu_id, enum gpon_olt_link link, enum gpon_ol
 		port->eng[slot].prof.us_pir = port->tmpl.us_pir;
 		port->eng[slot].prof.uni_transparent = port->tmpl.uni_transparent;
 		port->eng[slot].prof.mac_limit = port->tmpl.mac_limit;
-		if (gpon_olt_pon_authorize(&port->pon, r->sn, NULL,
-					   (u16)(port->tmpl.alloc_id + onu_id)) != onu_id)
+		port->eng[slot].prof.ngem = port->tmpl.ngem;
+		memcpy(port->eng[slot].prof.gem, port->tmpl.gem, sizeof(port->tmpl.gem));
+		if (number_gems(port, &port->eng[slot].prof, onu_id) ||
+		    gpon_olt_pon_authorize(&port->pon, r->sn, NULL,
+					   (u16)(port->tmpl.alloc_id + onu_id)) != onu_id || push_allocs(port, slot))
 			port_event(port, onu_id, "not authorized", sn);
 		else
 			port_event(port, onu_id, "authorized", sn);
@@ -99,6 +139,7 @@ static void engine_init(struct gpon_olt_port *port, unsigned int slot)
 
 	prof.alloc_id = (u16)(port->tmpl.alloc_id + gpon_olt_onu_id(slot));
 	prof.gem_port = gpon_olt_port_gem(port, slot);
+	prof.ngem = 0;	/* the template's GEMs are numbered when an ONU takes it (port_link) */
 	gpon_olt_omci_init(&port->eng[slot], &PORT_OMCI, port, gpon_olt_onu_id(slot), &prof);
 }
 
@@ -339,6 +380,78 @@ static int profile_command(struct gpon_olt_port *port, char **w, unsigned int n,
 	return 0;
 }
 
+/* @s: one or two hex digits, 1..0xff -> 0 and *out, else -EINVAL */
+static int pbit_mask(const char *s, u8 *out)
+{
+	unsigned int v = 0, n = 0;
+
+	for (; n < 2 && ((*s >= '0' && *s <= '9') || (*s >= 'a' && *s <= 'f')); s++, n++)
+		v = v * 16 + (unsigned int)(*s <= '9' ? *s - '0' : *s - 'a' + 10);
+	if (!n || *s || !v)
+		return -EINVAL;
+	*out = (u8)v;
+	return 0;
+}
+
+/* "gems <SN|auto> none" | "gems <SN|auto> <tcont>/<vlan>/<pbits hex>/<us_mbps>[,...]": the line profile's GEM ports
+ * beyond the service's (auto: the template auth auto gives the next ONU), numbered by number_gems(); a change on an
+ * ONU in service provisions it again */
+static int gems_command(struct gpon_olt_port *port, char **w, u32 now_ms)
+{
+	bool tmpl = !strcmp(w[1], "auto");
+	struct gpon_olt_profile want;
+	char *g = w[2], *f[4];
+	unsigned int t, vlan, us_mbps, k, onu_id = port->n_eng;
+	u8 sn[8];
+	int slot = 0;
+
+	if (!tmpl) {
+		if (gpon_sn_parse(w[1], sn))
+			return -EINVAL;
+		slot = slot_of_sn(port, sn);
+		if (slot < 0)
+			return slot;
+		onu_id = gpon_olt_onu_id((unsigned int)slot);
+	}
+	want = tmpl ? port->tmpl : port->eng[slot].prof;
+	want.ngem = 0;
+	while (strcmp(w[2], "none") && *g) {
+		struct gpon_olt_gem *e = &want.gem[want.ngem];
+
+		if (want.ngem == GPON_OLT_GEMS - 1)
+			return -EINVAL;
+		for (k = 0; k < 4; k++) {
+			f[k] = g;
+			g += strcspn(g, k < 3 ? "/" : ",");
+			if (!*g && k < 3)
+				return -EINVAL;
+			if (*g)
+				*g++ = 0;
+		}
+		if (number(f[0], GPON_OLT_TCONTS - 1, &t) || number(f[1], 4094, &vlan) || pbit_mask(f[2], &e->pbits) ||
+		    number(f[3], GPON_OLT_US_MBPS_MAX, &us_mbps))
+			return -EINVAL;
+		e->tcont = (u8)t;
+		e->vlan = (u16)vlan;
+		e->us_pir = us_mbps * GPON_OLT_MBPS;
+		want.ngem++;
+	}
+	/* the template is checked as its last ONU will take it */
+	if (number_gems(port, &want, onu_id))
+		return -ERANGE;
+	if (gpon_olt_gems_check(&want))
+		return -EINVAL;
+	if (tmpl) {
+		port->tmpl.ngem = want.ngem;
+		memcpy(port->tmpl.gem, want.gem, sizeof(want.gem));
+		return 0;
+	}
+	if (assigned(&port->pon.onu[slot]))
+		gpon_olt_pon_deactivate(&port->pon, (u8)onu_id, now_ms);
+	port->eng[slot].prof = want;
+	return push_allocs(port, (unsigned int)slot);
+}
+
 /* -> the next space-separated word of *@p, *@p moved past it and one separator */
 static char *next_word(char **p)
 {
@@ -442,6 +555,8 @@ int gpon_olt_port_command(struct gpon_olt_port *port, const char *line, size_t l
 	}
 	if ((n == 4 && !strcmp(w[0], "line")) || (n == 4 && !strcmp(w[0], "service")))
 		return profile_command(port, w, n, now_ms);
+	if (n == 3 && !strcmp(w[0], "gems"))
+		return gems_command(port, w, now_ms);
 	if (n == 2 && !strcmp(w[0], "delete"))
 		return gpon_sn_parse(w[1], sn) ? -EINVAL : gpon_olt_port_delete(port, sn, now_ms);
 	if (n == 2 && (!strcmp(w[0], "reboot") || !strcmp(w[0], "disable") || !strcmp(w[0], "enable")))
@@ -451,11 +566,11 @@ int gpon_olt_port_command(struct gpon_olt_port *port, const char *line, size_t l
 
 int gpon_olt_port_settings_show(const struct gpon_olt_port *port, char *buf, size_t size)
 {
-	return scnprintf(buf, size, "pon max_distance_km %u auth %s vlan %u laser %s fec_ds %s optics %s pbit %u us_mbps %u uni %s mac_limit %u\n",
+	return scnprintf(buf, size, "pon max_distance_km %u auth %s vlan %u laser %s fec_ds %s optics %s pbit %u us_mbps %u uni %s mac_limit %u gems %u\n",
 			 port->max_distance_km, port->zero_touch ? "auto" : "manual", port->tmpl.vlan,
 			 !port->ops->laser ? "-" : port->laser ? "1" : "0", !port->ops->fec_ds ? "-" : port->fec_ds ? "1" : "0",
 			 port->optics_modelled ? "modelled" : "measured", port->tmpl.pbit, port->tmpl.us_pir / GPON_OLT_MBPS,
-			 port->tmpl.uni_transparent ? "transparent" : "tag", port->tmpl.mac_limit);
+			 port->tmpl.uni_transparent ? "transparent" : "tag", port->tmpl.mac_limit, port->tmpl.ngem);
 }
 
 int gpon_olt_port_authorize(struct gpon_olt_port *port, const u8 sn[8], const u8 *password)
@@ -468,6 +583,8 @@ int gpon_olt_port_authorize(struct gpon_olt_port *port, const u8 sn[8], const u8
 	    gpon_olt_onu_id(i))
 		return -EIO;
 	memcpy(port->eng[i].prof.sn, sn, 8);	/* a serial named by the operator is checked again by OMCI */
+	if (push_allocs(port, (unsigned int)i))
+		return -EIO;
 	return gpon_olt_onu_id(i);
 }
 
@@ -644,6 +761,37 @@ int gpon_olt_port_show(const struct gpon_olt_port *port, unsigned int slot, u32 
 			 e->prof.uni_transparent ? "transparent" : "tag", e->prof.mac_limit);
 }
 
+u16 gpon_olt_port_ds_gem(const struct gpon_olt_port *port, unsigned int slot, const u8 *eth, unsigned int len)
+{
+	const struct gpon_olt_profile *p = &port->eng[slot].prof;
+	unsigned int i, vid, pcp;
+
+	if (len < 16 || eth[12] != 0x81 || eth[13] != 0x00)
+		return gpon_olt_port_gem(port, slot);
+	vid = ((eth[14] & 0x0f) << 8) | eth[15];
+	pcp = eth[14] >> 5;
+	for (i = 0; i < p->ngem; i++)
+		if ((!p->gem[i].vlan || p->gem[i].vlan == vid) && (p->gem[i].pbits & (1u << pcp)))
+			return p->gem[i].gem_port;
+	return gpon_olt_port_gem(port, slot);
+}
+
+int gpon_olt_port_gem_show(const struct gpon_olt_port *port, unsigned int slot, char *buf, size_t size)
+{
+	const struct gpon_olt_profile *p;
+	unsigned int i;
+	int n = 0;
+
+	if (slot >= port->n_eng || !port->pon.onu[slot].used)
+		return 0;
+	p = &port->eng[slot].prof;
+	for (i = 0; i < p->ngem; i++)
+		n += scnprintf(buf + n, size - n, "gem %u %u alloc %u tcont %u vlan %u pbits %02x us_mbps %u\n",
+			       gpon_olt_onu_id(slot), p->gem[i].gem_port, p->gem[i].alloc_id, p->gem[i].tcont,
+			       p->gem[i].vlan, p->gem[i].pbits, p->gem[i].us_pir / GPON_OLT_MBPS);
+	return n;
+}
+
 static int mib_byte(const struct gpon_olt_omci *e, u16 inst, u8 attr)
 {
 	u8 len = 0;
@@ -689,10 +837,16 @@ int gpon_olt_port_wifi_show(const struct gpon_olt_port *port, unsigned int slot,
 
 int gpon_olt_port_slot_of_gem(const struct gpon_olt_port *port, u16 gem_port)
 {
-	unsigned int i;
+	unsigned int i, j;
 
-	for (i = 0; i < port->n_eng; i++)
-		if (gpon_olt_port_gem(port, i) == gem_port)
+	for (i = 0; i < port->n_eng; i++) {
+		const struct gpon_olt_profile *p = &port->eng[i].prof;
+		bool mine = gpon_olt_port_gem(port, i) == gem_port;
+
+		for (j = 0; j < p->ngem && !mine; j++)
+			mine = p->gem[j].gem_port == gem_port;
+		if (mine)
 			return gpon_olt_port_online(port, i) ? (int)i : -1;
+	}
 	return -1;
 }

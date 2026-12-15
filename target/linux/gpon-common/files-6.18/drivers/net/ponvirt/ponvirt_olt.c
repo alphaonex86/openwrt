@@ -263,7 +263,7 @@ static netdev_tx_t pvo_pon_xmit(struct sk_buff *skb, struct net_device *dev)
 	for (slot = 0; slot < pvo->port.n_eng; slot++) {
 		if ((owner >= 0 && slot != (unsigned int)owner) || !gpon_olt_port_online(&pvo->port, slot))
 			continue;
-		pvo_put16(gem, gpon_olt_port_gem(&pvo->port, slot));
+		pvo_put16(gem, gpon_olt_port_ds_gem(&pvo->port, slot, skb->data, skb->len));
 		pvo_emit(PV_DS_GEM, gem, 2, skb->data, skb->len);
 	}
 	spin_unlock_bh(&pvo->lock);
@@ -389,6 +389,8 @@ static int pvo_show(struct seq_file *m, void *v)
 		if (gpon_olt_port_uni_show(&pvo->port, i, line, sizeof(line)))
 			seq_puts(m, line);
 		if (gpon_olt_port_wifi_show(&pvo->port, i, line, sizeof(line)))
+			seq_puts(m, line);
+		if (gpon_olt_port_gem_show(&pvo->port, i, line, sizeof(line)))
 			seq_puts(m, line);
 	}
 	/* the devices behind each ONU, learned from its upstream frames */

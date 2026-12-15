@@ -211,6 +211,8 @@ static int mac_show(struct seq_file *m, void *v)
 				seq_puts(m, line);
 			if (gpon_olt_port_wifi_show(&l->port, k, line, sizeof(line)))
 				seq_puts(m, line);
+			if (gpon_olt_port_gem_show(&l->port, k, line, sizeof(line)))
+				seq_puts(m, line);
 		}
 		seq_printf(m, "link %u ploam ds %llu busy %llu drop %llu us %llu ", i, l->ds_ploam, l->ploam_busy,
 			   l->ploam_drop, l->us_ploam);

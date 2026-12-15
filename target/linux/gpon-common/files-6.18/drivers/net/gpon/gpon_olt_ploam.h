@@ -16,6 +16,7 @@
 #include "gpon_common.h"
 
 #define GPON_OLT_PON_ONUS	32
+#define GPON_OLT_TCONTS		4	/* the T-CONTs one ONU is given: its data T-CONT and 3 more */
 #define GPON_OLT_PLOAM_DS_LEN	13
 #define GPON_OLT_PLOAM_US_LEN	12
 #define GPON_OLT_PASSWORD_LEN	10
@@ -95,6 +96,8 @@ struct gpon_olt_link_rec {
 	u32 eqd;
 	u16 omcc_gem;
 	u16 data_alloc;
+	u16 more_alloc[GPON_OLT_TCONTS - 1];	/* the line profile's other T-CONTs, 0: none */
+	u8 sent_more[GPON_OLT_TCONTS - 1][GPON_OLT_PLOAM_DS_LEN];
 	u32 ups;
 	u32 losses;
 	u32 lost_ms;		/* when it last left UP; 0: never */
@@ -123,6 +126,7 @@ static inline u32 gpon_olt_rtd_bits(u32 distance_m)
 
 #define GPON_OLT_OWE_PORT	0x01
 #define GPON_OLT_OWE_ALLOC	0x02
+#define GPON_OLT_OWE_MORE(i)	(0x04 << (i))	/* more_alloc[i] */
 
 /* G.984.3 9.2.3.1 Upstream_Overhead and 9.2.3.20 Extended_Burst_Length, as broadcast during acquisition: the
  * burst the OLT's receiver is set to detect. */
@@ -173,6 +177,9 @@ void gpon_olt_pon_init(struct gpon_olt_pon *p,
 		       const struct gpon_olt_ploam_ops *ops, void *sh);
 int gpon_olt_pon_authorize(struct gpon_olt_pon *p, const u8 sn[8],
 			   const u8 *password, u16 data_alloc);
+/* The Alloc-IDs of @onu_id's other T-CONTs (@n &lt; GPON_OLT_TCONTS), assigned with its data Alloc-ID at its next
+ * activation -&gt; 0, or -EINVAL for an unknown ONU-ID, too many or an invalid Alloc-ID */
+int gpon_olt_pon_more_allocs(struct gpon_olt_pon *p, u8 onu_id, const u16 *alloc, unsigned int n);
 void gpon_olt_pon_tick(struct gpon_olt_pon *p, u32 now_ms);
 void gpon_olt_pon_us(struct gpon_olt_pon *p, const u8 *m, unsigned int len,
 		     u32 now_ms);

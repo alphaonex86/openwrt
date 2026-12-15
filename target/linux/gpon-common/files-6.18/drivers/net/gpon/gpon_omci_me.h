@@ -161,6 +161,8 @@ struct omci_slot {
 #define OMCI_VID_MASK 0x0fff
 /* ME 47 #3 TP type of a bridge port on a GEM interworking TP (G.988 9.3.4). */
 #define OMCI_BRIDGE_TP_GEM_IW 5
+/* ... and on an 802.1p mapper service profile (ME 130) */
+#define OMCI_BRIDGE_TP_PBIT_MAPPER 3
 
 /* ME 131 OLT-G as the OLT last wrote it: vendor (4), equipment ID (20),
  * version (14), time of day (14). */

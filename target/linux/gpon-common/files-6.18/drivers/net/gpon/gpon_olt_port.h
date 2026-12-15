@@ -84,7 +84,7 @@ int gpon_olt_port_settings_show(const struct gpon_olt_port *port, char *buf, siz
 #define GPON_OLT_SHOW_LEN	512
 #define GPON_OLT_MBPS		125000u	/* bytes/s in one Mbit/s: a line profile's upstream limit */
 #define GPON_OLT_US_MBPS_MAX	1244	/* G.984 upstream line rate */
-#define GPON_OLT_COMMAND_LEN	96	/* one written line: the longest is "wifi" with a key and an SSID */
+#define GPON_OLT_COMMAND_LEN	160	/* one written line: the longest is "gems" with every GEM port */
 int gpon_olt_port_show(const struct gpon_olt_port *port, unsigned int slot, u32 now_ms, char *buf, size_t size);
 
 /* -> the length of @slot's Ethernet UNI lines "uni <onu> <inst> admin <a> oper <o> config <c>\n" (G.988 9.5.1 attributes
@@ -92,6 +92,12 @@ int gpon_olt_port_show(const struct gpon_olt_port *port, unsigned int slot, u32 
 int gpon_olt_port_uni_show(const struct gpon_olt_port *port, unsigned int slot, char *buf, size_t size);
 /* "wifi <onu> <band> enabled <0|1> state <check|pending> why <why> ssid <ssid>" per band the OLT manages; never the key */
 int gpon_olt_port_wifi_show(const struct gpon_olt_port *port, unsigned int slot, char *buf, size_t size);
+/* "gem <onu> <gem> alloc <alloc> tcont <t> vlan <v> pbits <hex> us_mbps <m>" per GEM port beyond the service's */
+int gpon_olt_port_gem_show(const struct gpon_olt_port *port, unsigned int slot, char *buf, size_t size);
+
+/* -> the GEM port @slot's downstream Ethernet frame @eth (@len bytes) goes on: the GEM of its 802.1Q VID and PCP, else
+ * the service's */
+u16 gpon_olt_port_ds_gem(const struct gpon_olt_port *port, unsigned int slot, const u8 *eth, unsigned int len);
 
 static inline u16 gpon_olt_port_gem(const struct gpon_olt_port *port, unsigned int slot)
 {

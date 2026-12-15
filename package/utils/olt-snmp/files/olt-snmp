@@ -1,15 +1,18 @@
 #!/usr/bin/ucode
 // SPDX-License-Identifier: GPL-2.0-or-later
-// net-snmp pass_persist program: olt-snmp <bridge|dot3|entity|ifadmin>. Reads the kernel (sysfs, rtnetlink) into
-// facts, olt_snmp.uc turns them into rows.
+// net-snmp pass_persist program: olt-snmp <bridge|dot3|entity|ifadmin|hsgq>. Reads the kernel (sysfs, rtnetlink),
+// ubus olt and UCI into facts, olt_snmp.uc turns them into rows. olt-snmp trap <raise|clear> <onu> <alarm> [value]:
+// one olt-alarms event to every snmpd UCI sink.
 'use strict';
 
 import * as fs from 'fs';
 import * as rtnl from 'rtnl';
-import { ROOTS, build, find, set_request } from 'olt_snmp';
+import * as ubus from 'ubus';
+import { cursor } from 'uci';
+import { ROOTS, build, find, set_request, trap_varbinds, trap_commands } from 'olt_snmp';
 
 const root = ARGV[0];
-if (!ROOTS[root]) {
+if (!ROOTS[root] && root != 'trap') {
 	warn(`olt-snmp: unknown root '${root}' (one of ${join(', ', keys(ROOTS))})\n`);
 	exit(1);
 }
@@ -119,12 +122,107 @@ function read_chassis() {
 	};
 }
 
+let bus = null;
+function olt_call(method, args) {
+	bus ??= ubus.connect();
+	const r = bus?.call('olt', method, args ?? {});
+	if (r == null || r.error)
+		warn(`olt-snmp: ubus olt ${method}: ${r?.error ?? ubus.error() ?? 'no ubus'}\n`);
+	return r;
+}
+
+// CPU busy % since the previous read (the first: since boot)
+let cpu_last = null;
+function read_cpu() {
+	const f = map(slice(split(trim(split(fs.readfile('/proc/stat') ?? '', '\n')[0]), /\s+/), 1), (v) => int(v));
+	if (length(f) < 4)
+		return null;
+	let total = 0;
+	for (let v in f)
+		total += v;
+	const idle = f[3] + (f[4] ?? 0), last = cpu_last ?? [0, 0];
+	cpu_last = [total, idle];
+	const dt = total - last[0];
+	return dt > 0 ? int(100 * (dt - (idle - last[1])) / dt) : null;
+}
+
+function read_memory() {
+	const m = {};
+	for (let l in split(fs.readfile('/proc/meminfo') ?? '', '\n')) {
+		const kv = match(l, /^(\w+):\s+([0-9]+)/);
+		if (kv)
+			m[kv[1]] = int(kv[2]);
+	}
+	return m.MemTotal && m.MemAvailable != null ? int(100 * (m.MemTotal - m.MemAvailable) / m.MemTotal) : null;
+}
+
+// the web/ubus logins (rpcd UCI config login)
+function read_users() {
+	const out = [];
+	cursor().foreach('rpcd', 'login', (s) => { if (s.username) push(out, s.username); });
+	return out;
+}
+
+function read_hsgq() {
+	return {
+		...read_bridge(),
+		onus: olt_call('onus')?.onus ?? [],
+		ports: filter(olt_call('ports')?.ports ?? [], (p) => !p.error),
+		users: read_users(),
+		cpu: read_cpu(),
+		memory: read_memory(),
+	};
+}
+
 function read_facts() {
+	if (root == 'hsgq')
+		return read_hsgq();
 	const f = { ifaces: read_ifaces(), chassis: root == 'entity' ? read_chassis() : null };
 	if (root == 'bridge')
 		return { ...f, ...read_bridge() };
 	return f;
 }
+
+// an HSGQ SET: the ubus olt call, a reboot, or nothing to do (saveConfigure: UCI is already on flash)
+function apply_hsgq(req) {
+	if (req.saved)
+		return true;
+	if (req.reboot) {
+		bus ??= ubus.connect();
+		bus?.call('system', 'reboot', {});
+		const err = bus ? ubus.error() : 'no ubus';
+		if (err)
+			warn(`olt-snmp: reboot: ${err}\n`);
+		return !err;
+	}
+	const r = olt_call(req.ubus, req.args);
+	return r?.ok == true;
+}
+
+// one olt-alarms event -> every sink; the ONU's serial read from ubus olt
+function send_trap(state, onu, alarm, value) {
+	const sn = match(onu ?? '', /^[0-9]+$/) ? olt_call('onu', { id: int(onu) })?.sn : null;
+	const vbs = trap_varbinds(state, onu, alarm, value, sn);
+	if (!vbs) {
+		warn(`olt-snmp: no HSGQ trap for '${alarm}' (syslog only)\n`);
+		return 0;
+	}
+	const sinks = [], ctx = cursor();
+	for (let kind in ['trapsink', 'trap2sink', 'informsink'])
+		ctx.foreach('snmpd', kind, (s) => push(sinks, { kind, host: s.host, port: s.port, community: s.community }));
+	let failed = 0;
+	for (let t in trap_commands(sinks, ctx.get('snmpd', 'trapcommunity', 'community'), vbs)) {
+		const rc = system(t.argv);
+		if (rc != 0) {
+			warn(`olt-snmp: snmptrap to ${t.to} exited ${rc}\n`);
+			failed++;
+		}
+	}
+	return failed ? 1 : 0;
+}
+
+if (root == 'trap')
+	exit(send_trap(ARGV[1], ARGV[2], ARGV[3], ARGV[4]));
 
 // a walk asks once per row: the view lives 2 s, a SET drops it
 let rows = null, facts = null, taken = 0;
@@ -165,6 +263,11 @@ for (let cmd = read_line(); cmd != null; cmd = read_line()) {
 		const req = tv ? set_request(root, facts, oid, tv[1], tv[2]) : 'wrong-type';
 		if (type(req) == 'string') {
 			reply(req);
+			continue;
+		}
+		if (root == 'hsgq') {
+			rows = null;
+			reply(apply_hsgq(req) ? 'DONE' : 'commit-failed');
 			continue;
 		}
 		rtnl.error();	// a request without a reply answers null: only the error says it failed

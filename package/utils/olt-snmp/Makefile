@@ -15,15 +15,17 @@ include $(INCLUDE_DIR)/package.mk
 define Package/olt-snmp
   SECTION:=net
   CATEGORY:=Network
-  TITLE:=OLT bridge/port/entity MIBs for net-snmp
-  DEPENDS:=+snmpd-ssl +ucode +ucode-mod-fs +ucode-mod-rtnl
+  TITLE:=OLT bridge/port/entity and HSGQ private MIBs for net-snmp
+  DEPENDS:=+snmpd-ssl +snmp-utils-ssl +ucode +ucode-mod-fs +ucode-mod-rtnl +ucode-mod-ubus +ucode-mod-uci
   PKGARCH:=all
 endef
 
 define Package/olt-snmp/description
   BRIDGE-MIB, Q-BRIDGE-MIB FDB and port VLANs, EtherLike dot3StatsTable,
   ENTITY-MIB entPhysicalTable and the IF-MIB ifAdminStatus SET, read from
-  the kernel bridge and netdevs and served through snmpd pass_persist.
+  the kernel bridge and netdevs and served through snmpd pass_persist; the
+  HSGQ private MIB (ONU, optics, MAC, users, system) from ubus olt, and the
+  olt-alarms events as HSGQ traps to the snmpd sinks.
 endef
 
 define Build/Compile

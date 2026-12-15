@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # The OLT's optics alarms: every period, each ONU's levels against UCI olt.thresholds (OLT-MANAGEMENT.md defaults),
 # 1 dB hysteresis; a raise or clear is one syslog line "olt-alarm <raise|clear> <onu> <alarm> <value>" and the
-# standing ones are $OLT_ALARMS ("<onu> <alarm> <since> <value>"), read by ubus "olt alarms".
+# standing ones are $OLT_ALARMS ("<onu> <alarm> <since> <value>"), read by ubus "olt alarms"; with olt-snmp, each is also
+# an HSGQ trap to the snmpd sinks.
 . /lib/functions/olt.sh
 
 PERIOD=${1:-60}	# 0: judge once and exit
@@ -138,6 +139,8 @@ while :; do
 				if (!(k in keep)) print "clear " k
 		}' "$OLT_TABLE" | while read -r line; do
 			logger -t olt-alarm -p daemon.warn "$line"
+			[ -x /usr/libexec/olt-snmp ] && ! /usr/libexec/olt-snmp trap $line &&
+				logger -t olt-alarm -p daemon.err "SNMP trap not sent: $line"
 		done
 		mv "$OLT_ALARMS.new" "$OLT_ALARMS"
 	fi

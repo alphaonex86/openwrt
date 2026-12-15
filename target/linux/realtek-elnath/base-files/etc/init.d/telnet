@@ -8,7 +8,7 @@
 # defense-in-depth on top of the firewall4 wan-zone input REJECT that already
 # refuses :23 from WAN: binding telnetd to the LAN address means it does not
 # even open a listening socket on the WAN interface, independent of firewall
-# state. Mirrors the LAN-only stance of 90-dropbear-lan-only for SSH.
+# state. (SSH binds every address: firewall4 keeps it off the WAN.)
 #
 # Auto-enabled at image build (rootfs.mk enables every /etc/init.d script with
 # the rc.common shebang), so no separate uci-defaults enable step is needed.

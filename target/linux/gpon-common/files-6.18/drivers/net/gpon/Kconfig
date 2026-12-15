@@ -226,6 +226,23 @@ config GPON_OLT_ROLE
 	  target; an ONU build carries none of it.  Until one exists,
 	  dev/rtl9607c-test compiles and fuzzes it on x86.
 
+config GPON_OLT_NODE
+	bool
+	depends on GPON_CORE && NET
+	help
+	  An OLT host's link to its PON node over Ethernet (gpon_olt_node.c,
+	  gpon_olt_node_net.c): the node found, its boot configuration
+	  replayed, /proc/gpon_olt_node.  Selected by the chip that has one.
+
+config RTL8277C_NODE
+	bool "RTL8277C host <-> PON node link (HSGQ G01)"
+	depends on CORTINA_NI_RTL8277C && GPON_CORE && NET
+	select GPON_OLT_NODE
+	help
+	  The RTL8277C host side of its PON node: the node link on the
+	  netdev cabled to it, with the stock host's boot configuration
+	  (rtl8277c_node.c, rtl8277c_node_boot.c).
+
 config GPON_OLT_MAC
 	bool
 	depends on GPON_CORE

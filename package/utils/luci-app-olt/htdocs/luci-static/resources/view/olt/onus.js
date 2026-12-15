@@ -17,6 +17,12 @@ var callOnuAdd = rpc.declare({ object: 'olt', method: 'onu_add',
 var callProfiles = rpc.declare({ object: 'olt', method: 'profiles', params: [ 'kind' ] });
 var callProfileSet = rpc.declare({ object: 'olt', method: 'profile_set', params: [ 'kind', 'id', 'name', 'pbit', 'us_mbps', 'uni' ] });
 var callProfileDelete = rpc.declare({ object: 'olt', method: 'profile_delete', params: [ 'kind', 'id' ] });
+var callServicePorts = rpc.declare({ object: 'olt', method: 'service_ports' });
+var callServicePortSet = rpc.declare({ object: 'olt', method: 'service_port_set', params: [ 'id', 'name', 'dev', 'vlan', 'mode', 'svlan' ] });
+var callServicePortDelete = rpc.declare({ object: 'olt', method: 'service_port_delete', params: [ 'id' ] });
+var callMacTable = rpc.declare({ object: 'olt', method: 'mac_table' });
+var callMacSet = rpc.declare({ object: 'olt', method: 'mac_set', params: [ 'mac', 'action', 'dev', 'vlan' ] });
+var callMacDelete = rpc.declare({ object: 'olt', method: 'mac_delete', params: [ 'mac' ] });
 var callOnuDelete = rpc.declare({ object: 'olt', method: 'onu_delete', params: [ 'sn' ] });
 var callOnuReboot = rpc.declare({ object: 'olt', method: 'onu_reboot', params: [ 'sn' ] });
 var callOnuActivate = rpc.declare({ object: 'olt', method: 'onu_activate', params: [ 'sn', 'active' ] });
@@ -34,7 +40,9 @@ var SETTINGS = [
 	[ 'fec_ds', _('Downstream FEC'), ONOFF ],
 	[ 'onu_isolation', _('ONU isolation'), ONOFF ],
 	[ 'uplink_vlan', _('Uplink VLAN'), [ [ 'transparent', _('Transparent: every C-VLAN reaches the uplink tagged as the ONU sent it') ],
-		[ 'filtered', _('Filtered: only the ONUs\' C-VLANs reach the uplink, tagged') ] ] ]
+		[ 'filtered', _('Filtered: only the ONUs\' C-VLANs reach the uplink, tagged') ] ] ],
+	[ 'mac_ageing', _('MAC ageing (s, the bridge\'s)'), null ],
+	[ 'mac_learn_limit', _('MAC learning limit (the bridge\'s, 0: none)'), null ]
 ];
 var LISTED = 12;	/* the list's columns: FIELDS up to the OLT RX */
 
@@ -406,6 +414,71 @@ function editProfile(kind, p) {
 	]) ]);
 }
 
+/* a modal of text inputs, fields [ key, label ]; save gets a reader of them */
+function formModal(title, fields, values, save) {
+	var box = E('table', { 'class': 'table' }, fields.map(function(f) {
+		return E('tr', { 'class': 'tr' }, [ E('td', { 'class': 'td left', 'width': '33%' }, f[1]),
+			E('td', { 'class': 'td left' }, E('input', { 'class': 'cbi-input-text', 'name': f[0],
+				'value': values[f[0]] == null ? '' : String(values[f[0]]) })) ]);
+	}));
+	ui.showModal(title, [ box, E('div', { 'class': 'right' }, [
+		E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Cancel')),
+		E('button', { 'class': 'btn cbi-button-positive', 'click': function() {
+			save(function(k) { return box.querySelector('[name="' + k + '"]').value.trim(); });
+		} }, _('Save'))
+	]) ]);
+}
+
+/* service ports: the C-VLAN an uplink port carries as an S-VLAN, translated or stacked (QinQ) */
+var SPORT_FIELDS = [ [ 'id', _('ID') ], [ 'name', _('Name') ], [ 'dev', _('Uplink port') ], [ 'vlan', _('C-VLAN') ],
+	[ 'mode', _('Mode: translate or qinq') ], [ 'svlan', _('S-VLAN (uplink side)') ] ];
+
+function renderServicePorts(r) {
+	if (r && r.error)
+		return E('p', { 'class': 'alert-message warning' }, r.error);
+	var title = _('Service port');
+	var edit = function(p) {
+		formModal(title, SPORT_FIELDS, p, function(v) {
+			callServicePortSet(+v('id'), v('name'), v('dev'), +v('vlan'), v('mode'), +v('svlan')).then(notify);
+		});
+	};
+	return E('div', {}, [ rowsTable(SPORT_FIELDS.map(function(f) { return f[1]; }).concat([ '' ]),
+		((r && r.service_ports) || []).map(function(p) {
+			return SPORT_FIELDS.map(function(f) { return p[f[0]] == null ? '-' : p[f[0]]; }).concat([ E('div', {}, [
+				E('button', { 'class': 'btn cbi-button-edit', 'click': function() { edit(p); } }, _('Edit')),
+				E('button', { 'class': 'btn cbi-button-remove', 'click': function() { callServicePortDelete(p.id).then(notify); } },
+					_('Delete')) ]) ]);
+		}), _('No service port')),
+		E('p', {}, _('Uplink ports: %s').format(((r && r.devs) || []).join(', ') || '-')),
+		E('button', { 'class': 'btn cbi-button-add', 'click': function() { edit({ mode: 'translate' }); } }, _('Add service port')) ]);
+}
+
+/* the MAC table: static and blackhole entries (kept), then the bridge's FDB as the kernel holds it */
+var MAC_FIELDS = [ [ 'mac', _('MAC') ], [ 'action', _('Action: static or blackhole') ], [ 'dev', _('Port (static)') ],
+	[ 'vlan', _('VLAN (static, 0: none)') ] ];
+
+function renderMacTable(r) {
+	if (r && r.error)
+		return E('p', { 'class': 'alert-message warning' }, r.error);
+	var edit = function(m) {
+		formModal(_('MAC entry'), MAC_FIELDS, m, function(v) {
+			callMacSet(v('mac'), v('action'), v('dev'), v('vlan') === '' ? 0 : +v('vlan')).then(notify);
+		});
+	};
+	return E('div', {}, [ rowsTable(MAC_FIELDS.map(function(f) { return f[1]; }).concat([ '' ]),
+		((r && r.entries) || []).map(function(m) {
+			return MAC_FIELDS.map(function(f) { return m[f[0]] == null ? '-' : m[f[0]]; }).concat([ E('div', {}, [
+				E('button', { 'class': 'btn cbi-button-edit', 'click': function() { edit(m); } }, _('Edit')),
+				E('button', { 'class': 'btn cbi-button-remove', 'click': function() { callMacDelete(m.mac).then(notify); } },
+					_('Delete')) ]) ]);
+		}), _('No MAC entry')),
+		E('button', { 'class': 'btn cbi-button-add', 'click': function() { edit({ action: 'static' }); } }, _('Add MAC entry')),
+		E('h4', {}, _('Bridge %s FDB').format((r && r.bridge) || '-')),
+		rowsTable([ _('MAC'), _('Port'), _('VLAN'), _('State') ], ((r && r.fdb) || []).map(function(f) {
+			return [ f.mac, f.dev, f.vlan == null ? '-' : f.vlan, f.state ];
+		}), _('Empty')) ]);
+}
+
 /* the standing alarms of olt-alarms, one line each */
 function renderAlarms(alarms) {
 	if (!alarms || !alarms.length)
@@ -440,7 +513,8 @@ function render(data, alarms, found) {
 
 return view.extend({
 	load: function() {
-		return Promise.all([ callOnus(), callAlarms(), callPorts(), callAutofind(), callProfiles('line'), callProfiles('service') ]);
+		return Promise.all([ callOnus(), callAlarms(), callPorts(), callAutofind(), callProfiles('line'), callProfiles('service'),
+			callServicePorts(), callMacTable() ]);
 	},
 
 	render: function(data) {
@@ -448,17 +522,22 @@ return view.extend({
 		var portBox = E('div', {}, renderPorts(data[2].ports));
 		var lineBox = E('div', {}, renderProfiles('line', data[4]));
 		var serviceBox = E('div', {}, renderProfiles('service', data[5]));
+		var sportBox = E('div', {}, renderServicePorts(data[6]));
+		var macBox = E('div', {}, renderMacTable(data[7]));
 		poll.add(function() {
 			return Promise.all([ callOnus(), callAlarms(), callAutofind(), callPorts(), callProfiles('line'),
-				callProfiles('service') ]).then(function(fresh) {
+				callProfiles('service'), callServicePorts(), callMacTable() ]).then(function(fresh) {
 				box.replaceChildren(render(fresh[0], fresh[1], fresh[2]));
 				portBox.replaceChildren(renderPorts(fresh[3].ports));
 				lineBox.replaceChildren(renderProfiles('line', fresh[4]));
 				serviceBox.replaceChildren(renderProfiles('service', fresh[5]));
+				sportBox.replaceChildren(renderServicePorts(fresh[6]));
+				macBox.replaceChildren(renderMacTable(fresh[7]));
 			});
 		}, 5);
 		return E('div', { 'class': 'cbi-map' }, [ E('h2', {}, _('PON ports')), portBox, E('h2', {}, PROFILES.line[0]), lineBox,
-			E('h2', {}, PROFILES.service[0]), serviceBox, E('h2', {}, _('ONUs')), box ]);
+			E('h2', {}, PROFILES.service[0]), serviceBox, E('h2', {}, _('Service ports')), sportBox,
+			E('h2', {}, _('MAC table')), macBox, E('h2', {}, _('ONUs')), box ]);
 	},
 
 	handleSave: null,

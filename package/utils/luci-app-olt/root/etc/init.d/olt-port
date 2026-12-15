@@ -39,6 +39,7 @@ start_service() {
 	done
 	config_load olt
 	config_foreach apply_onu onu
+	err=$(olt_l2_apply 2>&1) || logger -t olt-port -p daemon.err "service ports, MAC entries: $err"
 }
 
 reload_service() {

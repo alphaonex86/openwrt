@@ -10,7 +10,10 @@ OLT_TABLE0=$OLT_TABLE OLT_PON_DEV0=$OLT_PON_DEV
 OLT_BASELINE=${OLT_BASELINE:-/etc/olt/rx_baseline}
 OLT_BASELINE_RUN=${OLT_BASELINE_RUN:-/var/run/olt/rx_baseline}
 OLT_WIFI_KEYS=${OLT_WIFI_KEYS:-/etc/olt/wifi_keys}	# "<sn> <band> <key>", root only: a key is never read back
-OLT_PORT_KEYS="max_distance_km auth vlan laser fec_ds onu_isolation uplink_vlan line_profile service_profile"
+OLT_PORT_KEYS="max_distance_km auth vlan laser fec_ds onu_isolation uplink_vlan line_profile service_profile mac_ageing mac_learn_limit"
+OLT_TC_STATE=${OLT_TC_STATE:-/var/run/olt/tc}	# "<dev> <ingress|egress> <pref>": the tc filters olt_l2_apply owns
+OLT_FDB_STATE=${OLT_FDB_STATE:-/var/run/olt/fdb}	# "<mac> <dev> <vlan>": the static FDB entries olt_l2_apply owns
+OLT_TC_PREF=32768	# our filters from here up, before bridger's (0xbb00): a rewrite or a drop comes first
 
 # Flash is written only for a FORCED setting (an operator override): an auto ONU's state lives in RAM, and a call that
 # changes nothing writes nothing.
@@ -82,6 +85,10 @@ olt_port_apply() {
 		olt_uplink_apply "$2"
 		return
 		;;
+	mac_ageing|mac_learn_limit)
+		olt_bridge_apply "$1" "$2"
+		return
+		;;
 	line_profile|service_profile)
 		olt_profile_template "${1%_profile}" "$2"
 		return
@@ -109,8 +116,7 @@ olt_uplink_vids() {
 olt_uplink_apply() {
 	local br sec vid dev want have name
 	case "$1" in transparent|filtered) ;; *) echo "uplink_vlan: transparent or filtered, not '$1'" >&2; return 1 ;; esac
-	br=$(readlink "/sys/class/net/$OLT_PON_DEV/master") || { echo "uplink_vlan: $OLT_PON_DEV is not a bridge port" >&2; return 1; }
-	br=${br##*/}
+	br=$(olt_bridge) || return 1
 	sec=$(uci -X -q show network | sed -n "s/^network\.\([^.]*\)\.name='$br'$/\1/p" | head -1)
 	[ -n "$sec" ] || { echo "uplink_vlan: no UCI network device section names $br" >&2; return 1; }
 	want=0
@@ -130,6 +136,148 @@ olt_uplink_apply() {
 		done
 	done
 	uci commit network && ubus call network reload || { echo "uplink_vlan: netifd refused the bridge change" >&2; return 1; }
+}
+
+# olt_bridge: the bridge holding the PON port olt_use_port chose
+olt_bridge() {
+	local br
+	br=$(readlink "/sys/class/net/$OLT_PON_DEV/master") || { echo "$OLT_PON_DEV is not a bridge port" >&2; return 1; }
+	echo "${br##*/}"
+}
+
+# olt_bridge_apply <mac_ageing|mac_learn_limit> <value>: the MAC table of the PON port's bridge (every port of it):
+# ageing in s (10..1000000), the learnt-entry limit (0: none; static entries do not count)
+olt_bridge_apply() {
+	local br
+	case "$2" in ''|*[!0-9]*) echo "$1: a number, not '$2'" >&2; return 1 ;; esac
+	br=$(olt_bridge) || return 1
+	case "$1" in
+	mac_ageing)
+		[ "$2" -ge 10 ] && [ "$2" -le 1000000 ] || { echo "mac_ageing: 10 to 1000000 s, not $2" >&2; return 1; }
+		echo $(($2 * 100)) 2>/dev/null > "/sys/class/net/$br/bridge/ageing_time" ||
+			{ echo "mac_ageing: $br refused ageing_time" >&2; return 1; }
+		;;
+	mac_learn_limit)
+		ip link set dev "$br" type bridge fdb_max_learned "$2" ||
+			{ echo "mac_learn_limit: $br refused fdb_max_learned (an ip without it: ip-tiny or ip-full)" >&2; return 1; }
+		;;
+	*) echo "'$1' is not a bridge setting" >&2; return 1 ;;
+	esac
+}
+
+# Service ports, UCI config service_port 'spt_<id>': the C-VLAN (vlan) one uplink bridge port (dev) carries as svlan:
+# mode translate (the tag rewritten C <-> S) or qinq (an 802.1ad S tag pushed over the C one, popped on the way in).
+# The bridge stays in C-VLANs: the rewrite is a tc flower + act_vlan pair on dev, egress and ingress.
+# olt_service_port_check <dev> <vlan> <mode> <svlan>: a valid service port, else non-zero, why on stderr
+olt_service_port_check() {
+	local v
+	case "$3" in translate|qinq) ;; *) echo "mode: translate or qinq, not '$3'" >&2; return 1 ;; esac
+	for v in "$2" "$4"; do
+		case "$v" in ''|*[!0-9]*) echo "VLAN '$v': 1 to 4094" >&2; return 1 ;; esac
+		[ "$v" -ge 1 ] && [ "$v" -le 4094 ] || { echo "VLAN $v: 1 to 4094" >&2; return 1; }
+	done
+	[ -d "/sys/class/net/$1/brport" ] || { echo "dev '$1': not a bridge port" >&2; return 1; }
+}
+
+# MAC entries, UCI config mac 'mac_<12 hex digits>': mac, action static (pinned on port dev, optional vlan) or blackhole
+# (dropped on every port of the PON ports' bridges, as source or destination).
+# olt_mac_check <mac> <static|blackhole> [<dev> [<vlan>]]: a valid entry, else non-zero, why on stderr
+olt_mac_check() {
+	echo "$1" | grep -q -i '^[0-9a-f]\{2\}\(:[0-9a-f]\{2\}\)\{5\}$' || { echo "mac: aa:bb:cc:dd:ee:ff, not '$1'" >&2; return 1; }
+	case "$2" in
+	blackhole) return 0 ;;
+	static) ;;
+	*) echo "action: static or blackhole, not '$2'" >&2; return 1 ;;
+	esac
+	[ -d "/sys/class/net/$3/brport" ] || { echo "dev '$3': not a bridge port" >&2; return 1; }
+	case "${4:-0}" in *[!0-9]*) echo "vlan '$4': 0 (none) to 4094" >&2; return 1 ;; esac
+	[ "${4:-0}" -le 4094 ] || { echo "vlan $4: 0 (none) to 4094" >&2; return 1; }
+	[ "${4:-0}" = 0 ] || [ "$(cat "/sys/class/net/$3/brport/bridge/bridge/vlan_filtering" 2>/dev/null)" = 1 ] ||
+		{ echo "vlan $4: the bridge of $3 has no VLAN filtering (uplink_vlan filtered): no VLAN on its entries" >&2; return 1; }
+}
+
+# olt_sections <type>: the UCI olt sections of that type
+olt_sections() {
+	uci -q show olt | sed -n "s/^olt\.\([A-Za-z0-9_]*\)=$1$/\1/p"
+}
+
+# olt_l2_rules: "<dev> <ingress|egress> <protocol> <flower match and action>", one tc filter per line: each blackhole
+# MAC dropped on every port of the PON ports' bridges, then each service port's VLAN rewrite (continue: the bridge's
+# own filters, bridger's, still run)
+olt_l2_rules() {
+	local sec port br dev mac vid mode svid brs= bad=
+	for port in $(olt_ports); do
+		olt_use_port "$port" && br=$(olt_bridge 2>/dev/null) || continue
+		case " $brs " in *" $br "*) ;; *) brs="$brs $br" ;; esac
+	done
+	for sec in $(olt_sections mac); do
+		[ "$(uci -q get "olt.$sec.action")" = blackhole ] || continue
+		mac=$(uci -q get "olt.$sec.mac")
+		for br in $brs; do
+			for dev in /sys/class/net/$br/brif/*; do
+				echo "${dev##*/} ingress all src_mac $mac action drop"
+				echo "${dev##*/} ingress all dst_mac $mac action drop"
+			done
+		done
+	done
+	for sec in $(olt_sections service_port); do
+		dev=$(uci -q get "olt.$sec.dev") vid=$(uci -q get "olt.$sec.vlan")
+		mode=$(uci -q get "olt.$sec.mode") svid=$(uci -q get "olt.$sec.svlan")
+		olt_service_port_check "$dev" "$vid" "$mode" "$svid" 2>/dev/null || {
+			echo "$sec: $(olt_service_port_check "$dev" "$vid" "$mode" "$svid" 2>&1)" >&2
+			bad=1
+			continue
+		}
+		case "$mode" in
+		translate)
+			echo "$dev egress 802.1Q vlan_id $vid action vlan modify id $svid continue"
+			echo "$dev ingress 802.1Q vlan_id $svid action vlan modify id $vid continue"
+			;;
+		qinq)
+			echo "$dev egress 802.1Q vlan_id $vid action vlan push id $svid protocol 802.1ad continue"
+			echo "$dev ingress 802.1ad vlan_id $svid vlan_ethtype 802.1Q cvlan_id $vid action vlan pop continue"
+			;;
+		esac
+	done
+	[ -z "$bad" ]
+}
+
+# olt_l2_apply: the service ports, blackhole and static MAC entries of UCI to tc and the bridges' FDB; what it set
+# before is removed first (OLT_TC_STATE, OLT_FDB_STATE). Any refusal: non-zero, every why on stderr
+olt_l2_apply() {
+	local rules dev dir pref proto rest sec mac vid err=
+	rules=$(olt_l2_rules) || err=1
+	mkdir -p "${OLT_TC_STATE%/*}" "${OLT_FDB_STATE%/*}" || return 1
+	[ -f "$OLT_TC_STATE" ] && while read -r dev dir pref; do
+		[ -e "/sys/class/net/$dev" ] || continue	# the netdev is gone, its filters with it
+		tc filter del dev "$dev" "$dir" pref "$pref" || { echo "tc: $dev $dir pref $pref not removed" >&2; err=1; }
+	done < "$OLT_TC_STATE"
+	[ -f "$OLT_FDB_STATE" ] && while read -r mac dev vid; do
+		[ -e "/sys/class/net/$dev" ] || continue
+		bridge fdb del "$mac" dev "$dev" master $([ "$vid" = 0 ] || echo vlan "$vid") ||
+			{ echo "fdb: $mac on $dev not removed" >&2; err=1; }
+	done < "$OLT_FDB_STATE"
+	: > "$OLT_TC_STATE" && : > "$OLT_FDB_STATE" || return 1
+	pref=$OLT_TC_PREF
+	while read -r dev dir proto rest; do
+		[ -n "$dev" ] || continue
+		tc qdisc show dev "$dev" | grep -q clsact || tc qdisc add dev "$dev" clsact ||
+			{ echo "tc: no clsact on $dev" >&2; err=1; continue; }
+		tc filter add dev "$dev" "$dir" pref "$pref" protocol "$proto" flower $rest ||
+			{ echo "tc: $dev $dir $proto $rest refused" >&2; err=1; continue; }
+		echo "$dev $dir $pref" >> "$OLT_TC_STATE"
+		pref=$((pref + 1))
+	done <<EOF
+$rules
+EOF
+	for sec in $(olt_sections mac); do
+		[ "$(uci -q get "olt.$sec.action")" = static ] || continue
+		mac=$(uci -q get "olt.$sec.mac") dev=$(uci -q get "olt.$sec.dev") vid=$(uci -q get "olt.$sec.vlan") || vid=0
+		bridge fdb replace "$mac" dev "$dev" master static $([ "$vid" = 0 ] || echo vlan "$vid") ||
+			{ echo "fdb: static $mac on $dev refused" >&2; err=1; continue; }
+		echo "$mac $dev $vid" >> "$OLT_FDB_STATE"
+	done
+	[ -z "$err" ]
 }
 
 # olt_onu_apply <sn> <vlan>: authorizes the serial on its C-VLAN (0: none) in the PON MAC; a filtered uplink admits it

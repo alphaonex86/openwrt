@@ -10,7 +10,9 @@
 					"alarms",
 					"port",
 					"autofind",
-					"profiles"
+					"profiles",
+						"service_ports",
+						"mac_table"
 				]
 			},
 			"uci": [ "olt" ]
@@ -26,7 +28,11 @@
 					"onu_reboot",
 					"onu_activate",
 					"profile_set",
-					"profile_delete"
+					"profile_delete",
+						"service_port_set",
+						"service_port_delete",
+						"mac_set",
+						"mac_delete"
 				]
 			},
 			"uci": [ "olt" ]

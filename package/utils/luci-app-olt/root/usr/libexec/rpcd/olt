@@ -142,6 +142,15 @@ port_object() {
 		END { printf "%d %d %s\n", n, o, (w == "" ? "-" : w) }' "$TABLE")
 	json_add_int line_profile "$(uci -q get "olt.$port.line_profile" || echo 1)"
 	json_add_int service_profile "$(uci -q get "olt.$port.service_profile" || echo 1)"
+	# the bridge's MAC table settings, read back from the kernel
+	if br=$(olt_bridge 2>/dev/null); then
+		json_add_string bridge "$br"
+		ageing=$(cat "/sys/class/net/$br/bridge/ageing_time" 2>/dev/null) && json_add_int mac_ageing $(((ageing + 50) / 100))
+		for key in fdb_max_learned:mac_learn_limit fdb_n_learned:mac_learned; do
+			v=$(ip -d link show dev "$br" 2>/dev/null | sed -n "s/.* ${key%:*} \([0-9]*\).*/\1/p")
+			[ -z "$v" ] || json_add_int "${key#*:}" "$v"
+		done
+	fi
 	json_add_int onus "$1"
 	json_add_int online "$2"
 	[ "$3" = - ] || json_add_string worst_olt_rx_dbm "$3"
@@ -158,7 +167,10 @@ list)
 		'"profile_set": { "kind": "", "id": 1, "name": "", "pbit": 0, "us_mbps": 0, "uni": "" },' \
 		'"profile_delete": { "kind": "", "id": 1 },' \
 		'"onu_wifi_set": { "port": "", "sn": "", "band": 0, "ssid": "", "key": "", "enabled": true },' \
-		'"onu_reboot": { "port": "", "sn": "" }, "onu_activate": { "port": "", "sn": "", "active": true } }'
+		'"onu_reboot": { "port": "", "sn": "" }, "onu_activate": { "port": "", "sn": "", "active": true },' \
+		'"service_ports": {}, "service_port_set": { "id": 1, "name": "", "dev": "", "vlan": 1, "mode": "", "svlan": 1 },' \
+		'"service_port_delete": { "id": 1 }, "mac_table": { "port": "" },' \
+		'"mac_set": { "mac": "", "action": "", "dev": "", "vlan": 0 }, "mac_delete": { "mac": "" } }'
 	;;
 call)
 	read -r input
@@ -413,6 +425,153 @@ call)
 			json_add_boolean ok 1
 		else
 			json_add_string error "$kind profile $id not removed from /etc/config/olt"
+		fi
+		json_dump
+		;;
+	service_ports)
+		# each service port of UCI, and the bridge ports one may name (every bridge port of every PON port's bridge)
+		json_init
+		json_add_array service_ports
+		for sec in $(olt_sections service_port); do
+			json_add_object
+			json_add_int id "${sec#spt_}"
+			for key in name dev mode; do
+				v=$(uci -q get "olt.$sec.$key") && json_add_string "$key" "$v"
+			done
+			for key in vlan svlan; do
+				v=$(uci -q get "olt.$sec.$key") && json_add_int "$key" "$v"
+			done
+			json_close_object
+		done
+		json_close_array
+		json_add_array devs
+		for p in $(olt_ports); do
+			olt_use_port "$p" && br=$(olt_bridge 2>/dev/null) || continue
+			for dev in /sys/class/net/$br/brif/*; do
+				[ "${dev##*/}" = "$OLT_PON_DEV" ] || json_add_string "" "${dev##*/}"
+			done
+		done
+		json_close_array
+		json_dump
+		;;
+	service_port_set)
+		# kept in UCI, then every service port and MAC entry applied again (olt_l2_apply)
+		for key in id name dev vlan mode svlan; do
+			eval "$key="
+			json_get_var "$key" "$key"
+		done
+		json_init
+		err=
+		case "$id" in ''|*[!0-9]*|0) err="id: a number from 1" ;; esac
+		case "$name" in *[!A-Za-z0-9_.\ -]*) err="name: letters, digits, space, _ . and - only" ;; esac
+		[ -n "$err" ] || err=$(olt_service_port_check "$dev" "$vlan" "$mode" "$svlan" 2>&1)
+		if [ -z "$err" ]; then
+			for sec in $(olt_sections service_port); do
+				[ "$sec" != "spt_$id" ] && [ "$(uci -q get "olt.$sec.dev")" = "$dev" ] || continue
+				[ "$(uci -q get "olt.$sec.vlan")" = "$vlan" ] && err="C-VLAN $vlan on $dev is already service port ${sec#spt_}"
+				[ "$mode" = translate ] && [ "$(uci -q get "olt.$sec.mode")" = translate ] &&
+					[ "$(uci -q get "olt.$sec.svlan")" = "$svlan" ] && err="S-VLAN $svlan on $dev is already service port ${sec#spt_}"
+			done
+		fi
+		if [ -n "$err" ]; then
+			json_add_string error "$err"
+		elif ! olt_uci_keep "olt.spt_$id" service_port "dev=$dev" "vlan=$vlan" "mode=$mode" "svlan=$svlan" \
+			${name:+"name=$name"}; then
+			json_add_string error "service port $id not saved in /etc/config/olt"
+		elif err=$(olt_l2_apply 2>&1); then
+			json_add_boolean ok 1
+		else
+			json_add_string error "service port $id saved, not applied: $err"
+		fi
+		json_dump
+		;;
+	service_port_delete)
+		json_get_var id id
+		json_init
+		if [ "$(uci -q get "olt.spt_$id")" != service_port ]; then
+			json_add_string error "no service port '$id'"
+		elif ! olt_uci_drop "olt.spt_$id"; then
+			json_add_string error "service port $id not removed from /etc/config/olt"
+		elif err=$(olt_l2_apply 2>&1); then
+			json_add_boolean ok 1
+		else
+			json_add_string error "service port $id removed, the rest not applied again: $err"
+		fi
+		json_dump
+		;;
+	mac_table)
+		# the port's bridge FDB (bridge fdb show: learnt, static, the bridge's own), then the MAC entries of UCI
+		json_init
+		if br=$(olt_bridge 2>&1); then
+			json_add_string bridge "$br"
+			json_add_array fdb
+			fdb=$(bridge fdb show br "$br") || json_add_string error "bridge fdb show br $br failed"
+			while read -r mac dev name rest; do
+				[ "$dev" = dev ] || continue
+				json_add_object
+				json_add_string mac "$mac"
+				json_add_string dev "$name"
+				case " $rest " in *" vlan "*) v=${rest#*vlan }; json_add_int vlan "${v%% *}" ;; esac
+				case " $rest " in
+				*" permanent "*) json_add_string state permanent ;;
+				*" static "*) json_add_string state static ;;
+				*) json_add_string state learnt ;;
+				esac
+				json_close_object
+			done <<EOF
+$fdb
+EOF
+			json_close_array
+		else
+			json_add_string error "$br"
+		fi
+		json_add_array entries
+		for sec in $(olt_sections mac); do
+			json_add_object
+			for key in mac action dev; do
+				v=$(uci -q get "olt.$sec.$key") && json_add_string "$key" "$v"
+			done
+			v=$(uci -q get "olt.$sec.vlan") && json_add_int vlan "$v"
+			json_close_object
+		done
+		json_close_array
+		json_dump
+		;;
+	mac_set)
+		# static: pinned on a bridge port (optional VLAN); blackhole: dropped on every port; kept in UCI, applied again
+		for key in mac action dev vlan; do
+			eval "$key="
+			json_get_var "$key" "$key"
+		done
+		mac=$(echo "$mac" | tr 'A-F' 'a-f')
+		json_init
+		sec=mac_$(echo "$mac" | tr -d ':')
+		if ! err=$(olt_mac_check "$mac" "$action" "$dev" "$vlan" 2>&1); then
+			json_add_string error "$err"
+		elif [ "$action" = blackhole ] && ! olt_uci_drop "olt.$sec" dev vlan; then
+			json_add_string error "$mac not saved in /etc/config/olt"
+		elif ! olt_uci_keep "olt.$sec" mac "mac=$mac" "action=$action" \
+			$([ "$action" = static ] && echo "dev=$dev" "vlan=${vlan:-0}"); then
+			json_add_string error "$mac not saved in /etc/config/olt"
+		elif err=$(olt_l2_apply 2>&1); then
+			json_add_boolean ok 1
+		else
+			json_add_string error "$mac saved, not applied: $err"
+		fi
+		json_dump
+		;;
+	mac_delete)
+		json_get_var mac mac
+		sec=mac_$(echo "$mac" | tr -d ':' | tr 'A-F' 'a-f')
+		json_init
+		if [ "$(uci -q get "olt.$sec")" != mac ]; then
+			json_add_string error "no MAC entry '$mac'"
+		elif ! olt_uci_drop "olt.$sec"; then
+			json_add_string error "$mac not removed from /etc/config/olt"
+		elif err=$(olt_l2_apply 2>&1); then
+			json_add_boolean ok 1
+		else
+			json_add_string error "$mac removed, the rest not applied again: $err"
 		fi
 		json_dump
 		;;

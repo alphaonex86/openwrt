@@ -508,14 +508,14 @@ static int l3fe_pdpid_map_set(void __iomem *ne, u32 idx, u32 pdpid)
 
 /* APPEND one static L2FE FDB entry {mac} -> {ldpid, valid, ...
  * dev/MEASURED-cortina-l3fe.c.md sec 42. */
-static int l3fe_fdb_static_add(void __iomem *ne, const u8 *mac, u32 ldpid)
+static int l3fe_fdb_static_add(void __iomem *ne, const u8 *mac, bool scind, u32 ldpid)
 {
 	/* ★ THE KEY PACK AND THE ACTION WORD ARE THE COMMON LAYER'S, ...
 	 * dev/MEASURED-cortina-l3fe.c.md sec 28. */
 	u32 d3, d2, d1;
 	u32 d0 = cortina_ni_l2fe_fdb_action(ldpid);
 
-	cortina_ni_l2fe_fdb_key(mac, &d3, &d2, &d1);
+	cortina_ni_l2fe_fdb_key(mac, scind, &d3, &d2, &d1);
 
 	writel(0, ne + L3FE_FDB_CMD_RETURN);
 	writel(d3, ne + L3FE_FDB_DATA3);
@@ -526,7 +526,7 @@ static int l3fe_fdb_static_add(void __iomem *ne, const u8 *mac, u32 ldpid)
 	return l3fe_access_wait(ne, L3FE_FDB_ACCESS, L3FE_GO);
 }
 
-int cortina_l3fe_hw_l3_forward_enable(void __iomem *ne, const u8 *router_mac)
+int cortina_l3fe_hw_l3_forward_enable(void __iomem *ne, const u8 *router_mac, bool fdb_key_scind)
 {
 	int i, ret;
 
@@ -600,7 +600,7 @@ int cortina_l3fe_hw_l3_forward_enable(void __iomem *ne, const u8 *router_mac)
 
 		/* 5. ★ THE terminating DS-WAN delivery: static FDB entry {WAN ...
 		 * dev/MEASURED-cortina-l3fe.c.md sec 36. */
-		ret = l3fe_fdb_static_add(ne, wan_mac, L3FE_LDPID_L3_WAN);
+		ret = l3fe_fdb_static_add(ne, wan_mac, fdb_key_scind, L3FE_LDPID_L3_WAN);
 		if (ret)
 			return ret;
 	}

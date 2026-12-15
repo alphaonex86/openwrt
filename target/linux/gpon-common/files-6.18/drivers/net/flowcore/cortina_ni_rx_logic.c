@@ -18,12 +18,13 @@ u32 rx_hdri_get(const u32 *w, unsigned int bit, unsigned int width)
 /* Pack a MAC into the FDB key words (aal __aal_mac_2_fdb_data; vid/scind/dot1p
  * = 0) - shared by the append and the lookup-only path in cortina-ni-rx.c so
  * both hash to the same bucket. */
-void cortina_ni_l2fe_fdb_key(const u8 *mac, u32 *d3, u32 *d2, u32 *d1)
+void cortina_ni_l2fe_fdb_key(const u8 *mac, bool scind, u32 *d3, u32 *d2, u32 *d1)
 {
 	*d3 = (mac[0] >> 5) & 0x7;
 	*d2 = ((u32)(mac[0] & 0x1f) << 27) | ((u32)mac[1] << 19) |
 	      ((u32)mac[2] << 11) | ((u32)mac[3] << 3) | ((mac[4] >> 5) & 0x7);
-	*d1 = (u32)(((mac[4] & 0x1f) << 8) | mac[5]) << 19;
+	*d1 = (u32)(((mac[4] & 0x1f) << 8) | mac[5]) << 19 |
+	      (scind ? CA_NI_L2FE_FDB_KEY_SCIND : 0);
 }
 
 /* Declared deviation from moved-verbatim, both functions below: the shell passed its device state

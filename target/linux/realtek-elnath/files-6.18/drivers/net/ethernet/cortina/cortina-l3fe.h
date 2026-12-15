@@ -36,7 +36,7 @@ int cortina_l3fe_mask_write(void __iomem *ne, u32 idx,
 
 /* ★ Divergence B - enable HW L3-forwarding into the main hash ...
  * dev/MEASURED-cortina-l3fe.h.md sec 4. */
-int cortina_l3fe_hw_l3_forward_enable(void __iomem *ne, const u8 *router_mac);
+int cortina_l3fe_hw_l3_forward_enable(void __iomem *ne, const u8 *router_mac, bool fdb_key_scind);
 
 /* ★ The per-L3-interface T2 ADMISSION (stock ca_l3_intf_add ...
  * dev/MEASURED-cortina-l3fe.h.md sec 5. */

@@ -346,6 +346,7 @@ struct cortina_ni {
 	bool			gphy_patched[CA_NI_GPHY_COUNT];
 	bool			gphy_uc_patch;	/* DT cortina,gphy-uc-patch: the APRO uC patch/establish/cal path */
 	bool			my_mac_cam_on;	/* DT cortina,my-mac-cam present */
+	bool			fdb_key_scind;	/* DT cortina,fdb-key-scind: FDB keys carry scind 1 */
 	u32			my_mac_cam[2];	/* its <access entry>: the L3 CAM MAC-DA entry keyed on our MAC */
 	struct cortina_ni_tx	*tx;
 	struct cortina_ni_rx	*rx;
@@ -426,11 +427,11 @@ void cortina_ni_leds_link_set(u32 link);
 
 /* Program a static L2FE FDB entry {mac -> ldpid} and return ...
  * dev/MEASURED-cortina-ni.h.md sec 18. */
-int cortina_ni_l2fe_fdb_add_idx(void __iomem *base, const u8 *mac, u32 ldpid);
+int cortina_ni_l2fe_fdb_add_idx(void __iomem *base, const u8 *mac, bool scind, u32 ldpid);
 
 /* LOOK UP {mac} in the L2FE FDB - no table write - and report ...
  * dev/MEASURED-cortina-ni.h.md sec 19. */
-int cortina_ni_l2fe_fdb_lookup_idx(void __iomem *base, const u8 *mac,
+int cortina_ni_l2fe_fdb_lookup_idx(void __iomem *base, const u8 *mac, bool scind,
 				   u32 *ldpid_out);
 
 /* L3FE main-hash flow engine (nf_flow_table HW offload backend

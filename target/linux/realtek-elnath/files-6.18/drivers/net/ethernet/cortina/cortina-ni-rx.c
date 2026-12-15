@@ -1793,11 +1793,11 @@ static int cortina_ni_l2fe_fdb_read_idx(void __iomem *base, u32 d3, u32 d2,
 	return idx;
 }
 
-int cortina_ni_l2fe_fdb_add_idx(void __iomem *base, const u8 *mac, u32 ldpid)
+int cortina_ni_l2fe_fdb_add_idx(void __iomem *base, const u8 *mac, bool scind, u32 ldpid)
 {
 	u32 d0, d1, d2, d3, acc;
 
-	cortina_ni_l2fe_fdb_key(mac, &d3, &d2, &d1);
+	cortina_ni_l2fe_fdb_key(mac, scind, &d3, &d2, &d1);
 	d0 = cortina_ni_l2fe_fdb_action(ldpid);
 
 	writel(0, base + CA_NI_L2FE_FDB_CMD_RETURN);
@@ -1816,13 +1816,13 @@ int cortina_ni_l2fe_fdb_add_idx(void __iomem *base, const u8 *mac, u32 ldpid)
 
 /* LOOK UP @mac in the L2FE FDB without touching the table, ...
  * dev/MEASURED-cortina-ni-rx.c.md sec 62. */
-int cortina_ni_l2fe_fdb_lookup_idx(void __iomem *base, const u8 *mac,
+int cortina_ni_l2fe_fdb_lookup_idx(void __iomem *base, const u8 *mac, bool scind,
 				   u32 *ldpid_out)
 {
 	u32 d1, d2, d3, act = 0;
 	int idx;
 
-	cortina_ni_l2fe_fdb_key(mac, &d3, &d2, &d1);
+	cortina_ni_l2fe_fdb_key(mac, scind, &d3, &d2, &d1);
 	idx = cortina_ni_l2fe_fdb_read_idx(base, d3, d2, d1, &act);
 	if (idx < 0)
 		return -1;
@@ -1834,7 +1834,7 @@ int cortina_ni_l2fe_fdb_lookup_idx(void __iomem *base, const u8 *mac,
 static void cortina_ni_rx_fdb_append(struct cortina_ni *ni, const u8 *mac,
 				     u32 ldpid)
 {
-	int idx = cortina_ni_l2fe_fdb_add_idx(ni_base(ni), mac, ldpid);
+	int idx = cortina_ni_l2fe_fdb_add_idx(ni_base(ni), mac, ni->fdb_key_scind, ldpid);
 
 	dev_info(ni->dev, "fdb-add: %pM -> ldpid 0x%02x : entry_idx=%d %s\n",
 		 mac, ldpid, idx, idx < 0 ? "(FAILED)" : "(HIT)");

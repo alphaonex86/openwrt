@@ -2275,6 +2275,7 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 	}
 	if (!ds_leg) {
 		int lut = cortina_ni_l2fe_fdb_add_idx(cn_l3e->ne_base, gw_dmac,
+						      cn_l3e->ni->fdb_key_scind,
 						      CA_NI_RX_L3WAN_LDPID);
 
 		if (lut < 0) {
@@ -2290,7 +2291,8 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 		 * dev/MEASURED-cortina-ni-flowoffload.c.md sec 92. */
 		u32 lan_ldpid = 0;
 		int lut = cortina_ni_l2fe_fdb_lookup_idx(cn_l3e->ne_base,
-							gw_dmac, &lan_ldpid);
+							gw_dmac, cn_l3e->ni->fdb_key_scind,
+							&lan_ldpid);
 
 		if (lut < 0) {
 			cn_rep_dbg("refuse: DS next-hop %pM not in the L2-FDB (keeps SW path)\n",
@@ -2728,7 +2730,8 @@ static int cn_l3e_init(struct cn_l3e *l3e)
 	if (hw_l3_fwd) {
 		ret = cortina_l3fe_hw_l3_forward_enable(l3e->ne_base,
 							l3e->router_mac_valid ?
-							l3e->router_mac : NULL);
+							l3e->router_mac : NULL,
+							l3e->ni->fdb_key_scind);
 		dev_info(l3e->dev,
 			 "l3fe: HW L3-forwarding %s (miss->CPU, mac-cam %s, 5-tuple mask %d)\n",
 			 ret ? "enable FAILED" : "ENABLED",

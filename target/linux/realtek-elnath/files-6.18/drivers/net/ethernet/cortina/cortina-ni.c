@@ -1140,6 +1140,7 @@ static int cortina_ni_probe(struct platform_device *pdev)
 	if (ret < 0)
 		return dev_err_probe(dev, ret, "cortina,my-mac-cam: <access entry> in the NE window expected\n");
 	ni->my_mac_cam_on = ret;
+	ni->fdb_key_scind = of_property_read_bool(dev->of_node, "cortina,fdb-key-scind");
 
 	cortina_ni_scan_phys(ni);
 

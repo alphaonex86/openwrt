@@ -12,7 +12,10 @@ var callPorts = rpc.declare({ object: 'olt', method: 'ports' });
 var callPort = rpc.declare({ object: 'olt', method: 'port', params: [ 'port' ] });
 var callPortSet = rpc.declare({ object: 'olt', method: 'port_set', params: [ 'port', 'key', 'value' ] });
 var callAutofind = rpc.declare({ object: 'olt', method: 'autofind' });
-var callOnuAdd = rpc.declare({ object: 'olt', method: 'onu_add', params: [ 'sn', 'vlan', 'name', 'nap' ] });
+var callOnuAdd = rpc.declare({ object: 'olt', method: 'onu_add', params: [ 'sn', 'vlan', 'name', 'nap', 'line_profile' ] });
+var callLineProfiles = rpc.declare({ object: 'olt', method: 'line_profiles' });
+var callLineProfileSet = rpc.declare({ object: 'olt', method: 'line_profile_set', params: [ 'id', 'name', 'pbit', 'us_mbps' ] });
+var callLineProfileDelete = rpc.declare({ object: 'olt', method: 'line_profile_delete', params: [ 'id' ] });
 var callOnuDelete = rpc.declare({ object: 'olt', method: 'onu_delete', params: [ 'sn' ] });
 var callOnuReboot = rpc.declare({ object: 'olt', method: 'onu_reboot', params: [ 'sn' ] });
 var callOnuActivate = rpc.declare({ object: 'olt', method: 'onu_activate', params: [ 'sn', 'active' ] });
@@ -24,6 +27,7 @@ var SETTINGS = [
 	[ 'max_distance_km', _('Max logic distance (km)'), [ [ '20', '20' ], [ '40', '40' ], [ '60', '60' ] ] ],
 	[ 'auth', _('ONU authorization'), [ [ 'auto', _('Automatic') ], [ 'manual', _('Manual') ] ] ],
 	[ 'vlan', _('Auto-add C-VLAN (0: none)'), null ],
+	[ 'line_profile', _('Auto-add line profile'), null ],
 	[ 'laser', _('Laser'), ONOFF ],
 	[ 'fec_ds', _('Downstream FEC'), ONOFF ],
 	[ 'onu_isolation', _('ONU isolation'), ONOFF ],
@@ -36,7 +40,8 @@ var FIELDS = [
 	[ 'port', _('PON port') ], [ 'id', _('ONU ID') ], [ 'sn', _('Serial number') ], [ 'name', _('Name') ], [ 'nap', _('NAP') ], [ 'link', _('Link') ], [ 'phase', _('OMCI phase') ],
 	[ 'online', _('Online') ], [ 'distance_m', _('Distance (m)') ], [ 'uptime_s', _('Uptime') ],
 	[ 'onu_rx_dbm', _('ONU RX (dBm)') ], [ 'olt_rx_dbm', _('OLT RX (dBm)') ], [ 'onu_tx_dbm', _('ONU TX (dBm)') ],
-	[ 'vlan', _('C-VLAN') ], [ 'gem', _('GEM port') ], [ 'alloc', _('Alloc-ID') ], [ 'vendor', _('Vendor') ], [ 'version', _('Hardware version (ONU-G)') ],
+	[ 'vlan', _('C-VLAN') ], [ 'line_profile', _('Line profile') ], [ 'pbit', _('P-bit') ],
+	[ 'us_mbps', _('Upstream limit (Mbit/s, 0: none)') ], [ 'gem', _('GEM port') ], [ 'alloc', _('Alloc-ID') ], [ 'vendor', _('Vendor') ], [ 'version', _('Hardware version (ONU-G)') ],
 	[ 'sw_active', _('Main software version') ], [ 'sw_standby', _('Standby software version') ],
 	[ 'sw_committed', _('Committed image') ], [ 'omcc_version', _('OMCC version') ],
 	[ 'equipment_id', _('Equipment ID') ], [ 'last_up', _('Last up') ], [ 'last_down', _('Last down') ],
@@ -64,7 +69,7 @@ var TABS = [
 		'omcc_version', 'omci_tx', 'omci_rx', 'fail' ] ],
 	[ 'optics', _('Optics'), [ 'onu_rx_dbm', 'onu_tx_dbm', 'olt_rx_dbm', 'distance_m', 'rtd', 'eqd' ] ],
 	[ 'ports', _('Ports'), [] ],
-	[ 'wan', _('WAN / VLAN'), [ 'vlan', 'gem', 'alloc' ] ],
+	[ 'wan', _('WAN / VLAN'), [ 'vlan', 'line_profile', 'pbit', 'us_mbps', 'gem', 'alloc' ] ],
 	[ 'wifi', _('WiFi'), [] ],
 	[ 'devices', _('Devices'), [] ]
 ];
@@ -255,7 +260,8 @@ function editOnu(onu) {
 	var input = function(key, value) {
 		return E('input', { 'class': 'cbi-input-text', 'name': key, 'value': value == null ? '' : String(value) });
 	};
-	var fields = [ [ 'vlan', _('C-VLAN (empty: the port\'s auto-add VLAN)') ], [ 'name', _('Name') ],
+	var fields = [ [ 'vlan', _('C-VLAN (empty: the port\'s auto-add VLAN)') ],
+		[ 'line_profile', _('Line profile (empty: the port\'s auto-add one)') ], [ 'name', _('Name') ],
 		[ 'nap', _('NAP / splitter') ] ];
 	var box = E('table', { 'class': 'table' }, fields.map(function(f) {
 		return E('tr', { 'class': 'tr' }, [ E('td', { 'class': 'td left', 'width': '33%' }, f[1]),
@@ -265,7 +271,8 @@ function editOnu(onu) {
 		E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Cancel')),
 		E('button', { 'class': 'btn cbi-button-positive', 'click': function() {
 			var v = function(k) { return box.querySelector('[name="' + k + '"]').value.trim(); };
-			callOnuAdd(onu.sn, v('vlan') === '' ? null : +v('vlan'), v('name'), v('nap')).then(notify);
+			callOnuAdd(onu.sn, v('vlan') === '' ? null : +v('vlan'), v('name'), v('nap'),
+				v('line_profile') === '' ? null : +v('line_profile')).then(notify);
 		} }, _('Save'))
 	]) ]);
 }
@@ -354,6 +361,41 @@ function portSettings(name, port, refresh) {
 		E('td', { 'class': 'td left' }, port.optics || '-') ]) ]));
 }
 
+/* the line profiles (p-bit, upstream limit): one row each, edited in a modal; a change re-provisions its ONUs */
+function renderLineProfiles(r) {
+	if (r && r.error)
+		return E('p', { 'class': 'alert-message warning' }, r.error);
+	return E('div', {}, [ rowsTable([ _('ID'), _('Name'), _('P-bit'), _('Upstream limit (Mbit/s, 0: none)'), _('ONUs'), '' ],
+		((r && r.line_profiles) || []).map(function(p) {
+			return [ p.id, p.name || '-', p.pbit, p.us_mbps, p.onus, E('div', {}, [
+				E('button', { 'class': 'btn cbi-button-edit', 'click': function() { editLineProfile(p); } }, _('Edit')),
+				p.id == 1 ? '' : E('button', { 'class': 'btn cbi-button-remove', 'click': function() {
+					callLineProfileDelete(p.id).then(notify);
+				} }, _('Delete')) ]) ];
+		}), _('No line profile')),
+		E('button', { 'class': 'btn cbi-button-add', 'click': function() { editLineProfile({ pbit: 0, us_mbps: 0 }); } },
+			_('Add line profile')) ]);
+}
+
+function editLineProfile(p) {
+	var fields = [ [ 'id', _('ID') ], [ 'name', _('Name') ], [ 'pbit', _('P-bit (0..7)') ],
+		[ 'us_mbps', _('Upstream limit (Mbit/s, 0: none)') ] ];
+	var box = E('table', { 'class': 'table' }, fields.map(function(f) {
+		var attrs = { 'class': 'cbi-input-text', 'name': f[0], 'value': p[f[0]] == null ? '' : String(p[f[0]]) };
+		if (f[0] == 'id' && p.id != null)
+			attrs.readonly = true;
+		return E('tr', { 'class': 'tr' }, [ E('td', { 'class': 'td left', 'width': '33%' }, f[1]),
+			E('td', { 'class': 'td left' }, E('input', attrs)) ]);
+	}));
+	ui.showModal(_('Line profile'), [ box, E('div', { 'class': 'right' }, [
+		E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Cancel')),
+		E('button', { 'class': 'btn cbi-button-positive', 'click': function() {
+			var v = function(k) { return box.querySelector('[name="' + k + '"]').value.trim(); };
+			callLineProfileSet(+v('id'), v('name'), +v('pbit'), +v('us_mbps')).then(notify);
+		} }, _('Save'))
+	]) ]);
+}
+
 /* the standing alarms of olt-alarms, one line each */
 function renderAlarms(alarms) {
 	if (!alarms || !alarms.length)
@@ -388,19 +430,22 @@ function render(data, alarms, found) {
 
 return view.extend({
 	load: function() {
-		return Promise.all([ callOnus(), callAlarms(), callPorts(), callAutofind() ]);
+		return Promise.all([ callOnus(), callAlarms(), callPorts(), callAutofind(), callLineProfiles() ]);
 	},
 
 	render: function(data) {
 		var box = E('div', {}, render(data[0], data[1], data[3]));
 		var portBox = E('div', {}, renderPorts(data[2].ports));
+		var lineBox = E('div', {}, renderLineProfiles(data[4]));
 		poll.add(function() {
-			return Promise.all([ callOnus(), callAlarms(), callAutofind(), callPorts() ]).then(function(fresh) {
+			return Promise.all([ callOnus(), callAlarms(), callAutofind(), callPorts(), callLineProfiles() ]).then(function(fresh) {
 				box.replaceChildren(render(fresh[0], fresh[1], fresh[2]));
 				portBox.replaceChildren(renderPorts(fresh[3].ports));
+				lineBox.replaceChildren(renderLineProfiles(fresh[4]));
 			});
 		}, 5);
-		return E('div', { 'class': 'cbi-map' }, [ E('h2', {}, _('PON ports')), portBox, E('h2', {}, _('ONUs')), box ]);
+		return E('div', { 'class': 'cbi-map' }, [ E('h2', {}, _('PON ports')), portBox, E('h2', {}, _('Line profiles')), lineBox,
+			E('h2', {}, _('ONUs')), box ]);
 	},
 
 	handleSave: null,

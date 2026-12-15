@@ -7,12 +7,14 @@ USE_PROCD=1
 . /lib/functions/olt.sh
 
 apply_onu() {
-	local sn vlan err band ssid enabled port disabled
+	local sn vlan err band ssid enabled port disabled lp
 	config_get sn "$1" sn
 	config_get vlan "$1" vlan 0
 	config_get port "$1" port pon1
 	olt_use_port "$port" || { logger -t olt-port -p daemon.err "$sn: '$port' is not a PON port"; return 0; }
 	err=$(olt_onu_apply "$sn" "$vlan" 2>&1) || logger -t olt-port -p daemon.err "$err"
+	config_get lp "$1" line_profile 1
+	err=$(olt_onu_line "$sn" "$lp" 2>&1) || logger -t olt-port -p daemon.err "$err"
 	config_get_bool disabled "$1" disabled 0
 	[ "$disabled" = 0 ] || err=$(olt_onu_cmd disable "$sn" 2>&1) || logger -t olt-port -p daemon.err "$err"
 	for band in 0 1; do

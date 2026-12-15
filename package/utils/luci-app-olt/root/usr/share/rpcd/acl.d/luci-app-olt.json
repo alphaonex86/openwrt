@@ -9,7 +9,8 @@
 					"onu",
 					"alarms",
 					"port",
-					"autofind"
+					"autofind",
+					"line_profiles"
 				]
 			},
 			"uci": [ "olt" ]
@@ -23,7 +24,9 @@
 					"onu_delete",
 					"onu_wifi_set",
 					"onu_reboot",
-					"onu_activate"
+					"onu_activate",
+					"line_profile_set",
+					"line_profile_delete"
 				]
 			},
 			"uci": [ "olt" ]

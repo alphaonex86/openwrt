@@ -10,7 +10,7 @@ OLT_TABLE0=$OLT_TABLE OLT_PON_DEV0=$OLT_PON_DEV
 OLT_BASELINE=${OLT_BASELINE:-/etc/olt/rx_baseline}
 OLT_BASELINE_RUN=${OLT_BASELINE_RUN:-/var/run/olt/rx_baseline}
 OLT_WIFI_KEYS=${OLT_WIFI_KEYS:-/etc/olt/wifi_keys}	# "<sn> <band> <key>", root only: a key is never read back
-OLT_PORT_KEYS="max_distance_km auth vlan laser fec_ds onu_isolation uplink_vlan"
+OLT_PORT_KEYS="max_distance_km auth vlan laser fec_ds onu_isolation uplink_vlan line_profile"
 
 # Flash is written only for a FORCED setting (an operator override): an auto ONU's state lives in RAM, and a call that
 # changes nothing writes nothing.
@@ -82,6 +82,16 @@ olt_port_apply() {
 		olt_uplink_apply "$2"
 		return
 		;;
+	line_profile)
+		# the auto-add template: the profile's p-bit and upstream limit for the next ONU auth auto adds
+		set -- $(olt_line_profile "$2")
+		[ $# = 2 ] || return 1	# why: on stderr
+		echo "set pbit $1" 2>/dev/null > "$OLT_TABLE" && echo "set us_mbps $2" 2>/dev/null > "$OLT_TABLE" || {
+			echo "line_profile: p-bit $1, $2 Mbit/s refused by the PON MAC" >&2
+			return 1
+		}
+		return 0
+		;;
 	max_distance_km|vlan|laser|fec_ds) ;;
 	*) echo "'$1' is not a PON port setting" >&2; return 1 ;;
 	esac
@@ -152,6 +162,52 @@ olt_onu_wifi() {
 # olt_wifi_key <sn> <band>: the stored key, else nothing
 olt_wifi_key() {
 	[ -r "$OLT_WIFI_KEYS" ] && sed -n "s/^$1 $2 //p" "$OLT_WIFI_KEYS"
+}
+
+# olt_line_profile <id>: "<pbit> <us_mbps>" of UCI config line_profile 'lp_<id>' (us_mbps 0: no limit); profile 1
+# exists without a section: p-bit 0, no limit. Unknown: non-zero, why on stderr
+olt_line_profile() {
+	local pbit us
+	case "$1" in ''|*[!0-9]*) echo "line profile '$1': a number" >&2; return 1 ;; esac
+	if [ "$(uci -q get "olt.lp_$1")" = line_profile ]; then
+		pbit=$(uci -q get "olt.lp_$1.pbit") || pbit=0
+		us=$(uci -q get "olt.lp_$1.us_mbps") || us=0
+	elif [ "$1" = 1 ]; then
+		pbit=0 us=0
+	else
+		echo "no line profile $1 (UCI config line_profile 'lp_$1')" >&2
+		return 1
+	fi
+	echo "$pbit $us"
+}
+
+# olt_onu_line <sn> <id>: the line profile's p-bit and upstream limit to an added ONU (a change re-provisions it)
+olt_onu_line() {
+	local v
+	v=$(olt_line_profile "$2") || return 1
+	echo "line $1 $v" 2>/dev/null > "$OLT_TABLE" || {
+		echo "line $1 profile $2 ($v): refused by the PON MAC (a serial it never heard, a p-bit over 7, over 1244 Mbit/s)" >&2
+		return 1
+	}
+}
+
+# olt_line_reapply <id>: a changed line profile to every added ONU and every port template using it (absent: 1)
+olt_line_reapply() {
+	local sec sn port lp e err=
+	for sec in $(uci -q show olt | sed -n 's/^olt\.\(onu_[A-Za-z0-9]*\)=onu$/\1/p'); do
+		lp=$(uci -q get "olt.$sec.line_profile") || lp=1
+		[ "$lp" = "$1" ] || continue
+		sn=$(uci -q get "olt.$sec.sn")
+		port=$(uci -q get "olt.$sec.port") || port=pon1
+		e="$port is not a PON port"
+		olt_use_port "$port" && e=$(olt_onu_line "$sn" "$1" 2>&1) || err="$err${err:+; }$sn: $e"
+	done
+	for port in $(olt_ports); do
+		lp=$(uci -q get "olt.$port.line_profile") || lp=1
+		[ "$lp" = "$1" ] && olt_use_port "$port" || continue
+		e=$(olt_port_apply line_profile "$1" 2>&1) || err="$err${err:+; }$port: $e"
+	done
+	[ -z "$err" ] || { echo "$err" >&2; return 1; }
 }
 
 # olt_onu_cmd <reboot|disable|enable> <sn>: an OMCI Reboot of the online ONU, or Disable_Serial_Number holding it in

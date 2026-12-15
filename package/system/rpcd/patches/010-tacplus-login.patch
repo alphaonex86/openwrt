@@ -1,0 +1,52 @@
+TACACS+ login (RFC 8907) through libtacplus for the session login (LuCI over uhttpd), built with
+-DTACPLUS_SUPPORT=ON.
+
+A server's PASS or FAIL decides; TACPLUS_LOCAL keeps the login section's password check. Only the rpcd
+binary links libtacplus.
+
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -42,6 +42,12 @@
+ ADD_EXECUTABLE(rpcd main.c exec.c session.c uci.c rc.c plugin.c)
+ TARGET_LINK_LIBRARIES(rpcd ${ubox} ${ubus} ${uci} ${blobmsg_json} ${json} ${crypt} dl)
+ 
++OPTION(TACPLUS_SUPPORT "TACACS+ login (libtacplus)" OFF)
++IF(TACPLUS_SUPPORT)
++  TARGET_COMPILE_DEFINITIONS(rpcd PRIVATE HAVE_TACPLUS)
++  TARGET_LINK_LIBRARIES(rpcd tacplus)
++ENDIF()
++
+ SET(PLUGINS "")
+ 
+ IF(FILE_SUPPORT)
+--- a/session.c
++++ b/session.c
+@@ -33,6 +33,9 @@
+ #endif
+ 
+ #include <rpcd/session.h>
++#ifdef HAVE_TACPLUS
++#include <tacplus.h>
++#endif
+ 
+ static struct avl_tree sessions;
+ static struct blob_buf buf;
+@@ -876,6 +879,18 @@
+ 		if (!password)
+ 			return ptr.s;
+ 
++#ifdef HAVE_TACPLUS
++		/* a TACACS+ server decides; the local password only when it says so */
++		switch (tacplus_login(TACPLUS_CONF, username, password, "http", NULL)) {
++		case TACPLUS_PASS:
++			return ptr.s;
++		case TACPLUS_FAIL:
++			return NULL;
++		case TACPLUS_LOCAL:
++			break;
++		}
++#endif
++
+ 		/* test for matching password */
+ 		ptr.option = "password";
+ 		ptr.o = NULL;

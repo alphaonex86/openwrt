@@ -21,6 +21,7 @@ PKG_LICENSE:=ISC
 PKG_LICENSE_FILES:=
 
 PKG_ASLR_PIE_REGULAR:=1
+PKG_CONFIG_DEPENDS:=CONFIG_PACKAGE_libtacplus
 
 include $(INCLUDE_DIR)/package.mk
 include $(INCLUDE_DIR)/cmake.mk
@@ -39,7 +40,7 @@ endef
 
 define Package/rpcd
   $(Package/rpcd/default)
-  DEPENDS+= +USE_GLIBC:libcrypt-compat +libuci +libblobmsg-json +libjson-c
+  DEPENDS+= +USE_GLIBC:libcrypt-compat +libuci +libblobmsg-json +libjson-c +PACKAGE_libtacplus:libtacplus
 endef
 
 define Package/rpcd/description
@@ -52,6 +53,7 @@ define Package/rpcd/conffiles
 endef
 
 TARGET_LDFLAGS += -lcrypt
+CMAKE_OPTIONS += -DTACPLUS_SUPPORT=$(if $(CONFIG_PACKAGE_libtacplus),ON,OFF)
 
 define Package/rpcd/install
 	$(INSTALL_DIR) $(1)/etc/init.d

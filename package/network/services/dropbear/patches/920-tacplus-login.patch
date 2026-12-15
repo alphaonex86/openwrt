@@ -1,0 +1,86 @@
+TACACS+ login (RFC 8907) through libtacplus, built when the libtacplus package is selected.
+
+A server's PASS or FAIL decides the password login; TACPLUS_LOCAL (TACACS+ off, or mode tacplus-local
+with no server answering) keeps the local crypt() check. Only the dropbear binary links libtacplus.
+
+--- a/src/svr-authpasswd.c
++++ b/src/svr-authpasswd.c
+@@ -28,6 +28,9 @@
+ #include "session.h"
+ #include "buffer.h"
+ #include "dbutil.h"
++#ifdef DROPBEAR_TACPLUS
++#include <tacplus.h>
++#endif
+ #include "auth.h"
+ #include "runopts.h"
+ 
+@@ -55,6 +58,9 @@
+ 	char * password = NULL;
+ 	unsigned int passwordlen;
+ 	unsigned int changepw;
++#ifdef DROPBEAR_TACPLUS
++	enum tacplus_verdict tac = TACPLUS_LOCAL;
++#endif
+ 
+ 	/* check if client wants to change password */
+ 	changepw = buf_getbool(ses.payload);
+@@ -68,6 +74,10 @@
+ 	if (valid_user && passwordlen <= DROPBEAR_MAX_PASSWORD_LEN) {
+ 		/* the first bytes of passwdcrypt are the salt */
+ 		passwdcrypt = ses.authstate.pw_passwd;
++#ifdef DROPBEAR_TACPLUS
++		tac = tacplus_login(TACPLUS_CONF, ses.authstate.pw_name, password, "ssh", svr_ses.addrstring);
++		if (tac == TACPLUS_LOCAL)
++#endif
+ 		testcrypt = crypt(password, passwdcrypt);
+ 	}
+ 	m_burn(password, passwordlen);
+@@ -89,6 +99,18 @@
+ 		return;
+ 	}
+ 
++#ifdef DROPBEAR_TACPLUS
++	/* a TACACS+ server decided: the local hash is not consulted */
++	if (tac == TACPLUS_PASS)
++		goto password_ok;
++	if (tac == TACPLUS_FAIL) {
++		dropbear_log(LOG_WARNING, "TACACS+ refused '%s' from %s",
++				ses.authstate.pw_name, svr_ses.addrstring);
++		send_msg_userauth_failure(0, 1);
++		return;
++	}
++#endif
++
+ 	if (testcrypt == NULL) {
+ 		/* crypt() with an invalid salt like "!!" */
+ 		dropbear_log(LOG_WARNING, "User account '%s' is locked",
+@@ -106,6 +128,9 @@
+ 	}
+ 
+ 	if (constant_time_strcmp(testcrypt, passwdcrypt) == 0) {
++#ifdef DROPBEAR_TACPLUS
++password_ok:
++#endif
+ 		if (svr_opts.multiauthmethod && (ses.authstate.authtypes & ~AUTH_TYPE_PASSWORD)) {
+ 			/* successful password authentication, but extra auth required */
+ 			dropbear_log(LOG_NOTICE,
+--- a/Makefile.in
++++ b/Makefile.in
+@@ -222,7 +222,7 @@
+ dropbearconvert: $(dropbearconvertobjs)
+ 
+ dropbear: $(HEADERS) $(LIBTOM_DEPS) Makefile
+-	+$(CC) $(LDFLAGS) -o $@$(EXEEXT) $($@objs) $(LIBTOM_LIBS) $(LIBS) @CRYPTLIB@ $(PLUGIN_LIBS)
++	+$(CC) $(LDFLAGS) -o $@$(EXEEXT) $($@objs) $(LIBTOM_LIBS) $(LIBS) @CRYPTLIB@ $(PLUGIN_LIBS) $(TACPLUS_LIBS)
+ 
+ dbclient: $(HEADERS) $(LIBTOM_DEPS) Makefile
+ 	+$(CC) $(LDFLAGS) -o $@$(EXEEXT) $($@objs) $(LIBTOM_LIBS) $(LIBS)
+@@ -243,7 +243,7 @@
+ endif
+ 
+ dropbearmulti$(EXEEXT): $(HEADERS) $(MULTIOBJS) $(LIBTOM_DEPS) Makefile
+-	+$(CC) $(LDFLAGS) -o $@ $(MULTIOBJS) $(LIBTOM_LIBS) $(LIBS) @CRYPTLIB@
++	+$(CC) $(LDFLAGS) -o $@ $(MULTIOBJS) $(LIBTOM_LIBS) $(LIBS) @CRYPTLIB@ $(TACPLUS_LIBS)
+ 
+ multibinary: dropbearmulti$(EXEEXT)

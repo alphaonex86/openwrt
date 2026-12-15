@@ -1,0 +1,42 @@
+#!/bin/sh /etc/rc.common
+# Writes /etc/config/tacplus for libtacplus, read at each dropbear and rpcd login.
+
+START=19
+USE_PROCD=1
+CONF=/var/etc/tacplus.conf
+
+add_server() {
+	local host port secret
+
+	config_get host "$1" host
+	config_get port "$1" port 49
+	config_get secret "$1" secret
+	case "$host$port$secret" in
+	*[[:space:]]*) ;;
+	*) [ -n "$host" ] && [ -n "$secret" ] && echo "server $host $port $secret" && return ;;
+	esac
+	logger -t tacplus -p auth.err "server section $1 skipped: needs a host and a secret, no blanks"
+}
+
+start_service() {
+	local mode authen_type timeout
+
+	config_load tacplus
+	config_get mode global mode local
+	config_get authen_type global authen_type ascii
+	config_get timeout global timeout 5
+	mkdir -p /var/etc
+	(
+		umask 077
+		{
+			echo "mode $mode"
+			echo "authen_type $authen_type"
+			echo "timeout $timeout"
+			config_foreach add_server server
+		} > $CONF.new && mv $CONF.new $CONF
+	) || logger -t tacplus -p auth.err "cannot write $CONF"
+}
+
+service_triggers() {
+	procd_add_reload_trigger tacplus
+}

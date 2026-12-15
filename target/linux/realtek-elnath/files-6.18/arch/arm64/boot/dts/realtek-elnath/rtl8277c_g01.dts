@@ -190,3 +190,19 @@
 &i2c0 {
 	status = "okay";
 };
+
+/* the xge1 SFP+ cage: stock's board table (libportmap g01v, fiber port 1): module present bank3 pin7, LOS pin2,
+ * TX disable pin0; cortina-ni is its phylink upstream and sets xge1 at the module's speed (10G or 1G) */
+/ {
+	sfp_xge1: sfp {
+		compatible = "sff,sfp";
+		i2c-bus = <&i2c0>;
+		mod-def0-gpios = <&gpio3 7 1>;
+		los-gpios = <&gpio3 2 0>;
+		tx-disable-gpios = <&gpio3 0 0>;
+	};
+};
+
+&ni_xge1 {
+	sfp = <&sfp_xge1>;
+};

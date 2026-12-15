@@ -1,0 +1,184 @@
+#!/usr/bin/ucode
+// SPDX-License-Identifier: GPL-2.0-or-later
+// net-snmp pass_persist program: olt-snmp <bridge|dot3|entity|ifadmin>. Reads the kernel (sysfs, rtnetlink) into
+// facts, olt_snmp.uc turns them into rows.
+'use strict';
+
+import * as fs from 'fs';
+import * as rtnl from 'rtnl';
+import { ROOTS, build, find, set_request } from 'olt_snmp';
+
+const root = ARGV[0];
+if (!ROOTS[root]) {
+	warn(`olt-snmp: unknown root '${root}' (one of ${join(', ', keys(ROOTS))})\n`);
+	exit(1);
+}
+
+const NTF_SELF = rtnl.const.NTF_SELF, IFF_UP = 1, RTEXT_FILTER_BRVLAN = 2;
+
+function sys(path) {
+	const v = fs.readfile(path);
+	return v == null ? null : trim(v);
+}
+
+function sys_int(path) {
+	const v = sys(path);
+	return v == null ? null : int(v);
+}
+
+function log_rtnl(what) {
+	warn(`olt-snmp: ${what}: ${rtnl.error() ?? 'no answer'}\n`);
+}
+
+function read_ifaces() {
+	const out = [];
+	for (let name in fs.lsdir('/sys/class/net') ?? []) {
+		const d = `/sys/class/net/${name}`;
+		const physical = fs.access(`${d}/device`) || fs.access(`${d}/brport`);
+		push(out, {
+			name,
+			ifindex: sys_int(`${d}/ifindex`),
+			up: !!(int(sys(`${d}/flags`) ?? '0', 16) & IFF_UP),	// sysfs prints the flags as 0x...
+			ether: sys_int(`${d}/type`) == 1 && physical && !fs.access(`${d}/bridge`),
+			duplex: sys(`${d}/duplex`),
+			rx_frame_errors: sys_int(`${d}/statistics/rx_frame_errors`),
+			rx_crc_errors: sys_int(`${d}/statistics/rx_crc_errors`),
+			tx_carrier_errors: sys_int(`${d}/statistics/tx_carrier_errors`),
+		});
+	}
+	return sort(out, (a, b) => a.ifindex - b.ifindex);
+}
+
+// the OLT bridge: the master of the first PON port
+function olt_bridge_name() {
+	for (let name in sort(fs.lsdir('/sys/class/net') ?? []))
+		if (match(name, /^pon/)) {
+			const m = fs.readlink(`/sys/class/net/${name}/master`);
+			if (m)
+				return fs.basename(m);
+		}
+	return null;
+}
+
+function read_bridge() {
+	const br = olt_bridge_name();
+	if (!br)
+		return { bridge: null, fdb: [] };
+	const d = `/sys/class/net/${br}/bridge`;
+	const pvid = {};
+	const links = rtnl.request(rtnl.const.RTM_GETLINK, rtnl.const.NLM_F_DUMP,
+		{ family: rtnl.const.AF_BRIDGE, ext_mask: RTEXT_FILTER_BRVLAN });
+	if (links == null)
+		log_rtnl('bridge VLAN dump');
+	for (let l in links ?? [])
+		for (let v in l.af_spec?.bridge?.bridge_vlan_info ?? [])
+			if (l.master == br && (v.flags & rtnl.const.BRIDGE_VLAN_INFO_PVID))
+				pvid[l.dev] = v.vid;
+	const ports = [];
+	for (let name in fs.lsdir(`/sys/class/net/${br}/brif`) ?? [])
+		push(ports, {
+			name,
+			no: int(sys(`/sys/class/net/${name}/brport/port_no`) ?? '0', 16),	// sysfs prints it as 0x...
+			ifindex: sys_int(`/sys/class/net/${name}/ifindex`),
+			pvid: pvid[name],
+		});
+	const neighs = rtnl.request(rtnl.const.RTM_GETNEIGH, rtnl.const.NLM_F_DUMP, { family: rtnl.const.AF_BRIDGE });
+	if (neighs == null)
+		log_rtnl('bridge FDB dump');
+	const fdb = [];
+	for (let n in neighs ?? [])
+		if (n.master == br && !(n.flags & NTF_SELF) && n.lladdr)
+			push(fdb, {
+				mac: lc(n.lladdr), dev: n.dev, vlan: n.vlan ?? 0,
+				local: n.state == rtnl.const.NUD_PERMANENT, static: n.state == rtnl.const.NUD_NOARP,
+			});
+	return {
+		bridge: {
+			mac: lc(sys(`/sys/class/net/${br}/address`)),
+			priority: sys_int(`${d}/priority`),
+			ageing_s: sys_int(`${d}/ageing_time`) / 100,
+			vlan_filtering: sys_int(`${d}/vlan_filtering`) == 1,
+			ports: sort(ports, (a, b) => a.no - b.no),
+		},
+		fdb: sort(fdb, (a, b) => a.mac < b.mac ? -1 : (a.mac > b.mac ? 1 : a.vlan - b.vlan)),
+	};
+}
+
+function read_chassis() {
+	const rel = {};
+	for (let l in split(fs.readfile('/etc/openwrt_release') ?? '', '\n')) {
+		const m = match(l, /^(\w+)='?([^']*)'?$/);
+		if (m)
+			rel[m[1]] = m[2];
+	}
+	const model = sys('/tmp/sysinfo/model');
+	return {
+		model, hostname: sys('/proc/sys/kernel/hostname'),
+		vendor: model ? split(model, ' ')[0] : null,
+		software: rel.DISTRIB_DESCRIPTION,
+	};
+}
+
+function read_facts() {
+	const f = { ifaces: read_ifaces(), chassis: root == 'entity' ? read_chassis() : null };
+	if (root == 'bridge')
+		return { ...f, ...read_bridge() };
+	return f;
+}
+
+// a walk asks once per row: the view lives 2 s, a SET drops it
+let rows = null, facts = null, taken = 0;
+function view() {
+	if (rows == null || time() - taken >= 2) {
+		facts = read_facts();
+		rows = build(root, facts);
+		taken = time();
+	}
+	return rows;
+}
+
+function reply(...lines) {
+	fs.stdout.write(join('\n', lines) + '\n');
+	fs.stdout.flush();
+}
+
+function read_line() {
+	const l = fs.stdin.read('line');
+	return (l == null || l == '') ? null : rtrim(l, '\r\n');
+}
+
+for (let cmd = read_line(); cmd != null; cmd = read_line()) {
+	cmd = lc(cmd);
+	if (cmd == 'ping') {
+		reply('PONG');
+	}
+	else if (cmd == 'get' || cmd == 'getnext') {
+		const r = find(view(), cmd, read_line() ?? '');
+		if (r)
+			reply('.' + join('.', r.oid), r.type, r.value);
+		else
+			reply('NONE');
+	}
+	else if (cmd == 'set') {
+		const oid = read_line() ?? '', tv = match(read_line() ?? '', /^(\S+)\s+(.*)$/);
+		view();
+		const req = tv ? set_request(root, facts, oid, tv[1], tv[2]) : 'wrong-type';
+		if (type(req) == 'string') {
+			reply(req);
+			continue;
+		}
+		rtnl.error();	// a request without a reply answers null: only the error says it failed
+		rtnl.request(rtnl.const.RTM_NEWLINK, 0, { dev: req.dev, flags: req.up ? IFF_UP : 0, change: IFF_UP });
+		if (rtnl.error() != null) {
+			log_rtnl(`ifAdminStatus ${req.dev}`);
+			reply('commit-failed');
+			continue;
+		}
+		rows = null;
+		reply('DONE');
+	}
+	else {
+		warn(`olt-snmp: unknown command '${cmd}'\n`);
+		reply('NONE');
+	}
+}

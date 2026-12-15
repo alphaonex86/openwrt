@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Hand the bridge, port and entity MIBs to /usr/libexec/olt-snmp (once: an operator edit stays).
+uci -q get snmpd.olt_bridge >/dev/null && exit 0
+for r in bridge:1.3.6.1.2.1.17 dot3:1.3.6.1.2.1.10.7.2 entity:1.3.6.1.2.1.47.1.1.1 ifadmin:1.3.6.1.2.1.2.2.1.7; do
+	uci set "snmpd.olt_${r%%:*}=pass" &&
+	uci set "snmpd.olt_${r%%:*}.miboid=.${r#*:}" &&
+	uci set "snmpd.olt_${r%%:*}.prog=/usr/libexec/olt-snmp ${r%%:*}" &&
+	uci set "snmpd.olt_${r%%:*}.persist=1" || { logger -t olt-snmp "snmpd pass ${r%%:*} not written"; exit 1; }
+done
+uci commit snmpd

@@ -1312,6 +1312,7 @@ enum cortina_ni_win {
 #define CA_NI_TX_ETH_RING		1
 #define CA_NI_TX_MAX_FRAME		2047	/* 11-bit len field */
 #define CA_NI_TX_RESERVE_DESC		2	/* stock keeps 2 in hand */
+#define CA_NI_TX_LSO_STUCK_MIN		0x30	/* outstanding descriptors before a DMA-LSO hang check */
 
 /*
  * --- header-mode TX descriptor (US PON control frames / OMCI) ---
@@ -1470,6 +1471,16 @@ enum cortina_ni_win {
  * register, not its identity: a define called CA_NI_QM_CFG_ERR would be the
  * misleading kind of name this project treats as a defect. */
 #define CA_NI_QM_INT_SRC		0x611c
+#define  CA_NI_QM_INT_NO_BUF		BIT(8)	/* the no-free-buffer source, in SRC and SRCE */
+/* NE global interrupt sub-controller (window CA_NI_WIN_NE_INTR, a per-ictl): STATUS is write-1-to-clear */
+#define CA_NE_ICTL_STATUS		0x0
+#define CA_NE_ICTL_ENABLE		0x4
+/* L3TE PM counters, indirect (ACCESS = GO | idx, the first two data words); PUC VOQ map in the PON window */
+#define CA_NI_L3TE_PM_ACCESS		CA_SOC_NONE
+#define CA_NI_L3TE_PM_DATA0		CA_SOC_NONE
+#define CA_NI_L3TE_PM_DATA1		CA_SOC_NONE
+#define  CA_NI_L3TE_PM_EGRESS_VOQ	0x400	/* idx of egress VOQ 0 (port * 8 + cos) */
+#define CA_PON_PUC_VOQ_MAP_ACCESS	CA_SOC_NONE	/* data words at +0x04..+0x14 */
 
 /* --- QM block: empty-buffer pool --- */
 /* push one 128-byte-aligned buffer phys addr into EQ pool <eqid> */
@@ -1514,6 +1525,10 @@ enum cortina_ni_win {
 /* master L3QM RX enable; stock clears it around pool init, sets it last */
 #define CA_NI_QM_RMU0_CTRL		0x6104
 #define  CA_NI_QM_RMU0_RX_EN		BIT(31)
+/* the VOQ drop gate held around a flush: idx = port * 8 + cos */
+#define  CA_NI_QM_VOQ_DROP_IDX		GENMASK(8, 0)
+#define  CA_NI_QM_VOQ_DROP_EN		BIT(10)
+#define  CA_NI_QM_VOQ_DROP_CLR		(GENMASK(8, 0) | BIT(10) | BIT(11))
 /* L3QM egress-scheduler control.  This is the drain side of the RX path: the
  * RMU0 above receives frames into pool buffers and enqueues a per-dest VOQ; the
  * egress scheduler here is what actually drains that VOQ and WRITES the 8-byte
@@ -1853,6 +1868,8 @@ enum cortina_ni_win {
  * (A prior session mis-moved this to 0x63c4 calling 0x6424 a register map error -
  * backwards; the audit vs arch-elnath confirms 0x6424.) */
 #define CA_NI_QM_VOQ_EN(p)		(0x6424 + (p) * 4)	/* ELNATH (rtl 0x63c4) */
+#define  CA_NI_QM_VOQ_FLUSH_COS		GENMASK(10, 8)
+#define  CA_NI_QM_VOQ_FLUSH		BIT(15)	/* set, wait for the VOQ_STATUS bit to clear, clear */
 #define  CA_NI_QM_VOQ_EN_ALL		GENMASK(7, 0)
 #define CA_NI_QM_VOQ_EN_COUNT		32
 

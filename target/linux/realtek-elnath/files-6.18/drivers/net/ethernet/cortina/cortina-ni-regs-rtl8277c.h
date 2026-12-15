@@ -359,4 +359,14 @@
 #undef CA_NI_QM_CFG2_2K_IDX
 #define CA_NI_QM_CFG2_2K_IDX	5	/* get_buffer_size_index: 0x80 -> 1 .. 0x800 -> 5 */
 
+/* the QM no-buffer monitor's counters (stock __l3_te_pm_counter_access, aal_puc_port_voq_map_get) */
+#undef CA_NI_L3TE_PM_ACCESS
+#define CA_NI_L3TE_PM_ACCESS	0x973c
+#undef CA_NI_L3TE_PM_DATA0
+#define CA_NI_L3TE_PM_DATA0	0x9760
+#undef CA_NI_L3TE_PM_DATA1
+#define CA_NI_L3TE_PM_DATA1	0x975c
+#undef CA_PON_PUC_VOQ_MAP_ACCESS
+#define CA_PON_PUC_VOQ_MAP_ACCESS	0x8000
+
 #endif /* _CORTINA_NI_REGS_RTL8277C_H */

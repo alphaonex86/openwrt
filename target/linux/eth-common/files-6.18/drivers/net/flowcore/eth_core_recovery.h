@@ -54,7 +54,7 @@ static inline void eth_core_recovery_work(struct work_struct *work)
 	r->words = r->blocks ? eth_state_words(r->b, r->n = r->blocks(r->ctx, r->b)) : 0;
 	r->before = r->words ? vmalloc(array_size(r->words, sizeof(u32))) : NULL;
 	r->now = r->words ? vmalloc(array_size(r->words, sizeof(u32))) : NULL;
-	if (!r->before || !r->now) {
+	if (r->words && (!r->before || !r->now)) {	/* no blocks() = nothing to compare */
 		netdev_err(r->ndev, "switch core reset: the state is not compared (%u words, no memory)\n", r->words);
 		vfree(r->before);
 		vfree(r->now);

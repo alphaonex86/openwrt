@@ -4072,6 +4072,17 @@
 		/* <offset clear set>: RXMUX WAN port + pipeline clocks; jumbo buffers, upper-LDPID map */
 		cortina,pipeline-rmw = <0xa084 0xf0000000 0x70000000  0xa084 0x0fff0000 0x000a0000>;
 		cortina,l3qm-rmw = <0x68b0 0xc8000000 0x0  0xa330 0xffff00ff 0x55  0x68f8 0x7 0xa>;
+		/* stock's DMA-LSO hang recovery: DEBUG0 state [7:4] == 5 means stuck; reset = CTRL bit 8, then 0xf00 bit 31 */
+		cortina,dma-lso-stuck = <0x050 0xf0 0x50>;
+		cortina,dma-lso-reset = <0x000 0x100  0xf00 0x80000000>;
+
+		/* stock's ne_qm_int: line 4 of the NE sub-controller (window 1), whose output is GIC SPI 1;
+		 * every physical port egresses through the deep queue (stock scfg CFG_ID_RTK_PHY_PORT_TO_DEEP_Q) */
+		qm-monitor {
+			interrupts = <0x00 0x01 0x04>;
+			cortina,ictl-line = <4>;
+			cortina,deep-q-ports = <0xff>;
+		};
 
 		ethernet@0 {
 			local-mac-address = [00 00 00 00 00 00];

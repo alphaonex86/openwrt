@@ -321,6 +321,24 @@ static int cortina_ni_tx_ring_program(struct cortina_ni *ni, u8 vp, u8 txq,
 	return ret;
 }
 
+/* program the ring and adopt whatever pointer state the HW is in (0 after reset) */
+static int cortina_ni_tx_ring_start(struct cortina_ni *ni, struct cortina_ni_txq *q)
+{
+	u32 wptr, rptr;
+	int ret;
+
+	ret = cortina_ni_tx_ring_program(ni, q->vp, CA_NI_TX_TXQ, q->desc_dma);
+	if (ret)
+		return ret;
+	wptr = readl(dma_base(ni) + CA_DMA_LSO_VP_TXQ_WPTR(q->vp, CA_NI_TX_TXQ)) & CA_DMA_LSO_PTR_MASK;
+	rptr = readl(dma_base(ni) + CA_DMA_LSO_VP_TXQ_RPTR(q->vp, CA_NI_TX_TXQ)) & CA_DMA_LSO_PTR_MASK;
+	if (wptr >= CA_NI_TX_RING_SIZE || rptr >= CA_NI_TX_RING_SIZE || wptr != rptr)
+		dev_warn(ni->dev, "VP%u txq0 pointers not idle (w=%u r=%u)\n", q->vp, wptr, rptr);
+	q->wptr = wptr % CA_NI_TX_RING_SIZE;
+	q->finished = rptr % CA_NI_TX_RING_SIZE;
+	return 0;
+}
+
 static int cortina_ni_tx_rings_init(struct cortina_ni *ni)
 {
 	struct cortina_ni_tx *tx = ni->tx;
@@ -328,7 +346,6 @@ static int cortina_ni_tx_rings_init(struct cortina_ni *ni)
 
 	for (i = 0; i < CA_NI_TX_NUM_VPS; i++) {
 		struct cortina_ni_txq *q = &tx->txq[i];
-		u32 wptr, rptr;
 
 		q->vp = CA_NI_TX_VP_BASE + i;
 		spin_lock_init(&q->lock);
@@ -340,25 +357,9 @@ static int cortina_ni_tx_rings_init(struct cortina_ni *ni)
 		if (!q->desc)
 			return -ENOMEM;
 
-		ret = cortina_ni_tx_ring_program(ni, q->vp, CA_NI_TX_TXQ,
-						 q->desc_dma);
+		ret = cortina_ni_tx_ring_start(ni, q);
 		if (ret)
 			return ret;
-
-		/* adopt whatever pointer state the HW is in (0 after reset) */
-		wptr = readl(dma_base(ni) +
-			     CA_DMA_LSO_VP_TXQ_WPTR(q->vp, CA_NI_TX_TXQ)) &
-			CA_DMA_LSO_PTR_MASK;
-		rptr = readl(dma_base(ni) +
-			     CA_DMA_LSO_VP_TXQ_RPTR(q->vp, CA_NI_TX_TXQ)) &
-			CA_DMA_LSO_PTR_MASK;
-		if (wptr >= CA_NI_TX_RING_SIZE || rptr >= CA_NI_TX_RING_SIZE ||
-		    wptr != rptr)
-			dev_warn(ni->dev,
-				 "VP%u txq0 pointers not idle (w=%u r=%u)\n",
-				 q->vp, wptr, rptr);
-		q->wptr = wptr % CA_NI_TX_RING_SIZE;
-		q->finished = rptr % CA_NI_TX_RING_SIZE;
 
 		dev_info(ni->dev, "VP%u txq0 ring @%pad (%u desc)\n",
 			 q->vp, &q->desc_dma, CA_NI_TX_RING_SIZE);
@@ -596,6 +597,8 @@ static unsigned int cortina_ni_tx_reclaim_q(struct cortina_ni *ni,
 	unsigned int freed = 0;
 	u32 rptr;
 
+	if (q->frozen)		/* the DMA-LSO reset owns the ring */
+		return 0;
 	rptr = readl(dma_base(ni) +
 		     CA_DMA_LSO_VP_TXQ_RPTR(q->vp, CA_NI_TX_TXQ)) &
 		CA_DMA_LSO_PTR_MASK;
@@ -657,9 +660,91 @@ static unsigned int cortina_ni_tx_reclaim_q(struct cortina_ni *ni,
 
 static unsigned int cortina_ni_txq_free_desc(struct cortina_ni_txq *q)
 {
+	if (q->frozen)		/* every sender takes its ring-full branch */
+		return 0;
 	return cortina_ni_ring_free_desc(q->wptr, q->finished,
 					 CA_NI_TX_RING_SIZE);
 }
+
+/* DMA-LSO hang (stock dma_lso_stuck_check, ca_ni_dma_lso_reset) on eth_tx_hang.h, from DT cortina,dma-lso-* */
+static void cortina_ni_tx_lso_check(struct cortina_ni *ni, struct cortina_ni_txq *q)
+{
+	if (!q->frozen && eth_tx_hang_check(&ni->tx->lso, CA_NI_TX_RING_SIZE - cortina_ni_txq_free_desc(q),
+					    CA_NI_TX_LSO_STUCK_MIN))
+		dev_warn(ni->dev, "VP%u: DMA-LSO stuck, resetting the engine\n", q->vp);
+}
+
+static void cortina_ni_tx_lso_freeze(void *ctx, bool frozen)
+{
+	struct cortina_ni_tx *tx = ((struct cortina_ni *)ctx)->tx;
+	int i;
+
+	for (i = 0; i < CA_NI_TX_NUM_VPS; i++) {
+		spin_lock_bh(&tx->txq[i].lock);
+		tx->txq[i].frozen = frozen;
+		spin_unlock_bh(&tx->txq[i].lock);
+	}
+}
+
+static void cortina_ni_tx_lso_quiesce(void *ctx)
+{
+	timer_delete_sync(&((struct cortina_ni *)ctx)->tx->reclaim_timer);
+}
+
+/* the in-flight frames are lost with the engine reset: unmap, free, count */
+static void cortina_ni_tx_lso_drop(void *ctx)
+{
+	struct cortina_ni *ni = ctx;
+	struct cortina_ni_tx *tx = ni->tx;
+	int i;
+
+	for (i = 0; i < CA_NI_TX_NUM_VPS; i++) {
+		struct cortina_ni_txq *q = &tx->txq[i];
+
+		for (; q->finished != q->wptr; q->finished = (q->finished + 1) % CA_NI_TX_RING_SIZE) {
+			typeof(&q->slot[0]) s = &q->slot[q->finished];
+
+			s->pon = 0;
+			s->dup = 0;
+			if (!s->skb)
+				continue;
+			dma_unmap_single(ni->dev, s->addr, s->len, DMA_TO_DEVICE);
+			dev_kfree_skb_any(s->skb);
+			s->skb = NULL;
+			tx->netdev->stats.tx_dropped++;
+		}
+	}
+	tx->pon_busy = 0;
+}
+
+/* stock's DMA state, the engine's init and every ring, as at probe */
+static int cortina_ni_tx_lso_restart(void *ctx)
+{
+	struct cortina_ni *ni = ctx;
+	int i, ret = eth_reg_ops_dt(ni->dev, dma_base(ni), ni->winsz[CA_NI_WIN_DMA], ni->dev->of_node,
+				    "cortina,dma-stock", NULL, NULL);
+
+	ret = ret < 0 ? ret : cortina_ni_tx_engine_init(ni);
+	for (i = 0; !ret && i < CA_NI_TX_NUM_VPS; i++)
+		ret = cortina_ni_tx_ring_start(ni, &ni->tx->txq[i]);
+	return ret;
+}
+
+static void cortina_ni_tx_lso_wake(void *ctx)
+{
+	struct cortina_ni *ni = ctx;
+
+	netif_wake_queue(ni->tx->netdev);
+	eth_ports_wake(&ni->ports);
+}
+
+static const struct eth_tx_hang_ops cortina_ni_tx_lso_ops = {
+	.freeze = cortina_ni_tx_lso_freeze,
+	.quiesce = cortina_ni_tx_lso_quiesce,
+	.drop = cortina_ni_tx_lso_drop,
+	.restart = cortina_ni_tx_lso_restart,
+	.wake = cortina_ni_tx_lso_wake,
+};
 
 static void cortina_ni_tx_reclaim_timer(struct timer_list *t)
 {
@@ -674,8 +759,10 @@ static void cortina_ni_tx_reclaim_timer(struct timer_list *t)
 
 		spin_lock_bh(&q->lock);
 		freed += cortina_ni_tx_reclaim_q(ni, q);
-		if (q->finished != q->wptr)
+		if (q->finished != q->wptr) {
 			pending = true;
+			cortina_ni_tx_lso_check(ni, q);
+		}
 		spin_unlock_bh(&q->lock);
 	}
 
@@ -759,6 +846,7 @@ static netdev_tx_t cortina_ni_xmit_ports(struct sk_buff *skb, struct net_device 
 		if (cortina_ni_txq_free_desc(q) <
 		    CA_NI_TX_RESERVE_DESC + nports) {
 			tx->tx_busy++;
+			cortina_ni_tx_lso_check(ni, q);
 			netif_stop_queue(ndev);
 			mod_timer(&tx->reclaim_timer,
 				  jiffies + CA_NI_RECLAIM_INTERVAL);
@@ -1201,6 +1289,7 @@ static int cortina_ni_stop(struct net_device *ndev)
 		tx->phydev = NULL;
 	}
 	cancel_work_sync(&tx->announce_work);
+	eth_tx_hang_cancel(&tx->lso);
 	timer_delete_sync(&tx->reclaim_timer);
 
 	/* reclaim whatever completed; anything still in flight stays mapped
@@ -1357,6 +1446,10 @@ int cortina_ni_tx_probe(struct cortina_ni *ni)
 
 	timer_setup(&tx->reclaim_timer, cortina_ni_tx_reclaim_timer, 0);
 	INIT_WORK(&tx->announce_work, cortina_ni_tx_announce);
+	ret = eth_tx_hang_init(&tx->lso, tx->netdev, ni->dev, dma_base(ni), ni->winsz[CA_NI_WIN_DMA],
+			       "cortina,dma-lso-stuck", "cortina,dma-lso-reset", &cortina_ni_tx_lso_ops, ni);
+	if (ret < 0)
+		return ret;
 
 	/* US PON control-frame (OMCI) TX scratch — non-fatal when absent,
 	 * cortina_ni_pon_tx just reports -ENODEV */
@@ -1472,6 +1565,7 @@ void cortina_ni_tx_withdraw(struct cortina_ni *ni)
 			unregister_netdev(ni->tx->netdev);
 			ni->tx->netdev_registered = false;
 		}
+		eth_tx_hang_cancel(&ni->tx->lso);
 		timer_delete_sync(&ni->tx->reclaim_timer);
 	}
 	if (ni->rx)

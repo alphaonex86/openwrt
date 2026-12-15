@@ -142,6 +142,75 @@ static inline int eth_reg_runs_dt(struct device *dev, void __iomem *base, size_t
 	return ret ?: wrote;
 }
 
+/* A register state test as DT data, <offset mask value>: the word at @offset, masked, is @value. */
+struct eth_reg_match {
+	u32 off, mask, val;
+};
+
+/* -> 1 when @prop is a test inside the @size window, 0 when absent, or -errno */
+static inline int eth_reg_match_dt(struct device *dev, size_t size, const struct device_node *np, const char *prop,
+				   struct eth_reg_match *m)
+{
+	u32 r[3];
+	int ret;
+
+	if (!of_property_present(np, prop))
+		return 0;
+	ret = of_property_read_u32_array(np, prop, r, 3);
+	if (!ret && (r[0] % 4 || (u64)r[0] + 4 > size))
+		ret = -ERANGE;
+	if (ret) {
+		dev_err(dev, "%pOF: %s refused (%d)\n", np, prop, ret);
+		return ret;
+	}
+	*m = (struct eth_reg_match){ .off = r[0], .mask = r[1], .val = r[2] };
+	return 1;
+}
+
+static inline bool eth_reg_match(void __iomem *base, const struct eth_reg_match *m)
+{
+	return (readl(base + m->off) & m->mask) == m->val;
+}
+
+/* A reset pulse as DT data, <offset bits> pairs: every pair's bits set, in order, then every pair's bits cleared. */
+#define ETH_REG_PULSE_MAX	4
+struct eth_reg_pulse {
+	unsigned int n;
+	struct eth_reg_val bits[ETH_REG_PULSE_MAX];
+};
+
+/* -> 1 when @prop is a pulse inside the @size window, 0 when absent, or -errno */
+static inline int eth_reg_pulse_dt(struct device *dev, size_t size, const struct device_node *np, const char *prop,
+				   struct eth_reg_pulse *p)
+{
+	int n = of_property_count_u32_elems(np, prop), i, ret;
+	u32 r[2 * ETH_REG_PULSE_MAX];
+
+	if (n == -EINVAL)
+		return 0;
+	ret = n <= 0 || n % 2 || n > 2 * ETH_REG_PULSE_MAX ? -EINVAL : of_property_read_u32_array(np, prop, r, n);
+	for (i = 0; !ret && i < n; i += 2)
+		if (r[i] % 4 || (u64)r[i] + 4 > size)
+			ret = -ERANGE;
+	if (ret) {
+		dev_err(dev, "%pOF: %s refused (%d)\n", np, prop, ret);
+		return ret;
+	}
+	for (p->n = 0, i = 0; i < n; i += 2, p->n++)
+		p->bits[p->n] = (struct eth_reg_val){ .off = r[i], .val = r[i + 1] };
+	return 1;
+}
+
+static inline void eth_reg_pulse(void __iomem *base, const struct eth_reg_pulse *p)
+{
+	unsigned int i;
+
+	for (i = 0; i < p->n; i++)
+		writel(readl(base + p->bits[i].off) | p->bits[i].val, base + p->bits[i].off);
+	for (i = 0; i < p->n; i++)
+		writel(readl(base + p->bits[i].off) & ~p->bits[i].val, base + p->bits[i].off);
+}
+
 /* A block's register state as DT data, applied in order: <0 offset count value> = count words from offset; <1 access
  * mask first count d0..d(fls(mask)-1)> = count entries of an indirect table from entry first, each written as the data
  * words w of mask (dw at access+4+4w; the others left alone) then @store(@ctx, access, entry), which issues the write

@@ -16,6 +16,7 @@
 #include <linux/workqueue.h>
 
 #include "cortina-ni-regs.h"
+#include "eth_tx_hang.h"
 #include "eth_port_netdev.h"
 #include "eth_rx_geom.h"	/* the one RX frame geometry, chains included */
 
@@ -118,6 +119,7 @@ struct cortina_ni_txq {
 	u16		wptr;		/* next descriptor to fill (SW) */
 	u16		finished;	/* oldest un-reclaimed descriptor */
 	spinlock_t	lock;		/* xmit vs. reclaim-timer (both BH) */
+	bool		frozen;		/* the DMA-LSO reset owns the ring (under lock) */
 	struct {
 		struct sk_buff	*skb;
 		dma_addr_t	addr;
@@ -142,6 +144,7 @@ struct cortina_ni_tx {
 	struct cortina_ni_txq	txq[CA_NI_TX_NUM_VPS];
 	struct timer_list	reclaim_timer;
 	struct work_struct	announce_work;	/* gratuitous ARP on link-up */
+	struct eth_tx_hang	lso;		/* DMA-LSO hang recovery, from DT cortina,dma-lso-* */
 	bool			announced;
 	u64			drop_nomap;
 	u64			drop_linearize;
@@ -380,6 +383,8 @@ netdev_tx_t cortina_ni_pon_data_tx(struct sk_buff *skb,
 				   struct net_device *ndev);
 
 int cortina_ni_tx_probe(struct cortina_ni *ni);
+/* the L3QM no-buffer monitor, when the DT has the NI's "qm-monitor" child (cortina-ni-qmmon.c) */
+int cortina_ni_qmmon_probe(struct cortina_ni *ni);
 /* The front-panel sockets the DT declares, as netdevs riding eth0 (allocated after eth0). */
 int cortina_ni_ports_probe(struct cortina_ni *ni);
 int cortina_ni_xfi_open(void *owner, unsigned int port, struct device_node *np);

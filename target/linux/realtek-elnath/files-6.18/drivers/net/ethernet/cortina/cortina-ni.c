@@ -1149,6 +1149,10 @@ static int cortina_ni_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	ret = cortina_ni_qmmon_probe(ni);
+	if (ret)
+		return ret;
+
 	/* L3FE flow-engine arm + verify (nf_flow_table HW offload, phase 1).
 	 * Non-fatal: on any error the offload stays disabled and the normal
 	 * datapath is untouched. */

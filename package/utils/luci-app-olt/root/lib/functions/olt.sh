@@ -102,42 +102,6 @@ olt_port_apply() {
 	}
 }
 
-# olt_uplink_vids: the C-VLANs of the port's ONUs (its table, the added ones in UCI) and its auto-add VLAN, sorted
-olt_uplink_vids() {
-	{
-		sed -n 's/^onu .* vlan \([0-9]*\) .*/\1/p; s/^pon .* vlan \([0-9]*\) .*/\1/p' "$OLT_TABLE"
-		uci -q show olt | sed -n "s/^olt\.onu_[^.]*\.vlan='\{0,1\}\([0-9]*\)'\{0,1\}$/\1/p"
-	} | grep -vx 0 | sort -n -u | tr '\n' ' '
-}
-
-# olt_uplink_apply <transparent|filtered>: what the uplink receives of the port's ONUs, by the kernel bridge (netifd):
-# transparent: no VLAN filtering, every C-VLAN passes tagged as the ONU sent it; filtered: VLAN filtering on, only the
-# ONUs' C-VLANs (olt_uplink_vids) pass, tagged, on every port of the bridge. Rewritten and reloaded only on a change.
-olt_uplink_apply() {
-	local br sec vid dev want have name
-	case "$1" in transparent|filtered) ;; *) echo "uplink_vlan: transparent or filtered, not '$1'" >&2; return 1 ;; esac
-	br=$(olt_bridge) || return 1
-	sec=$(uci -X -q show network | sed -n "s/^network\.\([^.]*\)\.name='$br'$/\1/p" | head -1)
-	[ -n "$sec" ] || { echo "uplink_vlan: no UCI network device section names $br" >&2; return 1; }
-	want=0
-	[ "$1" = filtered ] && want="1 $(olt_uplink_vids)"
-	have=$(uci -q get "network.$sec.vlan_filtering") || have=0
-	[ "$have" = 1 ] && have="1 $(uci -X -q show network | sed -n "s/^network\.olt_${sec}_v\([0-9]*\)=bridge-vlan$/\1/p" | sort -n | tr '\n' ' ')"
-	[ "$want" = "$have" ] && return 0
-	for name in $(uci -X -q show network | sed -n "s/^network\.\(olt_${sec}_v[0-9]*\)=bridge-vlan$/\1/p"); do
-		uci delete "network.$name"
-	done
-	uci set "network.$sec.vlan_filtering=${want%% *}"
-	for vid in ${want#?}; do
-		uci set "network.olt_${sec}_v$vid=bridge-vlan" && uci set "network.olt_${sec}_v$vid.device=$br" &&
-			uci set "network.olt_${sec}_v$vid.vlan=$vid" || { echo "uplink_vlan: VLAN $vid not written" >&2; return 1; }
-		for dev in /sys/class/net/$br/brif/*; do
-			uci add_list "network.olt_${sec}_v$vid.ports=${dev##*/}:t"
-		done
-	done
-	uci commit network && ubus call network reload || { echo "uplink_vlan: netifd refused the bridge change" >&2; return 1; }
-}
-
 # olt_bridge: the bridge holding the PON port olt_use_port chose
 olt_bridge() {
 	local br
@@ -433,3 +397,6 @@ olt_onu_delete() {
 		return 1
 	}
 }
+
+# the switch (VLAN table, port VLANs and isolation, lags, RSTP, mirror) and the uplink VLAN mode
+. "${OLT_SWITCH_SH:-/lib/functions/olt_switch.sh}"

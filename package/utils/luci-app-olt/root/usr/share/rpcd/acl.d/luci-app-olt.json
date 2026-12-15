@@ -12,7 +12,8 @@
 					"autofind",
 					"profiles",
 						"service_ports",
-						"mac_table"
+						"mac_table",
+						"switch"
 				]
 			},
 			"uci": [ "olt" ]
@@ -32,7 +33,10 @@
 						"service_port_set",
 						"service_port_delete",
 						"mac_set",
-						"mac_delete"
+						"mac_delete",
+						"switch_set",
+						"switch_delete",
+						"mac_flush"
 				]
 			},
 			"uci": [ "olt" ]

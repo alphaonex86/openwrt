@@ -174,6 +174,154 @@ port_object() {
 	[ "$3" = - ] || json_add_string worst_olt_rx_dbm "$3"
 }
 
+# switch_read: the switch (olt_switch.sh) as JSON fields: the uplink VLAN mode, the VLAN table, every bridge port's
+# settings and RSTP state, the lags, RSTP, the mirror
+switch_read() {
+	local s v p d key br
+	json_add_string uplink_vlan "$(olt_uplink_mode)"
+	json_add_array vlans
+	for s in $(olt_sections vlan); do
+		json_add_object
+		json_add_string section "$s"
+		json_add_int vid "$(uci -q get "olt.$s.vid")"
+		v=$(uci -q get "olt.$s.name") && json_add_string name "$v"
+		json_close_object
+	done
+	json_close_array
+	json_add_array ports
+	br=$(olt_switch_bridge 2>/dev/null) && for d in /sys/class/net/$br/brif/*; do
+		[ -e "$d" ] || continue
+		p=${d##*/}
+		json_add_object
+		json_add_string dev "$p"
+		json_add_int pvid "$(uci -q get "olt.$p.pvid" || echo 1)"
+		for key in untagged tagged; do
+			json_add_array "$key"
+			for v in $(uci -q get "olt.$p.$key"); do json_add_int "" "$v"; done
+			json_close_array
+		done
+		json_add_boolean isolate "$(cat "$d/isolated")"
+		case "$(cat "$d/state")" in
+		0) v=disabled ;; 1) v=listening ;; 2) v=learning ;; 3) v=forwarding ;; 4) v=blocking ;; *) v=unknown ;;
+		esac
+		json_add_string stp_state "$v"
+		json_close_object
+	done
+	json_close_array
+	json_add_array lags
+	for s in $(olt_sections lag); do
+		json_add_object
+		json_add_string name "$s"
+		json_add_array ports
+		for v in $(uci -q get "olt.$s.ports"); do json_add_string "" "$v"; done
+		json_close_array
+		json_add_string mode "$(uci -q get "olt.$s.mode" || echo lacp)"
+		json_add_string hash "$(uci -q get "olt.$s.hash" || echo layer2)"
+		json_close_object
+	done
+	json_close_array
+	json_add_object stp
+	json_add_boolean enabled "$(uci -q get olt.stp.enabled || echo 0)"
+	for key in priority hello_time max_age forward_delay; do
+		v=$(uci -q get "olt.stp.$key") && json_add_int "$key" "$v"
+	done
+	json_close_object
+	json_add_object mirror
+	v=$(uci -q get olt.mirror.dest) && json_add_string dest "$v"
+	for key in ingress egress; do
+		json_add_array "$key"
+		for v in $(uci -q get "olt.mirror.$key"); do json_add_string "" "$v"; done
+		json_close_array
+	done
+	json_close_object
+}
+
+# switch_stage <type> <name>: the request's "values" object staged as UCI olt.<name> of that type, uncommitted; an option
+# absent from it is deleted
+switch_stage() {
+	local type=$1 name=$2 opts key keys t v i idx
+	case "$type" in
+	vlan) opts="vid name" ;;
+	port) opts="pvid untagged tagged isolate" ;;
+	lag) opts="ports mode hash" ;;
+	stp) opts="enabled priority hello_time max_age forward_delay" name=stp ;;
+	mirror) opts="dest ingress egress" name=mirror ;;
+	*) echo "type: vlan, port, lag, stp or mirror, not '$type'" >&2; return 1 ;;
+	esac
+	case "$name" in ''|*[!A-Za-z0-9_]*) echo "name: letters, digits and _, not '$name'" >&2; return 1 ;; esac
+	t=$(uci -q get "olt.$name") && [ "$t" != "$type" ] && { echo "olt.$name is a $t section, not a $type" >&2; return 1; }
+	uci set "olt.$name=$type" || return 1
+	for key in $opts; do uci -q delete "olt.$name.$key"; done
+	json_select values || return 0
+	json_get_keys keys
+	for key in $keys; do
+		olt_in "$key" $opts || { json_select ..; echo "$type: no option '$key' (options: $opts)" >&2; return 1; }
+		json_get_type t "$key"
+		if [ "$t" = array ]; then
+			json_select "$key"
+			json_get_keys idx
+			for i in $idx; do
+				json_get_var v "$i"
+				uci add_list "olt.$name.$key=$v" || { json_select ..; json_select ..; return 1; }
+			done
+			json_select ..
+		else
+			json_get_var v "$key"
+			uci set "olt.$name.$key=$v" || { json_select ..; return 1; }
+		fi
+	done
+	json_select ..
+}
+
+# switch_commit <stage error>: the staged UCI olt applied and kept, else reverted and the kept settings applied again
+switch_commit() {
+	local err=$1 again
+	[ -z "$err" ] && err=$(olt_switch_apply 2>&1) && {
+		uci commit olt && json_add_boolean ok 1 || json_add_string error "applied, but not saved in /etc/config/olt"
+		return
+	}
+	uci revert olt
+	again=$(olt_switch_apply 2>&1) || logger -t olt -p daemon.err "switch: the kept settings not applied again: $again"
+	json_add_string error "$err"
+}
+
+# switch_call <method>: the switch methods; they need no PON port, so they run before the PON table check
+switch_call() {
+	local type name err dev vlan
+	case "$1" in
+	switch)
+		json_init
+		switch_read
+		json_dump
+		;;
+	switch_set|switch_delete)
+		# one switch section (type vlan|port|lag|stp|mirror, name: a VLAN's own, a port's or a lag's netdev) set from
+		# "values" {option: value or [values]}, or deleted; applied, kept in UCI olt only when applied
+		json_get_var type type
+		json_get_var name name
+		case "$type" in stp|mirror) name=$type ;; esac
+		if [ "$1" = switch_set ]; then
+			err=$(switch_stage "$type" "$name" 2>&1) && err=
+		elif [ -z "$type" ] || [ "$(uci -q get "olt.$name")" != "$type" ]; then
+			err="no $type '$name'"
+		else
+			err=$(uci delete "olt.$name" 2>&1) && err=
+		fi
+		json_init
+		switch_commit "$err"
+		json_dump
+		;;
+	mac_flush)
+		# the learnt MAC entries of the bridge, of one port (dev) and/or one VLAN (vlan); static entries stay
+		json_get_var dev dev
+		json_get_var vlan vlan
+		json_init
+		if err=$(olt_mac_flush "$dev" "$vlan" 2>&1); then json_add_boolean ok 1; else json_add_string error "$err"; fi
+		json_dump
+		;;
+	esac
+}
+
 case "$1" in
 list)
 	# "port": one PON port of UCI config pon (absent: pon1); ports lists them all
@@ -188,11 +336,19 @@ list)
 		'"onu_reboot": { "port": "", "sn": "" }, "onu_activate": { "port": "", "sn": "", "active": true },' \
 		'"service_ports": {}, "service_port_set": { "id": 1, "name": "", "dev": "", "vlan": 1, "mode": "", "svlan": 1 },' \
 		'"service_port_delete": { "id": 1 }, "mac_table": { "port": "" },' \
-		'"mac_set": { "mac": "", "action": "", "dev": "", "vlan": 0 }, "mac_delete": { "mac": "" } }'
+		'"mac_set": { "mac": "", "action": "", "dev": "", "vlan": 0 }, "mac_delete": { "mac": "" },' \
+		'"switch": {}, "switch_set": { "type": "", "name": "", "values": {} }, "switch_delete": { "type": "", "name": "" },' \
+		'"mac_flush": { "dev": "", "vlan": 0 } }'
 	;;
 call)
 	read -r input
 	json_load "$input"
+	case "$2" in switch|switch_set|switch_delete|mac_flush)
+		olt_use_port pon1 2>/dev/null || OLT_TABLE=/dev/null
+		switch_call "$2"
+		exit 0
+		;;
+	esac
 	json_get_var port port
 	port=${port:-pon1}
 	if ! olt_use_port "$port"; then

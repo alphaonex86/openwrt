@@ -16,5 +16,13 @@
 			"type": "view",
 			"path": "olt/onus"
 		}
+	},
+	"admin/olt/switch": {
+		"title": "Switch",
+		"order": 20,
+		"action": {
+			"type": "view",
+			"path": "olt/switch"
+		}
 	}
 }

@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* TIER: CORE */
 /* eth_port_netdev.h -- one netdev per front-panel socket behind a CPU port, declared in DT: a "ports" child of the
- * MAC node holds port@<hardware port> { label; phy-handle | phy-mode = "10gbase-r"; }. The driver gives how a frame
+ * MAC node holds port@<hardware port> { label; phy-handle | phy-mode = "10gbase-r"; managed = "in-band-status";
+ * [sfp]; }: an XFI socket is phylink's, its cage (sff,sfp) choosing 10GBASE-R or 1000BASE-X. The driver gives how a frame
  * leaves through one port and what a GE link-up writes; its RX hands a frame to eth_port_rx_dev(<source port>).
  * A socket rides the CPU port's rings: opening it opens the CPU port. */
 #ifndef _ETH_PORT_NETDEV_H
@@ -13,6 +14,7 @@
 #include <linux/of_mdio.h>
 #include <linux/of_net.h>
 #include <linux/phy.h>
+#include <linux/phylink.h>
 #include <linux/workqueue.h>
 #include <net/flow_offload.h>
 #include <net/pkt_cls.h>
@@ -33,8 +35,10 @@ struct eth_port_stats {
 struct eth_port_ops {
 	netdev_tx_t	(*xmit)(struct sk_buff *skb, struct net_device *ndev, unsigned int port);
 	void		(*link_up)(void *owner, unsigned int port, const struct phy_device *phydev);
-	int		(*xge_open)(void *owner, unsigned int port, struct device_node *np);	/* XFI: up, link not awaited */
-	bool		(*xge_link)(void *owner, unsigned int port);	/* XFI: PCS link now */
+	/* XFI: the phy_interface_t modes @np gives the port; SerDes and MAC up in one (link not awaited); PCS link now */
+	void		(*xge_interfaces)(void *owner, unsigned int port, struct device_node *np, unsigned long *ifaces);
+	int		(*xge_config)(void *owner, unsigned int port, struct device_node *np, phy_interface_t iface);
+	bool		(*xge_link)(void *owner, unsigned int port);
 	const struct eth_port_stats *ge_stats, *xge_stats;
 	/* 802.3x pause at the socket's MAC, forced: the MAC never follows the negotiation */
 	void		(*pause_get)(void *owner, unsigned int port, bool xge, bool *tx, bool *rx);
@@ -59,9 +63,11 @@ struct eth_port {
 	unsigned int		id;		/* hardware port: source port on RX, destination on TX */
 	bool			xge;
 	bool			registered;
-	bool			pause_forced, pause_tx, pause_rx;	/* ethtool -A, replayed after an XFI open */
+	bool			pause_forced, pause_tx, pause_rx;	/* ethtool -A, replayed at an XFI link-up */
 	unsigned long		rate_cookie[2];	/* the matchall each direction's rate came from (ingress, egress) */
-	struct delayed_work	xge_poll;	/* XFI: the carrier follows the PCS link */
+	struct phylink		*pl;		/* XFI: phylink drives it (CONFIG_PHYLINK) */
+	struct phylink_config	pl_cfg;
+	struct phylink_pcs	pcs;
 };
 
 struct eth_port_set {
@@ -103,21 +109,101 @@ static inline void eth_port_adjust_link(struct net_device *ndev)
 	phy_print_status(ndev->phydev);
 }
 
-#define ETH_PORT_XGE_POLL	HZ
-
-static inline void eth_port_xge_poll(struct work_struct *work)
+/* An XFI socket under phylink: the PCS reports the link (polled), the MAC config brings SerDes and MAC up in the
+ * interface phylink chose (the SFP module's), the link-up replays a forced pause. */
+/* compile-time false without PHYLINK: no XFI socket probes there, and no phylink call is linked */
+static inline bool eth_port_xge(const struct eth_port *p)
 {
-	struct eth_port *p = container_of(to_delayed_work(work), struct eth_port, xge_poll);
-	bool link = p->ops->xge_link(p->owner, p->id);
+	return IS_ENABLED(CONFIG_PHYLINK) && p->xge;
+}
 
-	if (link != netif_carrier_ok(p->ndev)) {
-		if (link)
-			netif_carrier_on(p->ndev);
-		else
-			netif_carrier_off(p->ndev);
-		netdev_info(p->ndev, "Link is %s\n", link ? "Up - 10Gbps/Full" : "Down");
-	}
-	schedule_delayed_work(&p->xge_poll, ETH_PORT_XGE_POLL);
+static inline struct eth_port *eth_port_of_pl(struct phylink_config *cfg)
+{
+	return container_of(cfg, struct eth_port, pl_cfg);
+}
+
+static inline void eth_port_pcs_get_state(struct phylink_pcs *pcs, unsigned int neg_mode,
+					  struct phylink_link_state *state)
+{
+	struct eth_port *p = container_of(pcs, struct eth_port, pcs);
+
+	state->link = p->ops->xge_link(p->owner, p->id);
+	state->an_complete = state->link;
+	state->speed = state->interface == PHY_INTERFACE_MODE_1000BASEX ? SPEED_1000 : SPEED_10000;
+	state->duplex = DUPLEX_FULL;
+}
+
+/* phylink calls it after mac_config: that one already loaded the mode's whole SerDes profile, nothing is advertised */
+static inline int eth_port_pcs_config(struct phylink_pcs *pcs, unsigned int neg_mode, phy_interface_t iface,
+				      const unsigned long *advertising, bool permit_pause_to_mac)
+{
+	return 0;
+}
+
+/* phylink's 1000base-x in-band restart: stock's 1G bring-up runs the PCS without a clause 37 restart, so ours neither */
+static inline void eth_port_pcs_an_restart(struct phylink_pcs *pcs)
+{
+}
+
+static inline struct phylink_pcs *eth_port_select_pcs(struct phylink_config *cfg, phy_interface_t iface)
+{
+	return &eth_port_of_pl(cfg)->pcs;
+}
+
+static inline void eth_port_mac_config(struct phylink_config *cfg, unsigned int mode,
+				       const struct phylink_link_state *state)
+{
+	struct eth_port *p = eth_port_of_pl(cfg);
+	int ret = p->ops->xge_config(p->owner, p->id, p->np, state->interface);
+
+	if (ret)
+		netdev_err(p->ndev, "XFI bring-up in %s failed (%d)\n", phy_modes(state->interface), ret);
+}
+
+/* the MAC stays enabled across a link loss, as stock leaves it */
+static inline void eth_port_mac_link_down(struct phylink_config *cfg, unsigned int mode, phy_interface_t iface)
+{
+}
+
+static inline void eth_port_mac_link_up(struct phylink_config *cfg, struct phy_device *phy, unsigned int mode,
+					phy_interface_t iface, int speed, int duplex, bool tx_pause, bool rx_pause)
+{
+	struct eth_port *p = eth_port_of_pl(cfg);
+
+	if (p->pause_forced)	/* the bring-up wrote the MAC's default back */
+		p->ops->pause_set(p->owner, p->id, true, p->pause_tx, p->pause_rx);
+}
+
+static inline int eth_port_xge_create(struct device *dev, struct eth_port *p, phy_interface_t mode)
+{
+	static const struct phylink_pcs_ops pcs_ops = {
+		.pcs_get_state	= eth_port_pcs_get_state,
+		.pcs_config	= eth_port_pcs_config,
+		.pcs_an_restart	= eth_port_pcs_an_restart,
+	};
+	static const struct phylink_mac_ops mac_ops = {
+		.mac_select_pcs	= eth_port_select_pcs,
+		.mac_config	= eth_port_mac_config,
+		.mac_link_down	= eth_port_mac_link_down,
+		.mac_link_up	= eth_port_mac_link_up,
+	};
+	struct phylink *pl;
+
+	p->pl_cfg.dev = &p->ndev->dev;
+	p->pl_cfg.type = PHYLINK_NETDEV;
+	p->pl_cfg.mac_capabilities = MAC_10000FD | MAC_1000FD;
+	p->ops->xge_interfaces(p->owner, p->id, p->np, p->pl_cfg.supported_interfaces);
+	if (!test_bit(mode, p->pl_cfg.supported_interfaces))
+		return dev_err_probe(dev, -EINVAL, "%pOF: no SerDes profile for its phy-mode %s\n", p->np,
+				     phy_modes(mode));
+	phy_interface_copy(p->pcs.supported_interfaces, p->pl_cfg.supported_interfaces);
+	p->pcs.ops = &pcs_ops;
+	p->pcs.poll = true;
+	pl = phylink_create(&p->pl_cfg, of_fwnode_handle(p->np), mode, &mac_ops);
+	if (IS_ERR(pl))
+		return dev_err_probe(dev, PTR_ERR(pl), "%pOF: phylink refused the port\n", p->np);
+	p->pl = pl;
+	return 0;
 }
 
 static inline int eth_port_open(struct net_device *ndev)
@@ -133,17 +219,10 @@ static inline int eth_port_open(struct net_device *ndev)
 			return ret;
 		}
 	}
-	if (p->xge) {
-		ret = p->ops->xge_open(p->owner, p->id, p->np);
-		if (ret) {
-			netdev_err(ndev, "XFI bring-up failed (%d)\n", ret);
-			return ret;
-		}
-		if (p->pause_forced)	/* the bring-up wrote the MAC's default back */
-			p->ops->pause_set(p->owner, p->id, true, p->pause_tx, p->pause_rx);
+	if (eth_port_xge(p)) {
 		netif_carrier_off(ndev);
+		phylink_start(p->pl);
 		netif_start_queue(ndev);
-		schedule_delayed_work(&p->xge_poll, 0);
 		return 0;
 	}
 	phydev = of_phy_connect(ndev, p->phy_np, eth_port_adjust_link, 0, PHY_INTERFACE_MODE_INTERNAL);
@@ -162,9 +241,9 @@ static inline int eth_port_stop(struct net_device *ndev)
 {
 	struct eth_port *p = netdev_priv(ndev);
 
-	if (p->xge)
-		cancel_delayed_work_sync(&p->xge_poll);
 	netif_stop_queue(ndev);
+	if (eth_port_xge(p))
+		phylink_stop(p->pl);
 	if (ndev->phydev) {
 		phy_stop(ndev->phydev);
 		phy_disconnect(ndev->phydev);
@@ -176,22 +255,12 @@ static inline int eth_port_stop(struct net_device *ndev)
 static inline int eth_port_get_ksettings(struct net_device *ndev, struct ethtool_link_ksettings *cmd)
 {
 	struct eth_port *p = netdev_priv(ndev);
-	bool up = netif_carrier_ok(ndev);
 
-	if (!p->xge) {
-		if (!ndev->phydev)
-			return -ENODEV;
-		phy_ethtool_ksettings_get(ndev->phydev, cmd);
-		return 0;
-	}
-	ethtool_link_ksettings_zero_link_mode(cmd, supported);
-	ethtool_link_ksettings_add_link_mode(cmd, supported, 10000baseSR_Full);
-	ethtool_link_ksettings_add_link_mode(cmd, supported, FIBRE);
-	linkmode_copy(cmd->link_modes.advertising, cmd->link_modes.supported);
-	cmd->base.port = PORT_FIBRE;
-	cmd->base.autoneg = AUTONEG_DISABLE;
-	cmd->base.speed = up ? SPEED_10000 : SPEED_UNKNOWN;
-	cmd->base.duplex = up ? DUPLEX_FULL : DUPLEX_UNKNOWN;
+	if (eth_port_xge(p))
+		return phylink_ethtool_ksettings_get(p->pl, cmd);
+	if (!ndev->phydev)
+		return -ENODEV;
+	phy_ethtool_ksettings_get(ndev->phydev, cmd);
 	return 0;
 }
 
@@ -199,8 +268,8 @@ static inline int eth_port_set_ksettings(struct net_device *ndev, const struct e
 {
 	struct eth_port *p = netdev_priv(ndev);
 
-	if (p->xge)
-		return -EOPNOTSUPP;	/* fixed 10G XFI */
+	if (eth_port_xge(p))
+		return phylink_ethtool_ksettings_set(p->pl, cmd);
 	if (!ndev->phydev)
 		return -ENODEV;
 	return phy_ethtool_set_link_ksettings(ndev, cmd);
@@ -403,12 +472,20 @@ static inline void eth_port_set_ops(struct net_device *ndev)
 	ndev->ethtool_ops = &eto;
 }
 
+static inline void eth_ports_withdraw(struct eth_port_set *set);
+
+/* a failed probe of the MAC's later blocks still withdraws the sockets (idempotent with the driver's teardown) */
+static inline void eth_ports_release(void *set)
+{
+	eth_ports_withdraw(set);
+}
+
 /* Allocate the sockets the DT declares under @dev's "ports" (none: nothing, 0). Freed with @dev (devm). */
 static inline int eth_ports_probe(struct device *dev, struct eth_port_set *set, void *owner, struct net_device *cpu,
 				  const struct eth_port_ops *ops)
 {
 	struct device_node *ports = of_get_child_by_name(dev->of_node, "ports");
-	int ret = 0;
+	int ret = 0, err;
 
 	if (!ports)
 		return 0;
@@ -445,10 +522,10 @@ static inline int eth_ports_probe(struct device *dev, struct eth_port_set *set, 
 		p->xge = !of_get_phy_mode(np, &mode) && mode == PHY_INTERFACE_MODE_10GBASER;
 		p->phy_np = of_parse_phandle(np, "phy-handle", 0);
 		p->np = of_node_get(np);
-		INIT_DELAYED_WORK(&p->xge_poll, eth_port_xge_poll);
 		set->port[id] = p;
-		if (p->xge && (!ops->xge_open || !ops->xge_link)) {
-			ret = dev_err_probe(dev, -EOPNOTSUPP, "%pOF: 10gbase-r but the driver has no XFI\n", np);
+		if (p->xge && (!IS_ENABLED(CONFIG_PHYLINK) || !ops->xge_interfaces || !ops->xge_config ||
+			       !ops->xge_link)) {
+			ret = dev_err_probe(dev, -EOPNOTSUPP, "%pOF: 10gbase-r but no XFI driver or no PHYLINK\n", np);
 			break;
 		}
 		if (!(p->xge ? ops->xge_stats : ops->ge_stats)) {
@@ -459,9 +536,15 @@ static inline int eth_ports_probe(struct device *dev, struct eth_port_set *set, 
 			ret = dev_err_probe(dev, -EINVAL, "%pOF: neither phy-handle nor 10gbase-r\n", np);
 			break;
 		}
+		if (eth_port_xge(p)) {
+			ret = eth_port_xge_create(dev, p, mode);
+			if (ret)
+				break;
+		}
 	}
 	of_node_put(ports);
-	return ret;
+	err = devm_add_action_or_reset(dev, eth_ports_release, set);	/* after the netdevs: runs before their free */
+	return ret ?: err;
 }
 
 /* Register every socket (the CPU port registered first: they take its address). */
@@ -482,7 +565,7 @@ static inline int eth_ports_publish(struct device *dev, struct eth_port_set *set
 			return dev_err_probe(dev, ret, "port %u: register_netdev failed\n", id);
 		p->registered = true;
 		WRITE_ONCE(set->rx_dev[id], p->ndev);
-		dev_info(dev, "port %u: %s (%s)\n", id, p->ndev->name, p->xge ? "XFI 10G" : "GE PHY");
+		dev_info(dev, "port %u: %s (%s)\n", id, p->ndev->name, p->xge ? "XFI, phylink" : "GE PHY");
 	}
 	return 0;
 }
@@ -503,6 +586,9 @@ static inline void eth_ports_withdraw(struct eth_port_set *set)
 		if (p->registered)
 			unregister_netdev(p->ndev);
 		p->registered = false;
+		if (IS_ENABLED(CONFIG_PHYLINK) && p->pl)	/* RTNL not held here, as phylink_destroy needs */
+			phylink_destroy(p->pl);
+		p->pl = NULL;
 		of_node_put(p->phy_np);
 		p->phy_np = NULL;
 		of_node_put(p->np);

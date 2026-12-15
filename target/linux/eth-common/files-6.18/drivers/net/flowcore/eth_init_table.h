@@ -59,12 +59,20 @@ static inline int eth_tbl_write_rows(const struct eth_tbl *t, u32 eng, const u32
 	return ret;
 }
 
-/* A SerDes behind an indirect pair: the value to the data register, then go | write | index to the command one.
- * Its profile is DT data, <index value> pairs (/bits/ 16), written in order as stock writes them. */
+/* A SerDes behind an indirect pair: the value to the data register, then go | write | index to the command one;
+ * a read sends go | index and takes the data register. Its profile is DT data, <index value> pairs (/bits/ 16),
+ * written in order as stock writes them. */
 struct eth_sds_ind {
 	void __iomem *data, *cmd;
-	u32 write;
+	u32 write, read;
 };
+
+static inline u16 eth_sds_ind_read(const struct eth_sds_ind *s, u16 idx)
+{
+	writel(s->read | idx, s->cmd);
+	udelay(10);
+	return readl(s->data);
+}
 
 static inline void eth_sds_ind_write(const struct eth_sds_ind *s, u16 idx, u16 val)
 {
@@ -96,13 +104,14 @@ static inline int eth_sds_ind_profile(struct device *dev, const struct eth_sds_i
 	return ret;
 }
 
-/* A DT polarity (phy-common-props "rx-polarity"/"tx-polarity", absent = normal) as @bit of SerDes word @idx; the
- * word holds nothing else and resets to 0, so one write is its read-modify-write. */
+/* A DT polarity (phy-common-props "rx-polarity"/"tx-polarity", absent = normal) as @bit of SerDes word @idx,
+ * read-modify-written: the word may hold other fields. */
 static inline int eth_sds_ind_polarity(struct device *dev, const struct eth_sds_ind *s, const struct device_node *np,
 				       const char *prop, u16 idx, u16 bit)
 {
 	u32 pol = PHY_POL_NORMAL;
 	int ret = of_property_read_u32(np, prop, &pol);
+	u16 val;
 
 	if (ret && ret != -EINVAL) {
 		dev_err(dev, "%pOF: %s unreadable (%d)\n", np, prop, ret);
@@ -112,7 +121,8 @@ static inline int eth_sds_ind_polarity(struct device *dev, const struct eth_sds_
 		dev_err(dev, "%pOF: %s %u not supported\n", np, prop, pol);
 		return -EINVAL;
 	}
-	eth_sds_ind_write(s, idx, pol == PHY_POL_INVERT ? bit : 0);
+	val = eth_sds_ind_read(s, idx) & ~bit;
+	eth_sds_ind_write(s, idx, pol == PHY_POL_INVERT ? val | bit : val);
 	return 0;
 }
 

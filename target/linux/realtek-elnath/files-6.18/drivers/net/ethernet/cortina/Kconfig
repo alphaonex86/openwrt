@@ -40,9 +40,11 @@ config CORTINA_NI_RTL8277C
 
 config CORTINA_NI_XFI
 	def_bool CORTINA_NI_RTL8277C
+	select PHYLINK
 	help
-	  The NI has an XFI 10G port (cortina-ni-xfi.c); a DT port with an XGE
-	  phy-mode uses it.
+	  The NI has an XFI port (cortina-ni-xfi.c), 10GBASE-R or 1000BASE-X:
+	  a DT port with phy-mode 10gbase-r is driven by phylink, its SFP cage
+	  (CONFIG_SFP) choosing the interface from the module's EEPROM.
 
 config CORTINA_NI_FLOWOFFLOAD
 	bool "Cortina-Access NI L3FE nf_flow_table hardware flow offload"

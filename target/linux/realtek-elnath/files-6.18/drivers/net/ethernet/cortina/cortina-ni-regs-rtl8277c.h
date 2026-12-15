@@ -309,21 +309,28 @@
 #undef CA_NI_STOCK_TABLES_ELNATH
 #define CA_NI_STOCK_TABLES_ELNATH	0
 
-/* NI port 6 XFI: the QX window (reg 14), GLB 0x98 bit31, the 10G MAC (ca-ne aal_sds_mode_set 10G path) */
+/* NI port 6 XFI: the QX window (reg 14), GLB 0x98 bit31, the MAC (ca-ne aal_sds_mode_set: XFI 10G, fiber 1G) */
 #define CA_XFI_GLB_RESET_P6	BIT(31)		/* in CA_NI_GLB_BLOCK_RESET, pulsed */
 #define CA_XFI_LSPID		6		/* the port's PLE source port */
 #define CA_XFI_QX_CTRL		0x000		/* bit0: SerDes held while programmed */
-#define CA_XFI_QX_CLK		0x004		/* [4:0]: 0x1f, 1 ms, then 0x1a */
-#define CA_XFI_QX_MODE		0x008		/* [16:0] = 0x5cf4 */
-#define CA_XFI_QX_EN		0x018		/* bit1 */
+#define CA_XFI_QX_CLK		0x004		/* [4:0]: 0x1f, 1 ms, then the mode's */
+#define  CA_XFI_QX_CLK_10G	0x1a
+#define  CA_XFI_QX_CLK_1G	0x04
+#define CA_XFI_QX_MODE		0x008		/* [16:0]; 1G writes it and the 3 words after */
+#define  CA_XFI_QX_MODE_10G	0x5cf4
+#define  CA_XFI_QX_MODE_1G	0x4cf6
+#define CA_XFI_QX_EN		0x018		/* bit1, 10G only (1G leaves it) */
 #define CA_XFI_QX_SDS_CMD	0x04c		/* go | write | SerDes index */
 #define CA_XFI_QX_SDS_DATA	0x050
 #define CA_XFI_QX_CLK_STS	0x058
 #define  CA_XFI_QX_CLK_READY	BIT(13)		/* SerDes clock: stock polls it 10 ms x 1501, then 400 ms before the MAC */
 #define CA_XFI_SDS_WRITE	(BIT(31) | BIT(30))
 #define CA_XFI_SDS_PRE		0x405		/* = 0x9f before the profile */
-#define CA_XFI_SDS_POL		0x0c2		/* 10G mode: [13] RX invert, [14] TX invert; resets to 0 */
+#define CA_XFI_SDS_POL		0x0c2		/* 10G mode: [13] RX invert, [14] TX invert */
 #define  CA_XFI_SDS_POL_RX_INV	BIT(13)
+#define CA_XFI_SDS_POL_1G	0x000		/* 1G mode: [9] RX invert, [8] TX invert */
+#define  CA_XFI_SDS_POL_1G_RX_INV BIT(9)
+#define CA_XFI_SDS_READ		BIT(31)
 #define CA_XFI_QX_STS		0x034		/* IF_STATUS, the word stock reads for the link */
 #define  CA_XFI_QX_STS_LINK	BIT(31)		/* link_ok */
 #define CA_XFI_L2TM_ES_EN	BIT(6)		/* in CA_NI_L2TM_ES_CTRL */
@@ -336,7 +343,9 @@
 #define CA_XFI_MAC_MODE		0xb208		/* [1:0] = 1: 10G; [5:4] = 3 stock's TX config */
 #define  CA_XFI_MAC_MODE_TX	(BIT(5) | BIT(4))
 #define  CA_XFI_MAC_MODE_PAUSE_REQ BIT(4)	/* the MAC sends pause when the queues ask */
-#define CA_XFI_MAC_IPG		0xb20c		/* [12:8] = 0xc, [4:0] = 0xe */
+#define CA_XFI_MAC_IPG		0xb20c		/* [12:8], [4:0] */
+#define  CA_XFI_MAC_IPG_10G	0xc0e
+#define  CA_XFI_MAC_IPG_1G	0xa0a
 #define CA_XFI_MAC_FRAME_LEN	0xb230
 #define  CA_XFI_MAC_FRAME_LEN_STOCK 0x2ee0
 #define CA_XFI_MAC_FC		0xb240		/* flow control */
@@ -346,7 +355,12 @@
 #define  CA_XFI_MIB_GO		BIT(31)
 #define CA_XFI_MIB_DATA_HI	0xb274
 #define CA_XFI_MIB_DATA_LO	0xb278
-#define CA_XFI_MAC_PCS		0xb2a8		/* [31], [29:28]: 0, 3, 0, 2 */
+#define CA_XFI_MAC_PCS		0xb2a8		/* base, base|hold, base, run: 10G 0/0x3/0/0x2, 1G 0x8/0xb/0x8/0x9 (<<28) */
+#define  CA_XFI_PCS_MASK	(BIT(31) | BIT(29) | BIT(28))
+#define  CA_XFI_PCS_1G		BIT(31)
+#define  CA_XFI_PCS_HOLD	(BIT(29) | BIT(28))
+#define  CA_XFI_PCS_RUN_10G	BIT(29)
+#define  CA_XFI_PCS_RUN_1G	BIT(28)
 
 /* QM pools at stock's EQ ids (init_empty_buffer): CPU port n -> profile 4+n -> EQ4+n, deep queue -> EQ0/EQ1;
  * profiles, dest ports and EQ1 are the DT table cortina,qm-eq-map */

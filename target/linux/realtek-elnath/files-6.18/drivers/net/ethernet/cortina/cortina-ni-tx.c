@@ -1565,7 +1565,8 @@ static const struct eth_port_ops cortina_ni_port_ops = {
 	.xmit		= cortina_ni_port_xmit,
 	.link_up	= cortina_ni_port_link_up,
 #ifdef CONFIG_CORTINA_NI_XFI
-	.xge_open	= cortina_ni_xfi_open,
+	.xge_interfaces	= cortina_ni_xfi_interfaces,
+	.xge_config	= cortina_ni_xfi_config,
 	.xge_link	= cortina_ni_xfi_link,
 	.xge_stats	= &cortina_ni_xfi_stats,
 #endif

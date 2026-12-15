@@ -393,7 +393,8 @@ int cortina_ni_tx_probe(struct cortina_ni *ni);
 int cortina_ni_qmmon_probe(struct cortina_ni *ni);
 /* The front-panel sockets the DT declares, as netdevs riding eth0 (allocated after eth0). */
 int cortina_ni_ports_probe(struct cortina_ni *ni);
-int cortina_ni_xfi_open(void *owner, unsigned int port, struct device_node *np);
+void cortina_ni_xfi_interfaces(void *owner, unsigned int port, struct device_node *np, unsigned long *ifaces);
+int cortina_ni_xfi_config(void *owner, unsigned int port, struct device_node *np, phy_interface_t iface);
 bool cortina_ni_xfi_link(void *owner, unsigned int port);
 extern const struct eth_port_stats cortina_ni_xfi_stats;
 void cortina_ni_xfi_pause_get(struct cortina_ni *ni, bool *tx, bool *rx);

@@ -1,0 +1,17 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The OLT's front-panel lamps with a standard trigger: the SFP+ uplink's link (the GE lamps are the DT's port triggers).
+
+. /lib/functions/uci-defaults.sh
+
+board_config_update
+
+case "$(board_name)" in
+hsgq,g01)
+	ucidef_set_led_netdev "xge1" "XGE1" "g01::xge1" "xge1" "link"
+	;;
+esac
+
+board_config_flush
+
+exit 0

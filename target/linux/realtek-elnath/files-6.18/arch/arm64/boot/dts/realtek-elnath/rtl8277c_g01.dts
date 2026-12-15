@@ -36,6 +36,101 @@
 			console-size = <0x00010000>;	/*  64 KiB rolling console */
 		};
 	};
+
+	/* the stock DTB's rtk_gpio_led pins and polarities; the LAN lamps follow cortina-ni's per-port link trigger (stock:
+	 * LED_EPHYn = port n), xge1 the netdev trigger (board.d/01_leds); the rest are held off as stock leaves them with
+	 * the PON on the PON node */
+	leds {
+		compatible = "gpio-leds";
+
+		led-power {
+			label = "g01:green:power";
+			gpios = <&gpio0 11 0>;
+			default-state = "on";
+		};
+		led-ge4 {
+			label = "g01::ge4";
+			gpios = <&gpio0 4 1>;
+			linux,default-trigger = "cortina-ni-port0-link";
+		};
+		led-ge3 {
+			label = "g01::ge3";
+			gpios = <&gpio0 3 1>;
+			linux,default-trigger = "cortina-ni-port1-link";
+		};
+		led-ge2 {
+			label = "g01::ge2";
+			gpios = <&gpio0 1 1>;
+			linux,default-trigger = "cortina-ni-port2-link";
+		};
+		led-ge1 {
+			label = "g01::ge1";
+			gpios = <&gpio0 0 1>;
+			linux,default-trigger = "cortina-ni-port3-link";
+		};
+		led-xge1 {
+			label = "g01::xge1";
+			gpios = <&gpio0 12 0>;
+			default-state = "off";
+		};
+		led-gpon1 {
+			label = "g01::gpon1";
+			gpios = <&gpio3 11 1>;
+			default-state = "off";
+		};
+		led-gpon2 {
+			label = "g01::gpon2";
+			gpios = <&gpio3 12 1>;
+			default-state = "off";
+		};
+		led-pon {
+			label = "g01::pon";
+			gpios = <&gpio0 9 1>;
+			default-state = "off";
+		};
+		led-los {
+			label = "g01::los";
+			gpios = <&gpio0 10 1>;
+			default-state = "off";
+		};
+		led-ppp {
+			label = "g01:green:ppp";
+			gpios = <&gpio0 2 1>;
+			default-state = "off";
+		};
+		led-usb {
+			label = "g01::usb";
+			gpios = <&gpio0 7 0>;
+			default-state = "off";
+		};
+	};
+
+	/* reset = the stock DTB's btn_reset (group 0 pin 8, active low, KEY_RESTART 0x198); polled: our GPIO driver has no irqchip */
+	keys {
+		compatible = "gpio-keys-polled";
+		poll-interval = <100>;
+
+		reset {
+			label = "reset";
+			gpios = <&gpio0 8 1>;
+			linux,code = <0x198>;
+		};
+	};
+};
+
+/* stock's ca-ne leaves bank0 pin15 an output driven high (ca_pon_laser_tx_disable_set: the ONU-side PON laser
+ * disabled); held the same here */
+&gpio0 {
+	pon-laser-tx-disable-hog {
+		gpio-hog;
+		gpios = <15 0>;
+		output-high;
+		line-name = "pon-laser-tx-disable";
+	};
+};
+
+&soc_thermal {
+	deviation = <5000>;	/* the stock tree's value */
 };
 
 /* The SPI-NAND (W25N01GV, 128 MiB, 2 KiB pages, 128 KiB blocks): the stock U-Boot env's mtdparts. Our image is

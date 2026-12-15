@@ -125,6 +125,42 @@
 		status = "okay";
 	};
 
+	/* peripheral GPIO, the stock DTB's gpio-controller@f43292c0 split per group (0x24 apart; pin-mux word GLB 0x100 +
+	 * 4*group): only the groups a G01 consumer uses */
+	gpio0: gpio@f43292c0 {
+		compatible = "cortina,ca77xx-gpio";
+		reg = <0x00 0xf43292c0 0x00 0x0c>,	/* group 0 CFG/OUT/IN */
+		      <0x00 0xf4320100 0x00 0x04>;	/* group 0 pin-mux word */
+		gpio-controller;
+		#gpio-cells = <0x02>;
+		ngpios = <0x10>;
+	};
+
+	gpio3: gpio@f432932c {
+		compatible = "cortina,ca77xx-gpio";
+		reg = <0x00 0xf432932c 0x00 0x0c>,	/* group 3 CFG/OUT/IN */
+		      <0x00 0xf432010c 0x00 0x04>;	/* group 3 pin-mux word */
+		gpio-controller;
+		#gpio-cells = <0x02>;
+		ngpios = <0x19>;
+	};
+
+	/* the SoC temperature sensor (driver defaults = stock's tms-reg-a/b); a board sets its calibration deviation */
+	soc_thermal: thermal-sensor@f4320264 {
+		compatible = "cortina,thermal-sensor";
+		reg = <0x00 0xf4320264 0x00 0x10>;
+		#thermal-sensor-cells = <0>;
+	};
+
+	/* stock's cpu-thermal zone, polled as stock does; stock declares no trip */
+	thermal-zones {
+		cpu-thermal {
+			polling-delay-passive = <500>;
+			polling-delay = <3000>;
+			thermal-sensors = <&soc_thermal>;
+		};
+	};
+
 	qspi: spi@f4324000 {
 		compatible = "cortina,ca-qspi";
 		reg = <0x04 0xf4324000 0x00 0x50>;

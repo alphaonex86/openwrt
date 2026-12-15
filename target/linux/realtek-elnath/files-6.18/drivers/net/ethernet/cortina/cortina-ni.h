@@ -396,6 +396,7 @@ extern const struct eth_port_stats cortina_ni_xfi_stats;
 void cortina_ni_xfi_pause_get(struct cortina_ni *ni, bool *tx, bool *rx);
 void cortina_ni_xfi_pause_set(struct cortina_ni *ni, bool tx, bool rx);
 extern const struct eth_reg_range cortina_ni_xfi_regs[];
+int cortina_ni_rate_limit(void *owner, unsigned int port, bool egress, u32 kbps);
 /*
  * Close the PON TX entry and take the netdev down WHILE the rx and l3e
  * contexts still exist. See cortina_ni_teardown() for why the order matters.

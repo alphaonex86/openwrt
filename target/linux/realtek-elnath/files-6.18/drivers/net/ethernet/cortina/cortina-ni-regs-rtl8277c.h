@@ -371,4 +371,25 @@
 #undef CA_PON_PUC_VOQ_MAP_ACCESS
 #define CA_PON_PUC_VOQ_MAP_ACCESS	0x8000
 
+/* the socket rate limits (cortina-ni-te.c): L2TE port policer (ingress) and port shaper (egress), stock's
+ * aal_l2_te_policer_port_cfg_set/_profile_set and aal_l2_te_shaper_port_tbc_set */
+#define CA_TE_POL_CFG(p)	(0x255c + 4 * (p))
+#define  CA_TE_POL_MODE		GENMASK(2, 0)
+#define  CA_TE_POL_F2		BIT(4)
+#define CA_TE_POL_ACCESS	0x259c		/* data w0 0x25a8, w1 0x25a4, w2 0x25a0 */
+#define  CA_TE_POL_PBS		GENMASK(11, 0)	/* in w2 */
+#define CA_TE_SHP_ACCESS	0x2718		/* data w0 0x2720, w1 0x271c */
+#define  CA_TE_SHP_MODE		GENMASK(7, 6)	/* in w1 */
+#define  CA_TE_SHP_OWN		GENMASK(8, 0)	/* w1: burst high bits, mode, packet mode (0); the rest kept */
+#define CA_TE_FRAC		GENMASK(9, 0)	/* w0: kbps % 1000 */
+#define CA_TE_INT		GENMASK(25, 10)	/* w0: Mbps */
+#define CA_TE_BURST_LO		GENMASK(31, 26)	/* w0: burst [5:0] */
+#define CA_TE_BURST_HI		GENMASK(5, 0)	/* w1: burst [11:6] */
+#define CA_TE_PIR_FRAC		GENMASK(15, 6)	/* policer w1 */
+#define CA_TE_PIR_INT		GENMASK(31, 16)
+#define CA_TE_RATE_OFF		0x1f3ffff	/* kbps: unlimited, stock's removal rate */
+#define CA_TE_BURST_OFF		0x40
+#define CA_TE_MODE_OFF		0
+#define CA_TE_MODE_ON		2
+
 #endif /* _CORTINA_NI_REGS_RTL8277C_H */

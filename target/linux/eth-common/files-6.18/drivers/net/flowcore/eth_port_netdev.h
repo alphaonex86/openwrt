@@ -14,6 +14,8 @@
 #include <linux/of_net.h>
 #include <linux/phy.h>
 #include <linux/workqueue.h>
+#include <net/flow_offload.h>
+#include <net/pkt_cls.h>
 #include <linux/eth_netdev_contract.h>
 
 #define ETH_PORT_SLOTS	8
@@ -39,6 +41,8 @@ struct eth_port_ops {
 	void		(*pause_set)(void *owner, unsigned int port, bool xge, bool tx, bool rx);
 	/* ethtool -d: (offset, value) pairs into @pairs (NULL: count only) -> the pair count */
 	unsigned int	(*regs)(void *owner, unsigned int port, bool xge, u32 *pairs);
+	/* tc matchall + police offload: the socket's ingress or egress rate in kbps, 0 = unlimited (NULL: none) */
+	int		(*rate_limit)(void *owner, unsigned int port, bool egress, u32 kbps);
 	const char	*driver;
 	unsigned int	rx_queues;
 };
@@ -54,6 +58,7 @@ struct eth_port {
 	bool			xge;
 	bool			registered;
 	bool			pause_forced, pause_tx, pause_rx;	/* ethtool -A, replayed after an XFI open */
+	unsigned long		rate_cookie[2];	/* the matchall each direction's rate came from (ingress, egress) */
 	struct delayed_work	xge_poll;	/* XFI: the carrier follows the PCS link */
 };
 
@@ -279,6 +284,88 @@ static inline void eth_port_drvinfo(struct net_device *ndev, struct ethtool_drvi
 	strscpy(info->bus_info, dev_name(ndev->dev.parent), sizeof(info->bus_info));
 }
 
+/* One matchall per direction whose only action is a police: a byte rate, over it dropped. */
+static inline int eth_port_rate(struct eth_port *p, bool egress, struct tc_cls_matchall_offload *f)
+{
+	struct netlink_ext_ack *extack = f->common.extack;
+	const struct flow_action_entry *a;
+	u64 kbps;
+	int ret;
+
+	if (f->command == TC_CLSMATCHALL_DESTROY) {
+		if (f->cookie != p->rate_cookie[egress])
+			return 0;
+		ret = p->ops->rate_limit(p->owner, p->id, egress, 0);
+		if (!ret)
+			p->rate_cookie[egress] = 0;
+		return ret;
+	}
+	if (f->command != TC_CLSMATCHALL_REPLACE)
+		return -EOPNOTSUPP;
+	if (p->rate_cookie[egress] && p->rate_cookie[egress] != f->cookie) {
+		NL_SET_ERR_MSG_MOD(extack, "this direction already has its rate");
+		return -EBUSY;
+	}
+	if (!flow_offload_has_one_action(&f->rule->action)) {
+		NL_SET_ERR_MSG_MOD(extack, "one police action only");
+		return -EOPNOTSUPP;
+	}
+	a = &f->rule->action.entries[0];
+	if (a->id != FLOW_ACTION_POLICE || !a->police.rate_bytes_ps || a->police.rate_pkt_ps ||
+	    a->police.peakrate_bytes_ps || a->police.avrate || a->police.overhead ||
+	    a->police.exceed.act_id != FLOW_ACTION_DROP ||
+	    (a->police.notexceed.act_id != FLOW_ACTION_PIPE && a->police.notexceed.act_id != FLOW_ACTION_ACCEPT)) {
+		NL_SET_ERR_MSG_MOD(extack, "police rate <bytes/s> conform-exceed drop only");
+		return -EOPNOTSUPP;
+	}
+	kbps = div_u64(a->police.rate_bytes_ps * 8, 1000);
+	if (!kbps || kbps > U32_MAX) {
+		NL_SET_ERR_MSG_MOD(extack, "rate out of the port's range");
+		return -ERANGE;
+	}
+	ret = p->ops->rate_limit(p->owner, p->id, egress, kbps);
+	if (ret)
+		NL_SET_ERR_MSG_MOD(extack, "the port refused the rate");
+	else
+		p->rate_cookie[egress] = f->cookie;
+	return ret;
+}
+
+static inline int eth_port_rate_cb(enum tc_setup_type type, void *data, void *priv, bool egress)
+{
+	struct tc_cls_matchall_offload *f = data;
+
+	if (type != TC_SETUP_CLSMATCHALL || f->common.chain_index)
+		return -EOPNOTSUPP;
+	return eth_port_rate(priv, egress, f);
+}
+
+static inline int eth_port_rate_in_cb(enum tc_setup_type type, void *data, void *priv)
+{
+	return eth_port_rate_cb(type, data, priv, false);
+}
+
+static inline int eth_port_rate_out_cb(enum tc_setup_type type, void *data, void *priv)
+{
+	return eth_port_rate_cb(type, data, priv, true);
+}
+
+static inline int eth_port_setup_tc(struct net_device *ndev, enum tc_setup_type type, void *type_data)
+{
+	static LIST_HEAD(block_cbs);
+	struct eth_port *p = netdev_priv(ndev);
+	struct flow_block_offload *f = type_data;
+	bool egress;
+
+	if (type != TC_SETUP_BLOCK || !p->ops->rate_limit)
+		return -EOPNOTSUPP;
+	egress = f->binder_type == FLOW_BLOCK_BINDER_TYPE_CLSACT_EGRESS;
+	if (!egress && f->binder_type != FLOW_BLOCK_BINDER_TYPE_CLSACT_INGRESS)
+		return -EOPNOTSUPP;
+	return flow_block_cb_setup_simple(f, &block_cbs, egress ? eth_port_rate_out_cb : eth_port_rate_in_cb, p, p,
+					  false);
+}
+
 /* The tables live in the one function that hands them out: only the translation unit calling it holds a copy. */
 static inline void eth_port_set_ops(struct net_device *ndev)
 {
@@ -288,6 +375,7 @@ static inline void eth_port_set_ops(struct net_device *ndev)
 		.ndo_start_xmit		= eth_port_xmit,
 		.ndo_validate_addr	= eth_validate_addr,
 		.ndo_set_mac_address	= eth_mac_addr,
+		.ndo_setup_tc		= eth_port_setup_tc,
 	};
 	static const struct ethtool_ops eto = {
 		.get_drvinfo		= eth_port_drvinfo,
@@ -340,6 +428,10 @@ static inline int eth_ports_probe(struct device *dev, struct eth_port_set *set, 
 		SET_NETDEV_DEV(ndev, dev);
 		strscpy(ndev->name, label, IFNAMSIZ);
 		eth_port_set_ops(ndev);
+		if (ops->rate_limit) {
+			ndev->hw_features |= NETIF_F_HW_TC;
+			ndev->features |= NETIF_F_HW_TC;
+		}
 		p = netdev_priv(ndev);
 		*p = (struct eth_port){ .owner = owner, .ops = ops, .cpu = cpu, .ndev = ndev, .id = id };
 		p->xge = !of_get_phy_mode(np, &mode) && mode == PHY_INTERFACE_MODE_10GBASER;

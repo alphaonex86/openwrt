@@ -1573,6 +1573,9 @@ static const struct eth_port_ops cortina_ni_port_ops = {
 	.pause_get	= cortina_ni_port_pause_get,
 	.pause_set	= cortina_ni_port_pause_set,
 	.regs		= cortina_ni_port_regs,
+#ifdef CONFIG_CORTINA_NI_RTL8277C
+	.rate_limit	= cortina_ni_rate_limit,
+#endif
 	.driver		= CA_NI_DRV_NAME,
 	.rx_queues	= ONU_RX_QUEUES,
 };

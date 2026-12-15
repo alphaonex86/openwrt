@@ -56,6 +56,7 @@ static void port_link(void *sh, u8 onu_id, enum gpon_olt_link link, enum gpon_ol
 		port->eng[slot].prof.vlan = port->tmpl.vlan;
 		port->eng[slot].prof.pbit = port->tmpl.pbit;
 		port->eng[slot].prof.us_pir = port->tmpl.us_pir;
+		port->eng[slot].prof.uni_transparent = port->tmpl.uni_transparent;
 		if (gpon_olt_pon_authorize(&port->pon, r->sn, NULL,
 					   (u16)(port->tmpl.alloc_id + onu_id)) != onu_id)
 			port_event(port, onu_id, "not authorized", sn);
@@ -198,6 +199,10 @@ int gpon_olt_port_set(struct gpon_olt_port *port, const char *key, unsigned int 
 		port->zero_touch = value;
 		return 0;
 	}
+	if (!strcmp(key, "uni_transparent")) {	/* the service profile auth auto gives the next ONU */
+		port->tmpl.uni_transparent = value;
+		return 0;
+	}
 	if (!strcmp(key, "laser")) {
 		if (!port->ops->laser)
 			return -EOPNOTSUPP;
@@ -246,24 +251,6 @@ int gpon_olt_port_add(struct gpon_olt_port *port, const u8 sn[8], u16 vlan, u32 
 	return id;
 }
 
-/* "line <SN> <pbit> <us_mbps>": an added ONU's line profile; a change on an ONU in service provisions it again */
-static int line_command(struct gpon_olt_port *port, const u8 sn[8], unsigned int pbit, unsigned int us_mbps,
-			u32 now_ms)
-{
-	int slot = slot_of_sn(port, sn);
-	struct gpon_olt_profile *prof, was;
-
-	if (slot < 0)
-		return slot;
-	prof = &port->eng[slot].prof;
-	was = *prof;
-	if (line_values(prof, pbit, us_mbps))
-		return -EINVAL;
-	if ((was.pbit != prof->pbit || was.us_pir != prof->us_pir) && assigned(&port->pon.onu[slot]))
-		gpon_olt_pon_deactivate(&port->pon, gpon_olt_onu_id(slot), now_ms);
-	return 0;
-}
-
 int gpon_olt_port_delete(struct gpon_olt_port *port, const u8 sn[8], u32 now_ms)
 {
 	int slot = slot_of_sn(port, sn);
@@ -308,6 +295,38 @@ static unsigned int words(char *line, char **w, unsigned int max)
 		while (*line && *line != ' ' && *line != '\n')
 			line++;
 	}
+}
+
+/* "line <SN> <pbit> <us_mbps>" | "service <SN> tag|transparent": an added ONU's line or service profile (@w, @n words);
+ * a change on an ONU in service provisions it again */
+static int profile_command(struct gpon_olt_port *port, char **w, unsigned int n, u32 now_ms)
+{
+	struct gpon_olt_profile *prof, want;
+	unsigned int pbit, us_mbps;
+	u8 sn[8];
+	int slot;
+
+	if (gpon_sn_parse(w[1], sn))
+		return -EINVAL;
+	slot = slot_of_sn(port, sn);
+	if (slot < 0)
+		return slot;
+	prof = &port->eng[slot].prof;
+	want = *prof;
+	if (n == 4 && !strcmp(w[0], "line")) {
+		if (number(w[2], 7, &pbit) || number(w[3], GPON_OLT_US_MBPS_MAX, &us_mbps))
+			return -EINVAL;
+		line_values(&want, pbit, us_mbps);
+	} else if (n == 3 && !strcmp(w[0], "service") && (!strcmp(w[2], "tag") || !strcmp(w[2], "transparent"))) {
+		want.uni_transparent = !strcmp(w[2], "transparent");
+	} else {
+		return -EINVAL;
+	}
+	if ((want.pbit != prof->pbit || want.us_pir != prof->us_pir || want.uni_transparent != prof->uni_transparent) &&
+	    assigned(&port->pon.onu[slot]))
+		gpon_olt_pon_deactivate(&port->pon, gpon_olt_onu_id((unsigned int)slot), now_ms);
+	*prof = want;
+	return 0;
 }
 
 /* -> the next space-separated word of *@p, *@p moved past it and one separator */
@@ -392,7 +411,7 @@ static int onu_command(struct gpon_olt_port *port, const char *verb, const u8 sn
 int gpon_olt_port_command(struct gpon_olt_port *port, const char *line, size_t len, u32 now_ms)
 {
 	char buf[GPON_OLT_COMMAND_LEN], *w[4];
-	unsigned int n, value, us_mbps;
+	unsigned int n, value;
 	u8 sn[8];
 
 	if (len >= sizeof(buf))
@@ -411,9 +430,8 @@ int gpon_olt_port_command(struct gpon_olt_port *port, const char *line, size_t l
 		value = (unsigned int)gpon_olt_port_add(port, sn, (u16)value, now_ms);
 		return (int)value < 0 ? (int)value : 0;
 	}
-	if (n == 4 && !strcmp(w[0], "line"))
-		return gpon_sn_parse(w[1], sn) || number(w[2], 7, &value) || number(w[3], GPON_OLT_US_MBPS_MAX, &us_mbps) ?
-		       -EINVAL : line_command(port, sn, value, us_mbps, now_ms);
+	if ((n == 4 && !strcmp(w[0], "line")) || (n == 3 && !strcmp(w[0], "service")))
+		return profile_command(port, w, n, now_ms);
 	if (n == 2 && !strcmp(w[0], "delete"))
 		return gpon_sn_parse(w[1], sn) ? -EINVAL : gpon_olt_port_delete(port, sn, now_ms);
 	if (n == 2 && (!strcmp(w[0], "reboot") || !strcmp(w[0], "disable") || !strcmp(w[0], "enable")))
@@ -423,10 +441,11 @@ int gpon_olt_port_command(struct gpon_olt_port *port, const char *line, size_t l
 
 int gpon_olt_port_settings_show(const struct gpon_olt_port *port, char *buf, size_t size)
 {
-	return scnprintf(buf, size, "pon max_distance_km %u auth %s vlan %u laser %s fec_ds %s optics %s pbit %u us_mbps %u\n",
+	return scnprintf(buf, size, "pon max_distance_km %u auth %s vlan %u laser %s fec_ds %s optics %s pbit %u us_mbps %u uni %s\n",
 			 port->max_distance_km, port->zero_touch ? "auto" : "manual", port->tmpl.vlan,
 			 !port->ops->laser ? "-" : port->laser ? "1" : "0", !port->ops->fec_ds ? "-" : port->fec_ds ? "1" : "0",
-			 port->optics_modelled ? "modelled" : "measured", port->tmpl.pbit, port->tmpl.us_pir / GPON_OLT_MBPS);
+			 port->optics_modelled ? "modelled" : "measured", port->tmpl.pbit, port->tmpl.us_pir / GPON_OLT_MBPS,
+			 port->tmpl.uni_transparent ? "transparent" : "tag");
 }
 
 int gpon_olt_port_authorize(struct gpon_olt_port *port, const u8 sn[8], const u8 *password)
@@ -597,7 +616,7 @@ int gpon_olt_port_show(const struct gpon_olt_port *port, unsigned int slot, u32 
 	return scnprintf(buf, size, "onu %u sn %s link %s down %s phase %s online %d gem %u alloc %u omci tx %u rx %u fail %s"
 			 " vlan %u up_s %u last_down %s down_s %d ups %u losses %u rtd %u eqd %u distance_m %u"
 			 " vendor %s version %s equipment_id %s onu_rx_dbm %s onu_tx_dbm %s olt_rx_dbm %s"
-			 " sw_active %s sw_standby %s sw_committed %s omcc_version %s reboot %s pbit %u us_mbps %u\n",
+			 " sw_active %s sw_standby %s sw_committed %s omcc_version %s reboot %s pbit %u us_mbps %u uni %s\n",
 			 gpon_olt_onu_id(slot), sn, gpon_olt_link_name(r->state),
 			 r->state != GPON_OLT_LINK_UP && r->down ? gpon_olt_down_name(r->down) : "-", gpon_olt_phase_name(e->phase),
 			 e->online, e->prof.gem_port, e->prof.alloc_id, e->tx, e->rx,
@@ -611,7 +630,8 @@ int gpon_olt_port_show(const struct gpon_olt_port *port, unsigned int slot, u32 
 			 mib_word(e, OMCI_ME_ONU2_G, 0, 1, eqid, sizeof(eqid)), anig_dbm(e, 10, onu_rx), anig_dbm(e, 14, onu_tx),
 			 dbm_word(r->olt_rx_valid, r->olt_rx_cdbm, olt_rx), sw_active, sw_standby,
 			 committed < 0 || active < 0 ? "-" : committed == active ? "active" : "standby", onu2g_hex(e, 2, omcc),
-			 gpon_olt_check_name(e->reboot), e->prof.pbit, e->prof.us_pir / GPON_OLT_MBPS);
+			 gpon_olt_check_name(e->reboot), e->prof.pbit, e->prof.us_pir / GPON_OLT_MBPS,
+			 e->prof.uni_transparent ? "transparent" : "tag");
 }
 
 static int mib_byte(const struct gpon_olt_omci *e, u16 inst, u8 attr)

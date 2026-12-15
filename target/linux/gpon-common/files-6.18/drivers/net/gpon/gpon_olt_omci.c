@@ -666,7 +666,7 @@ static void plan_service(struct gpon_olt_omci *o)
 	put_num(s, 10, 0);
 	for (i = 0; i < o->nuni; i++)
 		uni_port(o, ++port, OMCI_ME_PPTP_ETH_UNI, o->uni[i], 1, 2,
-			 p->vlan != 0);
+			 p->vlan != 0 && !p->uni_transparent);
 	if (o->has_veip)
 		uni_port(o, ++port, OMCI_ME_VEIP, o->veip, 11, 10, false);
 	o->ani_port = ++port;

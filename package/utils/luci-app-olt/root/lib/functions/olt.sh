@@ -10,7 +10,7 @@ OLT_TABLE0=$OLT_TABLE OLT_PON_DEV0=$OLT_PON_DEV
 OLT_BASELINE=${OLT_BASELINE:-/etc/olt/rx_baseline}
 OLT_BASELINE_RUN=${OLT_BASELINE_RUN:-/var/run/olt/rx_baseline}
 OLT_WIFI_KEYS=${OLT_WIFI_KEYS:-/etc/olt/wifi_keys}	# "<sn> <band> <key>", root only: a key is never read back
-OLT_PORT_KEYS="max_distance_km auth vlan laser fec_ds onu_isolation uplink_vlan line_profile"
+OLT_PORT_KEYS="max_distance_km auth vlan laser fec_ds onu_isolation uplink_vlan line_profile service_profile"
 
 # Flash is written only for a FORCED setting (an operator override): an auto ONU's state lives in RAM, and a call that
 # changes nothing writes nothing.
@@ -82,15 +82,9 @@ olt_port_apply() {
 		olt_uplink_apply "$2"
 		return
 		;;
-	line_profile)
-		# the auto-add template: the profile's p-bit and upstream limit for the next ONU auth auto adds
-		set -- $(olt_line_profile "$2")
-		[ $# = 2 ] || return 1	# why: on stderr
-		echo "set pbit $1" 2>/dev/null > "$OLT_TABLE" && echo "set us_mbps $2" 2>/dev/null > "$OLT_TABLE" || {
-			echo "line_profile: p-bit $1, $2 Mbit/s refused by the PON MAC" >&2
-			return 1
-		}
-		return 0
+	line_profile|service_profile)
+		olt_profile_template "${1%_profile}" "$2"
+		return
 		;;
 	max_distance_km|vlan|laser|fec_ds) ;;
 	*) echo "'$1' is not a PON port setting" >&2; return 1 ;;
@@ -164,50 +158,96 @@ olt_wifi_key() {
 	[ -r "$OLT_WIFI_KEYS" ] && sed -n "s/^$1 $2 //p" "$OLT_WIFI_KEYS"
 }
 
-# olt_line_profile <id>: "<pbit> <us_mbps>" of UCI config line_profile 'lp_<id>' (us_mbps 0: no limit); profile 1
-# exists without a section: p-bit 0, no limit. Unknown: non-zero, why on stderr
-olt_line_profile() {
-	local pbit us
-	case "$1" in ''|*[!0-9]*) echo "line profile '$1': a number" >&2; return 1 ;; esac
-	if [ "$(uci -q get "olt.lp_$1")" = line_profile ]; then
-		pbit=$(uci -q get "olt.lp_$1.pbit") || pbit=0
-		us=$(uci -q get "olt.lp_$1.us_mbps") || us=0
-	elif [ "$1" = 1 ]; then
-		pbit=0 us=0
-	else
-		echo "no line profile $1 (UCI config line_profile 'lp_$1')" >&2
-		return 1
-	fi
-	echo "$pbit $us"
+# Profiles, UCI config <kind>_profile '<prefix>_<id>': line (lp_: pbit, us_mbps) and service (sp_: uni). Profile 1 of each
+# kind exists without a section; an option absent takes its default. ONUs and ports name theirs by option
+# <kind>_profile (absent: 1).
+# olt_profile_def <kind>: "<uci type> <section prefix> <kernel verb> <option>..."
+olt_profile_def() {
+	case "$1" in
+	line) echo "line_profile lp line pbit us_mbps" ;;
+	service) echo "service_profile sp service uni" ;;
+	*) echo "'$1' is not a profile kind: line or service" >&2; return 1 ;;
+	esac
 }
 
-# olt_onu_line <sn> <id>: the line profile's p-bit and upstream limit to an added ONU (a change re-provisions it)
-olt_onu_line() {
-	local v
-	v=$(olt_line_profile "$2") || return 1
-	echo "line $1 $v" 2>/dev/null > "$OLT_TABLE" || {
-		echo "line $1 profile $2 ($v): refused by the PON MAC (a serial it never heard, a p-bit over 7, over 1244 Mbit/s)" >&2
+# olt_profile_check <option> <value>: a valid value, else non-zero, why on stderr
+olt_profile_check() {
+	case "$1:$2" in
+	pbit:[0-7]|uni:tag|uni:transparent) return 0 ;;
+	us_mbps:*[!0-9]*|us_mbps:) ;;
+	us_mbps:*) [ "$2" -le 1244 ] && return 0 ;;
+	esac
+	case "$1" in
+	pbit) echo "pbit: 0 to 7, not '$2'" >&2 ;;
+	us_mbps) echo "us_mbps: 0 (no limit) to 1244, not '$2'" >&2 ;;
+	uni) echo "uni: tag (the ONU tags with its C-VLAN) or transparent (the subscriber tags), not '$2'" >&2 ;;
+	esac
+	return 1
+}
+
+# olt_profile <kind> <id>: the profile's option values, in olt_profile_def order (absent: pbit 0, us_mbps 0, uni tag).
+# Unknown: non-zero, why on stderr
+olt_profile() {
+	local def sec opt v out=
+	def=$(olt_profile_def "$1") || return 1
+	set -- "$2" $def
+	case "$1" in ''|*[!0-9]*) echo "profile '$1': a number" >&2; return 1 ;; esac
+	sec=olt.$3_$1
+	[ "$(uci -q get "$sec")" = "$2" ] || [ "$1" = 1 ] || { echo "no $2 $1 (UCI config $2 '$3_$1')" >&2; return 1; }
+	shift 4
+	for opt; do
+		v=$(uci -q get "$sec.$opt") || case "$opt" in uni) v=tag ;; *) v=0 ;; esac
+		out="$out${out:+ }$v"
+	done
+	echo "$out"
+}
+
+# olt_onu_profile <kind> <sn> <id>: the profile's values to an added ONU (a change re-provisions it)
+olt_onu_profile() {
+	local v verb
+	v=$(olt_profile "$1" "$3") || return 1
+	set -- "$1" "$2" "$3" $(olt_profile_def "$1")
+	verb=$6
+	echo "$verb $2 $v" 2>/dev/null > "$OLT_TABLE" || {
+		echo "$verb $2 profile $3 ($v): refused by the PON MAC (a serial it never heard, or a value out of range)" >&2
 		return 1
 	}
 }
 
-# olt_line_reapply <id>: a changed line profile to every added ONU and every port template using it (absent: 1)
-olt_line_reapply() {
-	local sec sn port lp e err=
+# olt_profile_template <kind> <id>: the port's auto-add template (olt_use_port) takes the profile for the next ONU
+# auth auto adds
+olt_profile_template() {
+	local v
+	v=$(olt_profile "$1" "$2") || return 1
+	set -- $1 $v
+	case "$1" in
+	line) echo "set pbit $2" 2>/dev/null > "$OLT_TABLE" && echo "set us_mbps $3" 2>/dev/null > "$OLT_TABLE" ;;
+	service) [ "$2" = transparent ] && v=1 || v=0; echo "set uni_transparent $v" 2>/dev/null > "$OLT_TABLE" ;;
+	esac || { echo "$1 profile: auto-add template refused by the PON MAC" >&2; return 1; }
+}
+
+# olt_profile_reapply <kind> <id>: a changed profile to every added ONU and every port template using it
+olt_profile_reapply() {
+	local sec sn port id e err=
 	for sec in $(uci -q show olt | sed -n 's/^olt\.\(onu_[A-Za-z0-9]*\)=onu$/\1/p'); do
-		lp=$(uci -q get "olt.$sec.line_profile") || lp=1
-		[ "$lp" = "$1" ] || continue
+		id=$(uci -q get "olt.$sec.$1_profile") || id=1
+		[ "$id" = "$2" ] || continue
 		sn=$(uci -q get "olt.$sec.sn")
 		port=$(uci -q get "olt.$sec.port") || port=pon1
 		e="$port is not a PON port"
-		olt_use_port "$port" && e=$(olt_onu_line "$sn" "$1" 2>&1) || err="$err${err:+; }$sn: $e"
+		olt_use_port "$port" && e=$(olt_onu_profile "$1" "$sn" "$2" 2>&1) || err="$err${err:+; }$sn: $e"
 	done
 	for port in $(olt_ports); do
-		lp=$(uci -q get "olt.$port.line_profile") || lp=1
-		[ "$lp" = "$1" ] && olt_use_port "$port" || continue
-		e=$(olt_port_apply line_profile "$1" 2>&1) || err="$err${err:+; }$port: $e"
+		id=$(uci -q get "olt.$port.$1_profile") || id=1
+		[ "$id" = "$2" ] && olt_use_port "$port" || continue
+		e=$(olt_profile_template "$1" "$2" 2>&1) || err="$err${err:+; }$port: $e"
 	done
 	[ -z "$err" ] || { echo "$err" >&2; return 1; }
+}
+
+# olt_profile_users <kind> <id>: the UCI sections (ONUs, ports) naming it
+olt_profile_users() {
+	uci -q show olt | sed -n "s/^olt\.\([^.]*\)\.$1_profile='\{0,1\}$2'\{0,1\}$/\1/p"
 }
 
 # olt_onu_cmd <reboot|disable|enable> <sn>: an OMCI Reboot of the online ONU, or Disable_Serial_Number holding it in

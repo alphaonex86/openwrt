@@ -29,7 +29,9 @@ onu_fields() {
 			for key in name nap; do
 				tag=$(uci -q get "olt.onu_$value.$key") && json_add_string "$key" "$tag"
 			done
-			tag=$(uci -q get "olt.onu_$value.line_profile") && json_add_int line_profile "$tag"
+			for key in line_profile service_profile; do
+				tag=$(uci -q get "olt.onu_$value.$key") && json_add_int "$key" "$tag"
+			done
 			;;
 		online) json_add_boolean online "$value" ;;
 		tx|rx) json_add_int "omci_$key" "$value" ;;
@@ -139,6 +141,7 @@ port_object() {
 		if (on) { o++; if (rx != "" && (w == "" || rx + 0 < w + 0)) w = rx } }
 		END { printf "%d %d %s\n", n, o, (w == "" ? "-" : w) }' "$TABLE")
 	json_add_int line_profile "$(uci -q get "olt.$port.line_profile" || echo 1)"
+	json_add_int service_profile "$(uci -q get "olt.$port.service_profile" || echo 1)"
 	json_add_int onus "$1"
 	json_add_int online "$2"
 	[ "$3" = - ] || json_add_string worst_olt_rx_dbm "$3"
@@ -149,10 +152,11 @@ list)
 	# "port": one PON port of UCI config pon (absent: pon1); ports lists them all
 	echo '{ "ports": {}, "onus": {}, "onu": { "port": "", "id": 1 }, "alarms": {}, "port": { "port": "" },' \
 		'"port_set": { "port": "", "key": "", "value": "" }, "autofind": { "port": "" },' \
-		'"onu_add": { "port": "", "sn": "", "vlan": 0, "name": "", "nap": "", "line_profile": 1 },' \
-		'"onu_set": { "port": "", "sn": "", "vlan": 0, "name": "", "nap": "", "line_profile": 1 },' \
-		'"onu_delete": { "port": "", "sn": "" }, "line_profiles": {},' \
-		'"line_profile_set": { "id": 1, "name": "", "pbit": 0, "us_mbps": 0 }, "line_profile_delete": { "id": 1 },' \
+		'"onu_add": { "port": "", "sn": "", "vlan": 0, "name": "", "nap": "", "line_profile": 1, "service_profile": 1 },' \
+		'"onu_set": { "port": "", "sn": "", "vlan": 0, "name": "", "nap": "", "line_profile": 1, "service_profile": 1 },' \
+		'"onu_delete": { "port": "", "sn": "" }, "profiles": { "kind": "" },' \
+		'"profile_set": { "kind": "", "id": 1, "name": "", "pbit": 0, "us_mbps": 0, "uni": "" },' \
+		'"profile_delete": { "kind": "", "id": 1 },' \
 		'"onu_wifi_set": { "port": "", "sn": "", "band": 0, "ssid": "", "key": "", "enabled": true },' \
 		'"onu_reboot": { "port": "", "sn": "" }, "onu_activate": { "port": "", "sn": "", "active": true } }'
 	;;
@@ -254,22 +258,27 @@ call)
 		json_get_var name name
 		json_get_var nap nap
 		json_get_var lp line_profile
+		json_get_var sp service_profile
 		json_init
 		section=olt.onu_$sn
 		err=
 		case "$sn$nap" in *[!A-Za-z0-9_-]*) err="sn and nap: letters, digits, _ and - only" ;; esac
-		# the line profile: given, else its saved one, else the port's auto-add one
+		# each profile: given, else its saved one, else the port's auto-add one
 		[ -n "$lp" ] || lp=$(uci -q get "$section.line_profile") || lp=$(uci -q get "olt.$port.line_profile") || lp=1
-		[ -z "$err" ] && err=$(olt_line_profile "$lp" 2>&1 >/dev/null)
+		[ -n "$sp" ] || sp=$(uci -q get "$section.service_profile") || sp=$(uci -q get "olt.$port.service_profile") || sp=1
+		[ -z "$err" ] && err=$(olt_profile line "$lp" 2>&1 >/dev/null)
+		[ -z "$err" ] && err=$(olt_profile service "$sp" 2>&1 >/dev/null)
 		[ -z "$err" ] && [ "$2" = onu_set ] && ! uci -q get "$section" >/dev/null && err="$sn was never added"
 		if [ -z "$err" ]; then
 			[ -n "$vlan" ] || vlan=$(uci -q get "$section.vlan") ||
 				vlan=$(sed -n 's/^pon .* vlan \([0-9]*\) .*/\1/p' "$TABLE")
-			err=$(olt_onu_apply "$sn" "$vlan" 2>&1) && err=$(olt_onu_line "$sn" "$lp" 2>&1)
+			err=$(olt_onu_apply "$sn" "$vlan" 2>&1) && err=$(olt_onu_profile line "$sn" "$lp" 2>&1) &&
+				err=$(olt_onu_profile service "$sn" "$sp" 2>&1)
 		fi
 		if [ -n "$err" ]; then
 			json_add_string error "$err"
-		elif olt_uci_keep "$section" onu "sn=$sn" "port=$port" "vlan=$vlan" "line_profile=$lp" ${name:+"name=$name"} \
+		elif olt_uci_keep "$section" onu "sn=$sn" "port=$port" "vlan=$vlan" "line_profile=$lp" "service_profile=$sp" \
+			${name:+"name=$name"} \
 			${nap:+"nap=$nap"}; then
 			json_add_boolean ok 1
 		else
@@ -320,65 +329,90 @@ call)
 		fi
 		json_dump
 		;;
-	line_profiles)
-		# UCI config line_profile 'lp_<id>' (profile 1 even without its section), each with the ONUs added on it
+	profiles)
+		# one kind's profiles (profile 1 even without its section), each with its values and the ONUs added on it
+		json_get_var kind kind
 		json_init
-		json_add_array line_profiles
-		for id in $( { echo 1; uci -q show olt | sed -n 's/^olt\.lp_\([0-9]*\)=line_profile$/\1/p'; } | sort -n -u); do
-			set -- $(olt_line_profile "$id")
-			json_add_object
-			json_add_int id "$id"
-			name=$(uci -q get "olt.lp_$id.name") && json_add_string name "$name"
-			json_add_int pbit "$1"
-			json_add_int us_mbps "$2"
-			json_add_int onus "$(uci -q show olt | grep -c "^olt\.onu_[A-Za-z0-9]*\.line_profile='\{0,1\}$id'\{0,1\}$")"
-			json_close_object
-		done
-		json_close_array
-		json_dump
-		;;
-	line_profile_set)
-		# kept in UCI, then applied again to every ONU and port template on it (each change re-provisions its ONUs)
-		json_get_var id id
-		json_get_var name name
-		json_get_var pbit pbit
-		json_get_var us us_mbps
-		json_init
-		err=
-		case "$id" in ''|*[!0-9]*|0) err="id: a number from 1" ;; esac
-		case "$pbit" in [0-7]) ;; *) err="pbit: 0 to 7" ;; esac
-		case "$us" in ''|*[!0-9]*) err="us_mbps: 0 (no limit) to 1244" ;; *) [ "$us" -le 1244 ] || err="us_mbps: 0 (no limit) to 1244" ;; esac
-		case "$name" in *[!A-Za-z0-9_.\ -]*) err="name: letters, digits, space, _ . and - only" ;; esac
-		if [ -n "$err" ]; then
-			json_add_string error "$err"
-		elif ! olt_uci_keep "olt.lp_$id" line_profile "pbit=$pbit" "us_mbps=$us" ${name:+"name=$name"}; then
-			json_add_string error "line profile $id not saved in /etc/config/olt"
-		elif err=$(olt_line_reapply "$id" 2>&1); then
-			json_add_boolean ok 1
+		if def=$(olt_profile_def "$kind" 2>&1); then
+			set -- $def
+			type=$1 prefix=$2
+			shift 3
+			opts=$*
+			json_add_array profiles
+			for id in $( { echo 1; uci -q show olt | sed -n "s/^olt\.${prefix}_\([0-9]*\)=$type$/\1/p"; } | sort -n -u); do
+				set -- $(olt_profile "$kind" "$id")
+				json_add_object
+				json_add_int id "$id"
+				name=$(uci -q get "olt.${prefix}_$id.name") && json_add_string name "$name"
+				for opt in $opts; do
+					case "$1" in *[!0-9]*) json_add_string "$opt" "$1" ;; *) json_add_int "$opt" "$1" ;; esac
+					shift
+				done
+				json_add_int onus "$(olt_profile_users "$kind" "$id" | grep -c '^onu_')"
+				json_close_object
+			done
+			json_close_array
 		else
-			json_add_string error "line profile $id saved, not applied: $err"
+			json_add_string error "$def"
 		fi
 		json_dump
 		;;
-	line_profile_delete)
-		# refused while an ONU or a port uses it; profile 1 is the default and stays
+	profile_set)
+		# kept in UCI, then applied again to every ONU and port template on it (each change re-provisions its ONUs);
+		# an option not given keeps its saved value
+		json_get_var kind kind
 		json_get_var id id
+		json_get_var name name
+		err=
+		def=$(olt_profile_def "$kind" 2>&1) || err=$def
+		case "$id" in ''|*[!0-9]*|0) err="id: a number from 1" ;; esac
+		case "$name" in *[!A-Za-z0-9_.\ -]*) err="name: letters, digits, space, _ . and - only" ;; esac
+		if [ -z "$err" ]; then
+			set -- $def
+			sec=olt.$2_$id type=$1
+			shift 3
+			kv=
+			for opt; do
+				value=
+				json_get_var value "$opt"
+				[ -n "$value" ] || value=$(uci -q get "$sec.$opt") || continue
+				e=$(olt_profile_check "$opt" "$value" 2>&1) || err="$err${err:+; }$e"
+				kv="$kv $opt=$value"
+			done
+		fi
 		json_init
-		case "$id" in
-		''|*[!0-9]*) err="id: a number" ;;
-		1) err="line profile 1 is the default: it stays" ;;
-		*)
-			err=
-			used=$(uci -q show olt | sed -n "s/^olt\.\([^.]*\)\.line_profile='\{0,1\}$id'\{0,1\}$/\1/p" | tr '\n' ' ')
-			[ -z "$used" ] || err="line profile $id is used by: $used"
-			;;
-		esac
 		if [ -n "$err" ]; then
 			json_add_string error "$err"
-		elif olt_uci_drop "olt.lp_$id"; then
+		elif ! olt_uci_keep "$sec" "$type" $kv ${name:+"name=$name"}; then
+			json_add_string error "$kind profile $id not saved in /etc/config/olt"
+		elif err=$(olt_profile_reapply "$kind" "$id" 2>&1); then
 			json_add_boolean ok 1
 		else
-			json_add_string error "line profile $id not removed from /etc/config/olt"
+			json_add_string error "$kind profile $id saved, not applied: $err"
+		fi
+		json_dump
+		;;
+	profile_delete)
+		# refused while an ONU or a port uses it; profile 1 is the default and stays
+		json_get_var kind kind
+		json_get_var id id
+		json_init
+		err=
+		def=$(olt_profile_def "$kind" 2>&1) || err=$def
+		case "$id" in
+		''|*[!0-9]*) err="id: a number" ;;
+		1) err="profile 1 is the default: it stays" ;;
+		esac
+		if [ -z "$err" ]; then
+			used=$(olt_profile_users "$kind" "$id" | tr '\n' ' ')
+			[ -z "$used" ] || err="$kind profile $id is used by: $used"
+		fi
+		if [ -n "$err" ]; then
+			json_add_string error "$err"
+		elif set -- $def && olt_uci_drop "olt.$2_$id"; then
+			json_add_boolean ok 1
+		else
+			json_add_string error "$kind profile $id not removed from /etc/config/olt"
 		fi
 		json_dump
 		;;

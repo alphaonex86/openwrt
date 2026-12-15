@@ -98,6 +98,7 @@ struct gpon_olt_profile {
 	u8 pbit;
 	u16 gem_payload;
 	u32 us_pir;			/* bytes/s on an ME 280 named by ME 268 #5; 0: none */
+	bool uni_transparent;		/* the UNIs pass the subscriber's own tags: no tagging row (service profile) */
 	char loid[25];
 	char loid_password[13];
 	bool check_loid;

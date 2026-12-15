@@ -13,7 +13,8 @@
 					"profiles",
 						"service_ports",
 						"mac_table",
-						"switch"
+						"switch",
+						"acl"
 				]
 			},
 			"uci": [ "olt" ]
@@ -36,7 +37,8 @@
 						"mac_delete",
 						"switch_set",
 						"switch_delete",
-						"mac_flush"
+						"mac_flush",
+						"acl_set"
 				]
 			},
 			"uci": [ "olt" ]

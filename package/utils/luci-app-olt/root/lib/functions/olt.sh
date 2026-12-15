@@ -400,3 +400,5 @@ olt_onu_delete() {
 
 # the switch (VLAN table, port VLANs and isolation, lags, RSTP, mirror) and the uplink VLAN mode
 . "${OLT_SWITCH_SH:-/lib/functions/olt_switch.sh}"
+# the management ACL (firewall4)
+. "${OLT_ACL_SH:-/lib/functions/olt_acl.sh}"

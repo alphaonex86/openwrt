@@ -196,26 +196,35 @@ olt_switch_actual() {
 		grep -E "^network\.(olt_$1_v[0-9]+|olt_lag_[A-Za-z0-9_]+)[.=]|^network\.$1\.($(echo $OLT_BR_OPTS | tr ' ' '|'))="
 }
 
-# olt_switch_write <sec> <want> <have>: our network sections and options replaced by <want> (each section created before its options), committed
-olt_switch_write() {
-	local sec=$1 want=$2 key value item o
+# olt_uci_set <lines> <list options>: "<config>.<section>[.<option>]=<value>" lines to UCI (uncommitted), each section
+# created before its options, an option named in <list options> one add_list per word; the caller reads the result back
+olt_uci_set() {
+	local key value item
 	set -f
-	for o in $(echo "$3" | sed -n 's/^network\.\(olt_[^.=]*\)=.*/\1/p'); do
-		uci delete "network.$o" || { set +f; echo "switch: network.$o not removed" >&2; return 1; }
-	done
-	for o in $OLT_BR_OPTS; do uci -q delete "network.$sec.$o"; done
 	while IFS='=' read -r key value; do
 		case "$key" in
 		'') ;;
-		*.ports) for item in $value; do uci add_list "$key=$item" || break 2; done ;;
+		*.*.*) if olt_in "${key##*.}" $2; then
+				for item in $value; do uci add_list "$key=$item" || break 2; done
+			else uci set "$key=$value" || break; fi ;;
 		*) uci set "$key=$value" || break ;;
 		esac
 	done <<EOF
-$(echo "$want" | grep -E '^network\.[^.=]+=')
-$(echo "$want" | grep -vE '^network\.[^.=]+=')
+$(echo "$1" | grep -E '^[^.=]+\.[^.=]+=')
+$(echo "$1" | grep -vE '^[^.=]+\.[^.=]+=')
 EOF
 	set +f
-	[ "$(olt_switch_actual "$sec" | sort)" = "$want" ] || { echo "switch: network UCI refused the change" >&2; return 1; }
+}
+
+# olt_switch_write <sec> <want> <have>: our network sections and options replaced by <want>, committed
+olt_switch_write() {
+	local sec=$1 o
+	for o in $(echo "$3" | sed -n 's/^network\.\(olt_[^.=]*\)=.*/\1/p'); do
+		uci delete "network.$o" || { echo "switch: network.$o not removed" >&2; return 1; }
+	done
+	for o in $OLT_BR_OPTS; do uci -q delete "network.$sec.$o"; done
+	olt_uci_set "$2" ports
+	[ "$(olt_switch_actual "$sec" | sort)" = "$2" ] || { echo "switch: network UCI refused the change" >&2; return 1; }
 	uci commit network
 }
 
@@ -283,10 +292,15 @@ olt_mirror_apply() {
 	[ -z "$err" ]
 }
 
+# olt_locked <function> [<arg>...]: runs it holding the lock that serialises rpcd's commits and olt-port's reloads
+olt_locked() {
+	{ flock 9 || { echo "no lock $OLT_SWITCH_LOCK" >&2; return 1; }; "$@"; } 9>"$OLT_SWITCH_LOCK"
+}
+
 # olt_switch_apply [<transparent|filtered>]: the switch settings and the uplink's VLAN mode (default: UCI's) to the
 # bridge; netifd reloaded only on a change; refused: non-zero, each fault on stderr
 olt_switch_apply() {
-	{ flock 9 || { echo "switch: no lock $OLT_SWITCH_LOCK" >&2; return 1; }; olt_switch_apply_locked "$@"; } 9>"$OLT_SWITCH_LOCK"
+	olt_locked olt_switch_apply_locked "$@"
 }
 
 # olt_switch_apply_locked: olt_switch_apply's work, the lock held

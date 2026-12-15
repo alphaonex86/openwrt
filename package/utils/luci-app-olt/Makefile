@@ -16,8 +16,8 @@ define Package/luci-app-olt
   SECTION:=luci
   CATEGORY:=LuCI
   SUBMENU:=3. Applications
-  TITLE:=OLT pages: the ONU list, each ONU's view and the switch
-  DEPENDS:=+luci-base +rpcd +kmod-bonding +kmod-sched-core +ustp
+  TITLE:=OLT pages: the ONU list, each ONU's view, the switch and the management ACL
+  DEPENDS:=+luci-base +rpcd +kmod-bonding +kmod-sched-core +ustp +firewall4
   PKGARCH:=all
 endef
 
@@ -39,11 +39,13 @@ define Package/luci-app-olt/install
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/olt
 	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/olt/onus.js $(1)/www/luci-static/resources/view/olt/onus.js
 	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/olt/switch.js $(1)/www/luci-static/resources/view/olt/switch.js
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/olt/access.js $(1)/www/luci-static/resources/view/olt/access.js
 	$(INSTALL_DIR) $(1)/usr/libexec/rpcd
 	$(INSTALL_BIN) ./root/usr/libexec/rpcd/olt $(1)/usr/libexec/rpcd/olt
 	$(INSTALL_DIR) $(1)/lib/functions $(1)/usr/sbin $(1)/etc/init.d
 	$(INSTALL_DATA) ./root/lib/functions/olt.sh $(1)/lib/functions/olt.sh
 	$(INSTALL_DATA) ./root/lib/functions/olt_switch.sh $(1)/lib/functions/olt_switch.sh
+	$(INSTALL_DATA) ./root/lib/functions/olt_acl.sh $(1)/lib/functions/olt_acl.sh
 	$(INSTALL_BIN) ./root/usr/sbin/olt-alarms $(1)/usr/sbin/olt-alarms
 	$(INSTALL_BIN) ./root/etc/init.d/olt-alarms $(1)/etc/init.d/olt-alarms
 	$(INSTALL_BIN) ./root/etc/init.d/olt-port $(1)/etc/init.d/olt-port

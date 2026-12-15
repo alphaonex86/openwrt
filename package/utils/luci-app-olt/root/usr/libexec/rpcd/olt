@@ -273,16 +273,50 @@ switch_stage() {
 	json_select ..
 }
 
-# switch_commit <stage error>: the staged UCI olt applied and kept, else reverted and the kept settings applied again
-switch_commit() {
-	local err=$1 again
-	[ -z "$err" ] && err=$(olt_switch_apply 2>&1) && {
+# commit_applied <apply function> <stage error>: the staged UCI olt applied and kept, else reverted and the kept settings
+# applied again
+commit_applied() {
+	local err=$2 again
+	[ -z "$err" ] && err=$($1 2>&1) && {
 		uci commit olt && json_add_boolean ok 1 || json_add_string error "applied, but not saved in /etc/config/olt"
 		return
 	}
 	uci revert olt
-	again=$(olt_switch_apply 2>&1) || logger -t olt -p daemon.err "switch: the kept settings not applied again: $again"
+	again=$($1 2>&1) || logger -t olt -p daemon.err "$1: the kept settings not applied again: $again"
 	json_add_string error "$err"
+}
+
+# acl_stage: the request's "service" and "allow" (IPv4/IPv6 addresses or prefixes; none: open) staged as UCI
+# olt.<service>=mgmt_acl, uncommitted
+acl_stage() {
+	local svc t idx i v
+	json_get_var svc service
+	olt_acl_service "$svc" >/dev/null || return 1
+	t=$(uci -q get "olt.$svc") && [ "$t" != mgmt_acl ] && { echo "olt.$svc is a $t section, not a mgmt_acl" >&2; return 1; }
+	uci set "olt.$svc=mgmt_acl" || return 1
+	uci -q delete "olt.$svc.allow"
+	json_select allow || return 0
+	json_get_keys idx
+	for i in $idx; do
+		json_get_var v "$i"
+		uci add_list "olt.$svc.allow=$v" || { json_select ..; return 1; }
+	done
+	json_select ..
+}
+
+# acl_read: each service of the management ACL: its ports and its allow list (empty: open to every host)
+acl_read() {
+	local svc a
+	json_add_object services
+	for svc in $OLT_ACL_SERVICES; do
+		json_add_object "$svc"
+		json_add_string ports "$(olt_acl_service "$svc")"
+		json_add_array allow
+		[ "$(uci -q get "olt.$svc")" = mgmt_acl ] && for a in $(uci -q get "olt.$svc.allow"); do json_add_string "" "$a"; done
+		json_close_array
+		json_close_object
+	done
+	json_close_object
 }
 
 # switch_call <method>: the switch methods; they need no PON port, so they run before the PON table check
@@ -308,7 +342,7 @@ switch_call() {
 			err=$(uci delete "olt.$name" 2>&1) && err=
 		fi
 		json_init
-		switch_commit "$err"
+		commit_applied olt_switch_apply "$err"
 		json_dump
 		;;
 	mac_flush)
@@ -317,6 +351,18 @@ switch_call() {
 		json_get_var vlan vlan
 		json_init
 		if err=$(olt_mac_flush "$dev" "$vlan" 2>&1); then json_add_boolean ok 1; else json_add_string error "$err"; fi
+		json_dump
+		;;
+	acl)
+		json_init
+		acl_read
+		json_dump
+		;;
+	acl_set)
+		# one service's allow list replaced, applied to firewall4, kept in UCI olt only when applied
+		err=$(acl_stage 2>&1) && err=
+		json_init
+		commit_applied olt_acl_apply "$err"
 		json_dump
 		;;
 	esac
@@ -338,12 +384,12 @@ list)
 		'"service_port_delete": { "id": 1 }, "mac_table": { "port": "" },' \
 		'"mac_set": { "mac": "", "action": "", "dev": "", "vlan": 0 }, "mac_delete": { "mac": "" },' \
 		'"switch": {}, "switch_set": { "type": "", "name": "", "values": {} }, "switch_delete": { "type": "", "name": "" },' \
-		'"mac_flush": { "dev": "", "vlan": 0 } }'
+		'"mac_flush": { "dev": "", "vlan": 0 }, "acl": {}, "acl_set": { "service": "", "allow": [] } }'
 	;;
 call)
 	read -r input
 	json_load "$input"
-	case "$2" in switch|switch_set|switch_delete|mac_flush)
+	case "$2" in switch|switch_set|switch_delete|mac_flush|acl|acl_set)
 		olt_use_port pon1 2>/dev/null || OLT_TABLE=/dev/null
 		switch_call "$2"
 		exit 0

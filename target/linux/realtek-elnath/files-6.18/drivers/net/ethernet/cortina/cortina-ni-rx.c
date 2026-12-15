@@ -1882,6 +1882,19 @@ static void cortina_ni_rx_fdb_add_cpu(struct cortina_ni *ni)
 	}
 }
 
+/* The L3 CAM MAC-DA entry of DT cortina,my-mac-cam <access entry>, as stock's aal_l3_cam_mac_da_set leaves it:
+ * data words 0, 0, 0, valid|mac[0..1], mac[2..5], then GO|WR|entry. */
+static void cortina_ni_rx_my_mac_cam(struct cortina_ni *ni, const u8 *mac)
+{
+	const u32 w[] = { 0, 0, 0, CA_NI_L3FE_MY_MAC_VALID | ((u32)mac[0] << 8) | mac[1],
+			  ((u32)mac[2] << 24) | ((u32)mac[3] << 16) | ((u32)mac[4] << 8) | mac[5] };
+	int ret = eth_ind_entry_write(ni_base(ni), ni->winsz[CA_NI_WIN_NI], ni->my_mac_cam, w, ARRAY_SIZE(w),
+				      cortina_ni_ne_store, ni);
+
+	if (ret)
+		dev_err(ni->dev, "my-MAC CAM entry 0x%x not stored for %pM (%d)\n", ni->my_mac_cam[1], mac, ret);
+}
+
 /* ★ THE own-MAC CPU trap (architectural, via the L3FE). ...
  * dev/MEASURED-cortina-ni-rx.c.md sec 64. */
 static void cortina_ni_rx_mymac_trap(struct cortina_ni *ni)
@@ -1958,6 +1971,8 @@ static void cortina_ni_rx_mymac_trap(struct cortina_ni *ni)
 	       ni_base(ni) + CA_NI_L3FE_MY_MAC_LO);
 	writel(((u32)mac[2] << 24) | ((u32)mac[3] << 16) | ((u32)mac[4] << 8) | mac[5],
 	       ni_base(ni) + CA_NI_L3FE_MY_MAC_HI);
+	if (ni->my_mac_cam_on)
+		cortina_ni_rx_my_mac_cam(ni, mac);
 	if (ni->ne_stock)
 		return;
 
@@ -1995,9 +2010,13 @@ static void cortina_ni_rx_mymac_trap(struct cortina_ni *ni)
  * dev/MEASURED-cortina-ni-rx.c.md sec 67. */
 void cortina_ni_rx_mac_rearm(struct cortina_ni *ni)
 {
-	if (!ni->rx || !ni->tx || !ni->tx->netdev ||
-	    !cortina_ni_hw_l3_fwd_active())
+	if (!ni->rx || !ni->tx || !ni->tx->netdev)
 		return;
+	if (!cortina_ni_hw_l3_fwd_active()) {
+		if (ni->my_mac_cam_on)	/* the comparator and the CAM entry follow the new MAC */
+			cortina_ni_rx_mymac_trap(ni);
+		return;
+	}
 
 	cortina_ni_flowoffload_router_mac_set(ni->tx->netdev->dev_addr);
 	cortina_ni_rx_fdb_add_cpu(ni);

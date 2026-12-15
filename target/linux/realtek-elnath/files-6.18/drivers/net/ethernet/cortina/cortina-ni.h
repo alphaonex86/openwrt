@@ -343,6 +343,8 @@ struct cortina_ni {
 	/* internal-GPHY SRAM firmware applied, per bank (one-shot per boot) */
 	bool			gphy_patched[CA_NI_GPHY_COUNT];
 	bool			gphy_uc_patch;	/* DT cortina,gphy-uc-patch: the APRO uC patch/establish/cal path */
+	bool			my_mac_cam_on;	/* DT cortina,my-mac-cam present */
+	u32			my_mac_cam[2];	/* its <access entry>: the L3 CAM MAC-DA entry keyed on our MAC */
 	struct cortina_ni_tx	*tx;
 	struct cortina_ni_rx	*rx;
 	struct eth_port_set	ports;	/* front-panel socket netdevs, by NI port (eth_port_netdev.h) */

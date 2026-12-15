@@ -23,6 +23,7 @@
 #include <linux/spinlock.h>
 
 #include "cortina-ni.h"
+#include "eth_init_table.h"	/* eth_ind_entry_dt() */
 
 /* CA_NI_DRV_NAME now lives in cortina-ni.h: `ethtool -i` reports it too, so
  * the driver name had to stop being a literal private to this file. */
@@ -1134,6 +1135,11 @@ static int cortina_ni_probe(struct platform_device *pdev)
 	ni->gphy_uc_patch = of_property_read_bool(dev->of_node, "cortina,gphy-uc-patch");
 	if (!ni->gphy_uc_patch)
 		memset(ni->gphy_patched, true, sizeof(ni->gphy_patched));
+
+	ret = eth_ind_entry_dt(dev->of_node, "cortina,my-mac-cam", ni->winsz[CA_NI_WIN_NI], ni->my_mac_cam);
+	if (ret < 0)
+		return dev_err_probe(dev, ret, "cortina,my-mac-cam: <access entry> in the NE window expected\n");
+	ni->my_mac_cam_on = ret;
 
 	cortina_ni_scan_phys(ni);
 

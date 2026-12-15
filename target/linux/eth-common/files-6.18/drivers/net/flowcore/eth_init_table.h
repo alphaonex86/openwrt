@@ -259,6 +259,32 @@ static inline int eth_reg_ops_dt(struct device *dev, void __iomem *base, size_t 
 	return ret ?: wrote;
 }
 
+/* One indirect table entry named in DT @prop as <access entry>, the engine's access register inside the @size window:
+ * -> 1 read into @at, 0 absent, -errno malformed */
+static inline int eth_ind_entry_dt(const struct device_node *np, const char *prop, size_t size, u32 at[2])
+{
+	int ret = of_property_read_u32_array(np, prop, at, 2);
+
+	if (ret == -EINVAL)
+		return 0;
+	if (ret)
+		return ret;
+	return at[0] % 4 || at[0] >= size ? -ERANGE : 1;
+}
+
+/* That entry written: data words w[0..n-1] at access+4.., then @store(@ctx, access, entry). -> 0 or -errno */
+static inline int eth_ind_entry_write(void __iomem *base, size_t size, const u32 at[2], const u32 *w, unsigned int n,
+				      int (*store)(void *ctx, u32 access, u32 entry), void *ctx)
+{
+	unsigned int i;
+
+	if ((u64)at[0] + 4ULL * (n + 1) > size)
+		return -ERANGE;
+	for (i = 0; i < n; i++)
+		writel(w[i], base + at[0] + 4 * (i + 1));
+	return store(ctx, at[0], at[1]);
+}
+
 /* A device's register windows, by the index of its DT reg entry; size 0 = unmapped. */
 struct eth_reg_window {
 	void __iomem *base;

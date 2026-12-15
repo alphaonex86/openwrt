@@ -662,7 +662,7 @@ static void plan_service(struct gpon_olt_omci *o)
 	put_num(s, 6, 0x0200);
 	put_num(s, 7, 0x0f00);
 	put_num(s, 8, 0);
-	put_num(s, 9, 0);
+	put_num(s, 9, p->mac_limit);
 	put_num(s, 10, 0);
 	for (i = 0; i < o->nuni; i++)
 		uni_port(o, ++port, OMCI_ME_PPTP_ETH_UNI, o->uni[i], 1, 2,

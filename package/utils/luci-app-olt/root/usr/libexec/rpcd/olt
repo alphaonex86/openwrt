@@ -35,7 +35,7 @@ onu_fields() {
 			;;
 		online) json_add_boolean online "$value" ;;
 		tx|rx) json_add_int "omci_$key" "$value" ;;
-		gem|alloc|vlan|ups|losses|rtd|eqd|distance_m|pbit|us_mbps) json_add_int "$key" "$value" ;;
+		gem|alloc|vlan|ups|losses|rtd|eqd|distance_m|pbit|us_mbps|mac_limit) json_add_int "$key" "$value" ;;
 		up_s)
 			json_add_int uptime_s "$value"
 			[ "$value" -gt 0 ] && json_add_int last_up $((now - value))
@@ -164,7 +164,7 @@ list)
 		'"onu_add": { "port": "", "sn": "", "vlan": 0, "name": "", "nap": "", "line_profile": 1, "service_profile": 1 },' \
 		'"onu_set": { "port": "", "sn": "", "vlan": 0, "name": "", "nap": "", "line_profile": 1, "service_profile": 1 },' \
 		'"onu_delete": { "port": "", "sn": "" }, "profiles": { "kind": "" },' \
-		'"profile_set": { "kind": "", "id": 1, "name": "", "pbit": 0, "us_mbps": 0, "uni": "" },' \
+		'"profile_set": { "kind": "", "id": 1, "name": "", "pbit": 0, "us_mbps": 0, "uni": "", "mac_limit": 0 },' \
 		'"profile_delete": { "kind": "", "id": 1 },' \
 		'"onu_wifi_set": { "port": "", "sn": "", "band": 0, "ssid": "", "key": "", "enabled": true },' \
 		'"onu_reboot": { "port": "", "sn": "" }, "onu_activate": { "port": "", "sn": "", "active": true },' \

@@ -15,7 +15,7 @@ var callAutofind = rpc.declare({ object: 'olt', method: 'autofind' });
 var callOnuAdd = rpc.declare({ object: 'olt', method: 'onu_add',
 	params: [ 'sn', 'vlan', 'name', 'nap', 'line_profile', 'service_profile' ] });
 var callProfiles = rpc.declare({ object: 'olt', method: 'profiles', params: [ 'kind' ] });
-var callProfileSet = rpc.declare({ object: 'olt', method: 'profile_set', params: [ 'kind', 'id', 'name', 'pbit', 'us_mbps', 'uni' ] });
+var callProfileSet = rpc.declare({ object: 'olt', method: 'profile_set', params: [ 'kind', 'id', 'name', 'pbit', 'us_mbps', 'uni', 'mac_limit' ] });
 var callProfileDelete = rpc.declare({ object: 'olt', method: 'profile_delete', params: [ 'kind', 'id' ] });
 var callServicePorts = rpc.declare({ object: 'olt', method: 'service_ports' });
 var callServicePortSet = rpc.declare({ object: 'olt', method: 'service_port_set', params: [ 'id', 'name', 'dev', 'vlan', 'mode', 'svlan' ] });
@@ -52,7 +52,7 @@ var FIELDS = [
 	[ 'onu_rx_dbm', _('ONU RX (dBm)') ], [ 'olt_rx_dbm', _('OLT RX (dBm)') ], [ 'onu_tx_dbm', _('ONU TX (dBm)') ],
 	[ 'vlan', _('C-VLAN') ], [ 'line_profile', _('Line profile') ], [ 'pbit', _('P-bit') ],
 	[ 'us_mbps', _('Upstream limit (Mbit/s, 0: none)') ], [ 'service_profile', _('Service profile') ],
-	[ 'uni', _('UNI VLAN (tag: the ONU tags, transparent: the subscriber tags)') ], [ 'gem', _('GEM port') ], [ 'alloc', _('Alloc-ID') ], [ 'vendor', _('Vendor') ], [ 'version', _('Hardware version (ONU-G)') ],
+	[ 'uni', _('UNI VLAN (tag: the ONU tags, transparent: the subscriber tags)') ], [ 'mac_limit', _('MAC limit (0: none)') ], [ 'gem', _('GEM port') ], [ 'alloc', _('Alloc-ID') ], [ 'vendor', _('Vendor') ], [ 'version', _('Hardware version (ONU-G)') ],
 	[ 'sw_active', _('Main software version') ], [ 'sw_standby', _('Standby software version') ],
 	[ 'sw_committed', _('Committed image') ], [ 'omcc_version', _('OMCC version') ],
 	[ 'equipment_id', _('Equipment ID') ], [ 'last_up', _('Last up') ], [ 'last_down', _('Last down') ],
@@ -377,7 +377,8 @@ function portSettings(name, port, refresh) {
 /* the profiles of each kind: one row each, edited in a modal; a change re-provisions the ONUs on it */
 var PROFILES = {
 	line: [ _('Line profiles'), [ [ 'pbit', _('P-bit (0..7)') ], [ 'us_mbps', _('Upstream limit (Mbit/s, 0: none)') ] ] ],
-	service: [ _('Service profiles'), [ [ 'uni', _('UNI VLAN: tag (the ONU tags) or transparent (the subscriber tags)') ] ] ]
+	service: [ _('Service profiles'), [ [ 'uni', _('UNI VLAN: tag (the ONU tags) or transparent (the subscriber tags)') ],
+		[ 'mac_limit', _('MAC addresses the ONU learns (0: no limit)') ] ] ]
 };
 
 function renderProfiles(kind, r) {
@@ -409,7 +410,7 @@ function editProfile(kind, p) {
 		E('button', { 'class': 'btn cbi-button-positive', 'click': function() {
 			var v = function(k) { var i = box.querySelector('[name="' + k + '"]'); return i ? i.value.trim() : ''; };
 			var n = function(k) { return v(k) === '' ? null : +v(k); };
-			callProfileSet(kind, +v('id'), v('name'), n('pbit'), n('us_mbps'), v('uni') || null).then(notify);
+			callProfileSet(kind, +v('id'), v('name'), n('pbit'), n('us_mbps'), v('uni') || null, n('mac_limit')).then(notify);
 		} }, _('Save'))
 	]) ]);
 }

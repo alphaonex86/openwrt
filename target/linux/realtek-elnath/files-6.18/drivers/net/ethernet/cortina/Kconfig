@@ -90,6 +90,7 @@ config CORTINA_NI_REG_GUARD
 config CORTINA_GPON
 	tristate "Cortina-Access RTL9607F GPON MAC"
 	depends on OF
+	depends on I2C	# the BOSA's bus (i2c-cortina-biw)
 	depends on HAS_IOMEM
 	select CRC32
 	select GPON_CORE	# shared core: drivers/net/gpon/Kconfig

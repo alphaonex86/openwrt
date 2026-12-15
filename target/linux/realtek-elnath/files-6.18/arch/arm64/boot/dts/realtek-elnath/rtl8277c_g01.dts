@@ -172,3 +172,21 @@
 		};
 	};
 };
+
+/* the USB-A port: VBUS switched by bank3 pin4 (stock usb-vbus-gpio) */
+&usb2phy {
+	status = "okay";
+};
+
+&usb3phy {
+	vbus-gpios = <&gpio3 4 0>;
+	status = "okay";
+};
+
+&usb_dwc3 {
+	status = "okay";
+};
+
+&i2c0 {
+	status = "okay";
+};

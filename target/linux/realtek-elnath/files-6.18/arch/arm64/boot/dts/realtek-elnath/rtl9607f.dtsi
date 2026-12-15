@@ -209,6 +209,19 @@
 		reg = <0x00 0xf4320000 0x00 0x1000>;
 	};
 
+	/* the peripheral I2C master (stock /dev/i2c-0: the GN25L95 BOSA at 0x51); its pads are GLB 0x430 bit 16 */
+	i2c0: i2c@f4329170 {
+		compatible = "cortina,ca77xx-i2c";
+		reg = <0x00 0xf4329170 0x00 0x28>;
+		clocks = <&apb_clk>;
+		clock-frequency = <100000>;
+		cortina,glb = <&glb>;
+		cortina,glb-pinmux = <0x430 0x00010000>;
+		#address-cells = <0x01>;
+		#size-cells = <0x00>;
+		status = "disabled";
+	};
+
 	watchdog@f432902c {
 		compatible = "cortina,wdt";
 		reg = <0x00 0xf432902c 0x00 0x30>,

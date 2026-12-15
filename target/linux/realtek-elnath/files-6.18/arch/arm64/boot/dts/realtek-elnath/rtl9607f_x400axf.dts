@@ -286,7 +286,12 @@
 /* The non-lamp pads stock drives at Online (groups 3/4, PERST and the PA supply excepted): the GN25L95
  * TX_DIS net hangs on one of them (live 2026-07-16). Flags make logical 1 = the stock level:
  * group 3 pins 2/5 low, 17 high; group 4 pin 11 low. Driven by the gpon driver at each ranging. */
+&i2c0 {
+	status = "okay";
+};
+
 &gpon {
+	i2c-bus = <&i2c0>;	/* the GN25L95 BOSA */
 	laser-enable-gpios = <&gpio3 0x02 0x01>, <&gpio3 0x05 0x01>, <&gpio3 0x11 0x00>, <&gpio4 0x0b 0x01>;
 };
 

@@ -3843,6 +3843,7 @@ static void cortina_gpon_remove(struct platform_device *pdev)
 	cancel_delayed_work_sync(&cg->uni_apply_work);
 	if (cg_singleton == cg)
 		cg_singleton = NULL;
+	cg_bosa_release();
 }
 
 static const struct of_device_id cortina_gpon_of_match[] = {

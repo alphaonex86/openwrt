@@ -145,6 +145,60 @@
 		ngpios = <0x19>;
 	};
 
+	/* the USB-A host: two USB2 ports and the USB3 port (S2 SerDes lane) of a DWC3 in host mode; the PHY parameters
+	 * are the stock DTB's revB tables, <address value> pairs in write order */
+	usb2phy: usbphy@f432b020 {
+		compatible = "realtek,rtl8277c-usb2-phy";
+		reg = <0x00 0xf432b020 0x00 0x18>;
+		realtek,glb = <&glb>;
+		#phy-cells = <0>;
+		realtek,port0-params = /bits/ 8 <0xe0 0x1f 0xe2 0xf9 0xe4 0x3b 0xe7 0x71 0xf4 0xdb
+						 0xe7 0x73 0xf4 0xbb 0xe0 0x26 0xe0 0x22 0xe0 0x26>;
+		realtek,port1-params = /bits/ 8 <0xe0 0x1f 0xe2 0xf9 0xe4 0x3b 0xe7 0x71 0xf4 0xdb
+						 0xe7 0x53 0xf4 0xbb 0xe0 0x26 0xe0 0x22 0xe0 0x26>;
+		status = "disabled";
+	};
+
+	usb3phy: usbphy@f432b000 {
+		compatible = "realtek,rtl8277c-usb3-phy";
+		reg = <0x00 0xf432b000 0x00 0x20>,	/* u3 host */
+		      <0x00 0xf432b04c 0x00 0x10>,	/* u3 ext */
+		      <0x00 0xf4337000 0x00 0x1000>;	/* S2 lane PHY registers */
+		realtek,glb = <&glb>;
+		#phy-cells = <0>;
+		realtek,params = /bits/ 16 <0x01 0xaccc 0x04 0x7000 0x05 0x6313 0x08 0x30d1 0x09 0x424c 0x0a 0xc610
+					    0x0b 0xa905 0x0d 0xef2e 0x0e 0x1000 0x20 0x705e 0x21 0xf8e8 0x22 0x0003
+					    0x23 0x0b66 0x27 0x0241 0x2b 0x0038 0x33 0x0001 0x09 0x424c 0x09 0x404c
+					    0x09 0x424c>;
+		status = "disabled";
+	};
+
+	usb_dwc3: usb3-xhci@f0200000 {
+		compatible = "snps,dwc3";
+		reg = <0x00 0xf0200000 0x00 0x80000>;
+		interrupts = <0x00 0x42 0x04>;
+		dr_mode = "host";
+		/* the xHCI reports 2 USB2 ports and 1 USB3 (stock maxchild): dwc3 asks a PHY per port; one USB2 PHY serves both */
+		phys = <&usb2phy>, <&usb2phy>, <&usb3phy>;
+		phy-names = "usb2-0", "usb2-1", "usb3-phy";
+		snps,parkmode-disable-ss-quirk;
+		status = "disabled";
+	};
+
+	/* the peripheral I2C master (stock /dev/i2c-0: the SFP+ cage's EEPROM 0x50 / DDM 0x51); its pads are GLB
+	 * 0xf4 bit 20 (stock pinctrl i2c0_default) */
+	i2c0: i2c@f4329160 {
+		compatible = "cortina,ca77xx-i2c";
+		reg = <0x00 0xf4329160 0x00 0x28>;
+		clocks = <&apb_clk>;
+		clock-frequency = <100000>;
+		cortina,glb = <&glb>;
+		cortina,glb-pinmux = <0xf4 0x00100000>;
+		#address-cells = <0x01>;
+		#size-cells = <0x00>;
+		status = "disabled";
+	};
+
 	/* the SoC temperature sensor (driver defaults = stock's tms-reg-a/b); a board sets its calibration deviation */
 	soc_thermal: thermal-sensor@f4320264 {
 		compatible = "cortina,thermal-sensor";

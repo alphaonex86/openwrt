@@ -15,6 +15,7 @@ struct gpon_ddm_a2h;
 int cg_bosa_init(struct device *dev);
 int cg_bosa_dump(struct device *dev);
 void cg_bosa_proc_show(struct device *dev, struct seq_file *m);
+void cg_bosa_release(void);
 
 /* Sample the SFF-8472 A2h optical diagnostics.  PROCESS CONTEXT ONLY (the i2c
  * master sleeps).  Returns an enum gpon_ddm_status; GPON_DDM_OK == 0 means the

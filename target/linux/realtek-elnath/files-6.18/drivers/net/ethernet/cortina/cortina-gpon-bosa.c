@@ -6,13 +6,14 @@
 #include <linux/device.h>
 #include <linux/errno.h>
 #include <linux/firmware.h>
+#include <linux/i2c.h>
 #include <linux/kernel.h>
+#include <linux/of.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
 
 #include "gn25l95_cal_logic.h"
 
-#include "cortina-i2c.h"
 #include "cortina-gpon-bosa.h"
 #include "cortina-gpon-ddm.h"
 
@@ -47,9 +48,60 @@
 #define BOSA_PAGE_MOD_LUT	0x05	/* table 5: modulation-DAC LUT (label disputed, above) */
 #define BOSA_PAGE_APD_LUT	0x06	/* table 6: APD LUT */
 
+/* the I2C bus the BOSA sits on: the gpon node's i2c-bus phandle, resolved at the first BOSA access */
+static struct i2c_adapter *bosa_bus;
+
+static int bosa_bus_get(struct device *dev)
+{
+	struct device_node *np;
+
+	if (bosa_bus)
+		return 0;
+	np = of_parse_phandle(dev->of_node, "i2c-bus", 0);
+	if (!np) {
+		dev_err(dev, "BOSA: the gpon node names no i2c-bus\n");
+		return -ENODEV;
+	}
+	bosa_bus = of_get_i2c_adapter_by_node(np);
+	if (!bosa_bus)
+		dev_err(dev, "BOSA: I2C bus %pOF has no adapter (I2C_CORTINA_BIW built, node enabled?)\n", np);
+	of_node_put(np);
+	return bosa_bus ? 0 : -ENODEV;
+}
+
+void cg_bosa_release(void)
+{
+	if (bosa_bus)
+		i2c_put_adapter(bosa_bus);
+	bosa_bus = NULL;
+}
+
+/* one register byte: a write, or the register pointer then a repeated-START read */
+static int bus_rd(u8 slave, u8 reg, u8 *val)
+{
+	union i2c_smbus_data d;
+	int ret;
+
+	if (!bosa_bus)
+		return -ENODEV;
+	ret = i2c_smbus_xfer(bosa_bus, slave, 0, I2C_SMBUS_READ, reg, I2C_SMBUS_BYTE_DATA, &d);
+	if (!ret)
+		*val = d.byte;
+	return ret;
+}
+
+static int bus_wr(u8 slave, u8 reg, u8 val)
+{
+	union i2c_smbus_data d = { .byte = val };
+
+	if (!bosa_bus)
+		return -ENODEV;
+	return i2c_smbus_xfer(bosa_bus, slave, 0, I2C_SMBUS_WRITE, reg, I2C_SMBUS_BYTE_DATA, &d);
+}
+
 static int bosa_wr(struct device *dev, u8 reg, u8 val)
 {
-	int ret = cg_i2c_write_byte(BOSA_I2C_ADDR, reg, val);
+	int ret = bus_wr(BOSA_I2C_ADDR, reg, val);
 
 	if (ret)
 		dev_err(dev, "BOSA: write reg 0x%02x=0x%02x failed (%d)\n",
@@ -59,7 +111,7 @@ static int bosa_wr(struct device *dev, u8 reg, u8 val)
 
 static int bosa_rd(struct device *dev, u8 reg, u8 *val)
 {
-	int ret = cg_i2c_read_byte(BOSA_I2C_ADDR, reg, val);
+	int ret = bus_rd(BOSA_I2C_ADDR, reg, val);
 
 	if (ret)
 		dev_err(dev, "BOSA: read reg 0x%02x failed (%d)\n", reg, ret);
@@ -68,7 +120,7 @@ static int bosa_rd(struct device *dev, u8 reg, u8 *val)
 
 static int bosa_io_rd(void *ctx, u8 slave, u8 reg, u8 *val)
 {
-	int ret = cg_i2c_read_byte(slave, reg, val);
+	int ret = bus_rd(slave, reg, val);
 
 	if (ret)
 		dev_err(ctx, "BOSA: read %02x:%02x failed (%d)\n", slave, reg, ret);
@@ -77,7 +129,7 @@ static int bosa_io_rd(void *ctx, u8 slave, u8 reg, u8 *val)
 
 static int bosa_io_wr(void *ctx, u8 slave, u8 reg, u8 val)
 {
-	int ret = cg_i2c_write_byte(slave, reg, val);
+	int ret = bus_wr(slave, reg, val);
 
 	if (ret)
 		dev_err(ctx, "BOSA: write %02x:%02x=%02x failed (%d)\n",
@@ -154,7 +206,7 @@ int cg_bosa_init(struct device *dev)
 	const u8 *cal;
 	int n, ret;
 
-	ret = cg_i2c_init(dev);
+	ret = bosa_bus_get(dev);
 	if (ret)
 		return ret;
 	if (!IS_ENABLED(CONFIG_GPON_OPTIC_GN25L95)) {
@@ -266,7 +318,7 @@ int cg_bosa_dump(struct device *dev)
 	int ret, restore, sel;
 	int selected = -1;	/* the last page the part actually accepted */
 
-	ret = cg_i2c_init(dev);
+	ret = bosa_bus_get(dev);
 	if (ret)
 		return ret;
 
@@ -292,7 +344,7 @@ int cg_bosa_dump(struct device *dev)
 		selected = (int)pages[p];
 		for (r = 0; r < 0x100; r += 16) {
 			for (i = 0; i < 16; i++) {
-				int rd = cg_i2c_read_byte(BOSA_I2C_ADDR, r + i, &v);
+				int rd = bus_rd(BOSA_I2C_ADDR, r + i, &v);
 
 				if (rd) {
 					rd_fail++;
@@ -340,7 +392,7 @@ int cg_bosa_ddm_read(struct device *dev, struct gpon_ddm_a2h *d)
 	int io_err = 0;
 
 	for (i = 0; i < GPON_DDM_A2H_LEN; i++) {
-		if (cg_i2c_read_byte(BOSA_I2C_ADDR, GPON_DDM_A2H_BASE + i, &raw[i])) {
+		if (bus_rd(BOSA_I2C_ADDR, GPON_DDM_A2H_BASE + i, &raw[i])) {
 			io_err = 1;
 			break;
 		}
@@ -358,8 +410,8 @@ void cg_bosa_proc_show(struct device *dev, struct seq_file *m)
 {
 	u8 tx = 0xff, pon = 0xff;
 
-	if (cg_i2c_read_byte(BOSA_I2C_ADDR, BOSA_REG_TX_CTL, &tx) ||
-	    cg_i2c_read_byte(BOSA_I2C_ADDR, BOSA_REG_PON_CTL, &pon)) {
+	if (bus_rd(BOSA_I2C_ADDR, BOSA_REG_TX_CTL, &tx) ||
+	    bus_rd(BOSA_I2C_ADDR, BOSA_REG_PON_CTL, &pon)) {
 		seq_puts(m, "bosa           = i2c read FAILED\n");
 		return;
 	}

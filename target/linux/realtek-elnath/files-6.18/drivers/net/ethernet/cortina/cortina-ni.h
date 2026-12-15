@@ -38,6 +38,7 @@ struct dentry;
  * definition is further down, and a struct first named inside a parameter list
  * is a DIFFERENT type scoped to that declaration */
 struct cortina_ni;
+struct l2f;
 struct seq_file;
 
 /* ★★ THE NI_HV COUNTER BLOCK IS READ-AND-CLEAR: IT HAS ...
@@ -349,6 +350,7 @@ struct cortina_ni {
 	struct cortina_ni_tx	*tx;
 	struct cortina_ni_rx	*rx;
 	struct eth_port_set	ports;	/* front-panel socket netdevs, by NI port (eth_port_netdev.h) */
+	struct l2f		*l2flow;	/* RTL8277C: the sockets' flower offload, NULL = none */
 	/* NI_HV read-and-clear counter totals - see cortina_ni_nihv_sample().
 	 * The lock is what makes "one reader" true when two files are cat'ed
 	 * at the same moment: the sample and the fold are one critical section,
@@ -397,6 +399,9 @@ void cortina_ni_xfi_pause_get(struct cortina_ni *ni, bool *tx, bool *rx);
 void cortina_ni_xfi_pause_set(struct cortina_ni *ni, bool tx, bool rx);
 extern const struct eth_reg_range cortina_ni_xfi_regs[];
 int cortina_ni_rate_limit(void *owner, unsigned int port, bool egress, u32 kbps);
+/* RTL8277C: tc flower MAC pairs to the L3FE main hash (cortina-ni-l2flow.c) */
+int cortina_ni_l2flow_probe(struct cortina_ni *ni);
+int cortina_ni_l2flow(void *owner, unsigned int port, struct flow_cls_offload *f);
 /*
  * Close the PON TX entry and take the netdev down WHILE the rx and l3e
  * contexts still exist. See cortina_ni_teardown() for why the order matters.

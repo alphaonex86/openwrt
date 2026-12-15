@@ -43,6 +43,8 @@ struct eth_port_ops {
 	unsigned int	(*regs)(void *owner, unsigned int port, bool xge, u32 *pairs);
 	/* tc matchall + police offload: the socket's ingress or egress rate in kbps, 0 = unlimited (NULL: none) */
 	int		(*rate_limit)(void *owner, unsigned int port, bool egress, u32 kbps);
+	/* tc flower offload on the socket's ingress: @f's command for frames entering @port (NULL: none) */
+	int		(*flower)(void *owner, unsigned int port, struct flow_cls_offload *f);
 	const char	*driver;
 	unsigned int	rx_queues;
 };
@@ -334,14 +336,20 @@ static inline int eth_port_rate(struct eth_port *p, bool egress, struct tc_cls_m
 static inline int eth_port_rate_cb(enum tc_setup_type type, void *data, void *priv, bool egress)
 {
 	struct tc_cls_matchall_offload *f = data;
+	struct eth_port *p = priv;
 
-	if (type != TC_SETUP_CLSMATCHALL || f->common.chain_index)
+	if (type != TC_SETUP_CLSMATCHALL || f->common.chain_index || !p->ops->rate_limit)
 		return -EOPNOTSUPP;
-	return eth_port_rate(priv, egress, f);
+	return eth_port_rate(p, egress, f);
 }
 
-static inline int eth_port_rate_in_cb(enum tc_setup_type type, void *data, void *priv)
+static inline int eth_port_in_cb(enum tc_setup_type type, void *data, void *priv)
 {
+	struct flow_cls_offload *f = data;
+	struct eth_port *p = priv;
+
+	if (type == TC_SETUP_CLSFLOWER)
+		return p->ops->flower && !f->common.chain_index ? p->ops->flower(p->owner, p->id, f) : -EOPNOTSUPP;
 	return eth_port_rate_cb(type, data, priv, false);
 }
 
@@ -357,12 +365,12 @@ static inline int eth_port_setup_tc(struct net_device *ndev, enum tc_setup_type 
 	struct flow_block_offload *f = type_data;
 	bool egress;
 
-	if (type != TC_SETUP_BLOCK || !p->ops->rate_limit)
+	if (type != TC_SETUP_BLOCK || (!p->ops->rate_limit && !p->ops->flower))
 		return -EOPNOTSUPP;
 	egress = f->binder_type == FLOW_BLOCK_BINDER_TYPE_CLSACT_EGRESS;
 	if (!egress && f->binder_type != FLOW_BLOCK_BINDER_TYPE_CLSACT_INGRESS)
 		return -EOPNOTSUPP;
-	return flow_block_cb_setup_simple(f, &block_cbs, egress ? eth_port_rate_out_cb : eth_port_rate_in_cb, p, p,
+	return flow_block_cb_setup_simple(f, &block_cbs, egress ? eth_port_rate_out_cb : eth_port_in_cb, p, p,
 					  false);
 }
 

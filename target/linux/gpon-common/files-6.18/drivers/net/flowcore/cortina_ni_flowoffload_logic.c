@@ -354,19 +354,24 @@ u32 cn_age2_sweep_word(u32 w, u16 *rearmed)
  * (the entry-0 guard). */
 int cn_hs_way_pick(const u32 *crc32_tbl, u32 crc16, u32 crc32, u32 *idx_out)
 {
-	u32 base = crc16 & ~(u32)(CN_L3E_HASH_WAYS - 1);
-	int way;
+	return cn_hs_way_pick_n(crc32_tbl, crc16, crc32, CN_L3E_HASH_WAYS, idx_out);
+}
 
-	for (way = 0; way < CN_L3E_HASH_WAYS; way++)
+int cn_hs_way_pick_n(const u32 *crc32_tbl, u32 crc16, u32 crc32, u32 ways, u32 *idx_out)
+{
+	u32 base = crc16 & ~(ways - 1);
+	u32 way;
+
+	for (way = 0; way < ways; way++)
 		if (crc32_tbl[base + way] == crc32) {
 			*idx_out = base + way;
 			return -EEXIST;
 		}
 	way = (base == 0) ? 1 : 0;
-	for (; way < CN_L3E_HASH_WAYS; way++)
+	for (; way < ways; way++)
 		if (!crc32_tbl[base + way])
 			break;
-	if (way == CN_L3E_HASH_WAYS) {
+	if (way == ways) {
 		*idx_out = base;
 		return -ENOSPC;
 	}

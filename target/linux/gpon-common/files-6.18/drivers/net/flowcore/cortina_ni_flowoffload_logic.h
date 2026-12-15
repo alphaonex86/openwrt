@@ -249,5 +249,7 @@ u32 cn_age2_sweep_word(u32 w, u16 *rearmed);
 
 /* SW way-pick inside the 8-way hash bucket (stock hb_size = 1). */
 int cn_hs_way_pick(const u32 *crc32_tbl, u32 crc16, u32 crc32, u32 *idx_out);
+/* The same inside a bucket of @ways (a power of two) entries. */
+int cn_hs_way_pick_n(const u32 *crc32_tbl, u32 crc16, u32 crc32, u32 ways, u32 *idx_out);
 
 #endif /* _CORTINA_NI_FLOWOFFLOAD_LOGIC_H */

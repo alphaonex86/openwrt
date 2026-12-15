@@ -1575,6 +1575,7 @@ static const struct eth_port_ops cortina_ni_port_ops = {
 	.regs		= cortina_ni_port_regs,
 #ifdef CONFIG_CORTINA_NI_RTL8277C
 	.rate_limit	= cortina_ni_rate_limit,
+	.flower		= cortina_ni_l2flow,
 #endif
 	.driver		= CA_NI_DRV_NAME,
 	.rx_queues	= ONU_RX_QUEUES,

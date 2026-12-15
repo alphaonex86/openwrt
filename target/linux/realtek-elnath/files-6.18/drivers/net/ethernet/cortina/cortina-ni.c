@@ -1165,6 +1165,11 @@ static int cortina_ni_probe(struct platform_device *pdev)
 	ret = cortina_ni_flowoffload_probe(ni);
 	if (ret)
 		dev_warn(dev, "L3FE flow offload disabled (%d)\n", ret);
+	if (IS_ENABLED(CONFIG_CORTINA_NI_RTL8277C)) {
+		ret = cortina_ni_l2flow_probe(ni);
+		if (ret)
+			dev_warn(dev, "socket flower offload disabled (%d)\n", ret);
+	}
 
 	/* ★ EVERY hand-debugging dump this driver has, in ONE generic ...
 	 * dev/MEASURED-cortina-ni.c.md sec 28. */

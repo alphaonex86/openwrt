@@ -18,6 +18,7 @@
 #include "cortina-ni-regs.h"
 #include "eth_tx_hang.h"
 #include "eth_port_netdev.h"
+#include "eth_regs_dump.h"
 #include "eth_rx_geom.h"	/* the one RX frame geometry, chains included */
 
 /* platform driver name; also what `ethtool -i` reports */
@@ -392,6 +393,9 @@ int cortina_ni_ports_probe(struct cortina_ni *ni);
 int cortina_ni_xfi_open(void *owner, unsigned int port, struct device_node *np);
 bool cortina_ni_xfi_link(void *owner, unsigned int port);
 extern const struct eth_port_stats cortina_ni_xfi_stats;
+void cortina_ni_xfi_pause_get(struct cortina_ni *ni, bool *tx, bool *rx);
+void cortina_ni_xfi_pause_set(struct cortina_ni *ni, bool tx, bool rx);
+extern const struct eth_reg_range cortina_ni_xfi_regs[];
 /*
  * Close the PON TX entry and take the netdev down WHILE the rx and l3e
  * contexts still exist. See cortina_ni_teardown() for why the order matters.

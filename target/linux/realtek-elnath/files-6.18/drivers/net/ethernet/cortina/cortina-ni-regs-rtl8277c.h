@@ -332,8 +332,10 @@
 #define CA_XFI_MAC_CFG		0xb200		/* [15:14] reset pulse, [13] and [6:4] cleared */
 #define CA_XFI_MAC_RX_CFG	0xb204
 #define  CA_XFI_MAC_RX_CFG_STOCK 0x232
+#define  CA_XFI_MAC_RX_PAUSE_TERM BIT(4)	/* a received pause frame stops TX */
 #define CA_XFI_MAC_MODE		0xb208		/* [1:0] = 1: 10G; [5:4] = 3 stock's TX config */
 #define  CA_XFI_MAC_MODE_TX	(BIT(5) | BIT(4))
+#define  CA_XFI_MAC_MODE_PAUSE_REQ BIT(4)	/* the MAC sends pause when the queues ask */
 #define CA_XFI_MAC_IPG		0xb20c		/* [12:8] = 0xc, [4:0] = 0xe */
 #define CA_XFI_MAC_FRAME_LEN	0xb230
 #define  CA_XFI_MAC_FRAME_LEN_STOCK 0x2ee0

@@ -87,6 +87,27 @@ bool cortina_ni_xfi_link(void *owner, unsigned int port)
 	return readl(ni->win[CA_NI_WIN_QX] + CA_XFI_QX_STS) & CA_XFI_QX_STS_LINK;
 }
 
+void cortina_ni_xfi_pause_get(struct cortina_ni *ni, bool *tx, bool *rx)
+{
+	void __iomem *ne = ni->win[CA_NI_WIN_NI];
+
+	*tx = readl(ne + CA_XFI_MAC_MODE) & CA_XFI_MAC_MODE_PAUSE_REQ;
+	*rx = readl(ne + CA_XFI_MAC_RX_CFG) & CA_XFI_MAC_RX_PAUSE_TERM;
+}
+
+void cortina_ni_xfi_pause_set(struct cortina_ni *ni, bool tx, bool rx)
+{
+	void __iomem *ne = ni->win[CA_NI_WIN_NI];
+
+	ca_xfi_rmw(ne + CA_XFI_MAC_MODE, CA_XFI_MAC_MODE_PAUSE_REQ, tx ? CA_XFI_MAC_MODE_PAUSE_REQ : 0);
+	ca_xfi_rmw(ne + CA_XFI_MAC_RX_CFG, CA_XFI_MAC_RX_PAUSE_TERM, rx ? CA_XFI_MAC_RX_PAUSE_TERM : 0);
+}
+
+/* the 10G MAC words stock touches (an undecoded NE read aborts on the RTL8277C) */
+const struct eth_reg_range cortina_ni_xfi_regs[] = {
+	{ CA_XFI_MAC_CFG, 5 }, { CA_XFI_MAC_FRAME_LEN, 1 }, { CA_XFI_MAC_FC, 1 }, { CA_XFI_MAC_PCS, 1 }, { 0, 0 },
+};
+
 /* The 10G MAC MIB: GO | id to the access word, the counter in DATA_HI:DATA_LO (cumulative). Under RTNL, so one reader. */
 static const u8 ca_xfi_mib[] = { 0x00, 0x01, 0x03, 0x04, 0x06, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x1e, 0x1f, 0x27, 0x28 };
 static const char *const ca_xfi_mib_names[] = {

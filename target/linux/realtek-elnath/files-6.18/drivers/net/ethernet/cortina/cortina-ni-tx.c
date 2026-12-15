@@ -1513,6 +1513,54 @@ static const struct eth_port_stats cortina_ni_ge_stats = {
 	.read = cortina_ni_ge_stats_read,
 };
 
+static void cortina_ni_port_pause_get(void *owner, unsigned int port, bool xge, bool *tx, bool *rx)
+{
+	void __iomem *ne = ((struct cortina_ni *)owner)->win[CA_NI_WIN_NI];
+
+	if (IS_ENABLED(CONFIG_CORTINA_NI_XFI) && xge) {
+		cortina_ni_xfi_pause_get(owner, tx, rx);
+		return;
+	}
+	*tx = !(readl(ne + CA_NI_PORT_TXMAC_CFG(port)) & CA_NI_PORT_TXMAC_FLOW_DIS);
+	*rx = !(readl(ne + CA_NI_PORT_RXMAC_CFG(port)) & CA_NI_PORT_RXMAC_FLOW_DIS);
+}
+
+static void cortina_ni_port_pause_set(void *owner, unsigned int port, bool xge, bool tx, bool rx)
+{
+	void __iomem *ne = ((struct cortina_ni *)owner)->win[CA_NI_WIN_NI];
+	u32 v;
+
+	if (IS_ENABLED(CONFIG_CORTINA_NI_XFI) && xge) {
+		cortina_ni_xfi_pause_set(owner, tx, rx);
+		return;
+	}
+	v = readl(ne + CA_NI_PORT_TXMAC_CFG(port)) & ~CA_NI_PORT_TXMAC_FLOW_DIS;
+	writel(v | (tx ? 0 : CA_NI_PORT_TXMAC_FLOW_DIS), ne + CA_NI_PORT_TXMAC_CFG(port));
+	v = readl(ne + CA_NI_PORT_RXMAC_CFG(port)) & ~CA_NI_PORT_RXMAC_FLOW_DIS;
+	writel(v | (rx ? 0 : CA_NI_PORT_RXMAC_FLOW_DIS), ne + CA_NI_PORT_RXMAC_CFG(port));
+}
+
+static u32 cortina_ni_port_reg_rd(void *ctx, u32 at)
+{
+	return cortina_ni_stat_readl((struct cortina_ni *)ctx, at);
+}
+
+/* a GE port's block, the words stock touches; ~0 for a word this SoC does not decode */
+static unsigned int cortina_ni_port_regs(void *owner, unsigned int port, bool xge, u32 *pairs)
+{
+	const struct eth_reg_range ge[] = {
+		{ CA_NI_PORT_STATIC_CFG(port), 3 }, { CA_NI_PORT_TXMAC_CFG(port), 6 },
+		{ CA_NI_PORT_RX_CNTRL_CFG(port), 1 }, { 0, 0 },
+	};
+	const struct eth_reg_range *r = ge;
+
+	if (IS_ENABLED(CONFIG_CORTINA_NI_XFI) && xge)
+		r = cortina_ni_xfi_regs;
+	if (pairs)
+		eth_regs_pairs(r, U32_MAX, cortina_ni_port_reg_rd, owner, pairs);
+	return eth_regs_words(r, U32_MAX);
+}
+
 static const struct eth_port_ops cortina_ni_port_ops = {
 	.xmit		= cortina_ni_port_xmit,
 	.link_up	= cortina_ni_port_link_up,
@@ -1522,6 +1570,9 @@ static const struct eth_port_ops cortina_ni_port_ops = {
 	.xge_stats	= &cortina_ni_xfi_stats,
 #endif
 	.ge_stats	= &cortina_ni_ge_stats,
+	.pause_get	= cortina_ni_port_pause_get,
+	.pause_set	= cortina_ni_port_pause_set,
+	.regs		= cortina_ni_port_regs,
 	.driver		= CA_NI_DRV_NAME,
 	.rx_queues	= ONU_RX_QUEUES,
 };

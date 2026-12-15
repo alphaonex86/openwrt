@@ -837,6 +837,7 @@ enum cortina_ni_win {
 #define  CA_NI_PORT_GLB_PWR_DWN_TX	BIT(12)
 #define CA_NI_PORT_RXMAC_CFG(p)		(0xa5c8 + (p) * CA_NI_PORT_STRIDE)
 #define  CA_NI_PORT_RXMAC_RX_EN		BIT(0)
+#define  CA_NI_PORT_RXMAC_FLOW_DIS	BIT(8)	/* 1 = a received pause frame is ignored */
 /* stock aal_ni_eth_port_mac_set programs the RX MAC to {rx_en, bit12, bit13}
  * with bit8 CLEAR (live golden = 0x00003001).  U-Boot leaves 0x1100 (bit8 +
  * bit12) so ours came up 0x1101 - wrong.  bit12/bit13 are the RX MAC
@@ -847,6 +848,7 @@ enum cortina_ni_win {
 #define CA_NI_PORT_TXMAC_CFG(p)		(0xa5d4 + (p) * CA_NI_PORT_STRIDE)
 #define  CA_NI_PORT_TXMAC_TX_EN		BIT(0)
 #define  CA_NI_PORT_TXMAC_CRC_CALC_EN	BIT(8)	/* HW appends FCS */
+#define  CA_NI_PORT_TXMAC_FLOW_DIS	BIT(12)	/* 1 = the MAC never sends pause */
 #define  CA_NI_PORT_TXMAC_TX_DRAIN	BIT(13)
 
 /* ★★ build36: stock enables ALL 7 port blocks (0xa5c0 + p*0x90); ports 0-4 = physical

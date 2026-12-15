@@ -19,8 +19,7 @@
 #define ETH_PORT_SLOTS	8
 
 /* What a socket has none of its own: the ring, its watch and timeout belong to the CPU port. */
-#define ETH_PORT_ABSENT	(ETH_NO_ndo_tx_timeout | ETH_NO_get_pauseparam | ETH_NO_set_pauseparam | \
-			 ETH_NO_get_ringparam | ETH_NO_get_regs | ETH_NO_rx_watch)
+#define ETH_PORT_ABSENT	(ETH_NO_ndo_tx_timeout | ETH_NO_get_ringparam | ETH_NO_rx_watch)
 
 /* A socket's own MAC counters as `ethtool -S` rows: @read fills @n values in @names' order (under RTNL). */
 struct eth_port_stats {
@@ -35,6 +34,11 @@ struct eth_port_ops {
 	int		(*xge_open)(void *owner, unsigned int port, struct device_node *np);	/* XFI: up, link not awaited */
 	bool		(*xge_link)(void *owner, unsigned int port);	/* XFI: PCS link now */
 	const struct eth_port_stats *ge_stats, *xge_stats;
+	/* 802.3x pause at the socket's MAC, forced: the MAC never follows the negotiation */
+	void		(*pause_get)(void *owner, unsigned int port, bool xge, bool *tx, bool *rx);
+	void		(*pause_set)(void *owner, unsigned int port, bool xge, bool tx, bool rx);
+	/* ethtool -d: (offset, value) pairs into @pairs (NULL: count only) -> the pair count */
+	unsigned int	(*regs)(void *owner, unsigned int port, bool xge, u32 *pairs);
 	const char	*driver;
 	unsigned int	rx_queues;
 };
@@ -49,6 +53,7 @@ struct eth_port {
 	unsigned int		id;		/* hardware port: source port on RX, destination on TX */
 	bool			xge;
 	bool			registered;
+	bool			pause_forced, pause_tx, pause_rx;	/* ethtool -A, replayed after an XFI open */
 	struct delayed_work	xge_poll;	/* XFI: the carrier follows the PCS link */
 };
 
@@ -127,6 +132,8 @@ static inline int eth_port_open(struct net_device *ndev)
 			netdev_err(ndev, "XFI bring-up failed (%d)\n", ret);
 			return ret;
 		}
+		if (p->pause_forced)	/* the bring-up wrote the MAC's default back */
+			p->ops->pause_set(p->owner, p->id, true, p->pause_tx, p->pause_rx);
 		netif_carrier_off(ndev);
 		netif_start_queue(ndev);
 		schedule_delayed_work(&p->xge_poll, 0);
@@ -221,6 +228,49 @@ static inline void eth_port_ethtool_stats(struct net_device *ndev, struct ethtoo
 	eth_port_stats(ndev)->read(p->owner, p->id, data);
 }
 
+static inline void eth_port_get_pause(struct net_device *ndev, struct ethtool_pauseparam *pp)
+{
+	struct eth_port *p = netdev_priv(ndev);
+	bool tx, rx;
+
+	p->ops->pause_get(p->owner, p->id, p->xge, &tx, &rx);
+	pp->autoneg = AUTONEG_DISABLE;
+	pp->tx_pause = tx;
+	pp->rx_pause = rx;
+}
+
+static inline int eth_port_set_pause(struct net_device *ndev, struct ethtool_pauseparam *pp)
+{
+	struct eth_port *p = netdev_priv(ndev);
+
+	if (pp->autoneg)
+		return -EOPNOTSUPP;
+	p->ops->pause_set(p->owner, p->id, p->xge, pp->tx_pause, pp->rx_pause);
+	p->pause_forced = true;
+	p->pause_tx = pp->tx_pause;
+	p->pause_rx = pp->rx_pause;
+	if (ndev->phydev)	/* the partner learns what this end does */
+		phy_set_asym_pause(ndev->phydev, pp->rx_pause, pp->tx_pause);
+	return 0;
+}
+
+#define ETH_PORT_REGS_VERSION	1	/* (offset, value) pairs */
+
+static inline int eth_port_regs_len(struct net_device *ndev)
+{
+	struct eth_port *p = netdev_priv(ndev);
+
+	return p->ops->regs(p->owner, p->id, p->xge, NULL) * 2 * sizeof(u32);
+}
+
+static inline void eth_port_get_regs(struct net_device *ndev, struct ethtool_regs *regs, void *buf)
+{
+	struct eth_port *p = netdev_priv(ndev);
+
+	regs->version = ETH_PORT_REGS_VERSION;
+	p->ops->regs(p->owner, p->id, p->xge, buf);
+}
+
 static inline void eth_port_drvinfo(struct net_device *ndev, struct ethtool_drvinfo *info)
 {
 	struct eth_port *p = netdev_priv(ndev);
@@ -247,6 +297,10 @@ static inline void eth_port_set_ops(struct net_device *ndev)
 		.get_sset_count		= eth_port_sset_count,
 		.get_strings		= eth_port_strings,
 		.get_ethtool_stats	= eth_port_ethtool_stats,
+		.get_pauseparam		= eth_port_get_pause,
+		.set_pauseparam		= eth_port_set_pause,
+		.get_regs_len		= eth_port_regs_len,
+		.get_regs		= eth_port_get_regs,
 	};
 
 	ndev->netdev_ops = &ndo;
@@ -262,6 +316,10 @@ static inline int eth_ports_probe(struct device *dev, struct eth_port_set *set, 
 
 	if (!ports)
 		return 0;
+	if (!ops->pause_get || !ops->pause_set || !ops->regs) {
+		of_node_put(ports);
+		return dev_err_probe(dev, -EOPNOTSUPP, "the driver gives no pause or register dump for its sockets\n");
+	}
 	for_each_available_child_of_node_scoped(ports, np) {
 		struct net_device *ndev;
 		struct eth_port *p;

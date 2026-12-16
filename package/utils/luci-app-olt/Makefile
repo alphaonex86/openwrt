@@ -17,7 +17,7 @@ define Package/luci-app-olt
   CATEGORY:=LuCI
   SUBMENU:=3. Applications
   TITLE:=OLT pages: the ONU list, each ONU's view, the switch and the management ACL
-  DEPENDS:=+luci-base +rpcd +kmod-bonding +kmod-sched-core +ustp +firewall4
+  DEPENDS:=+luci-base +rpcd +kmod-bonding +kmod-sched-core +kmod-sched-flower +kmod-sched-act-vlan +kmod-sched-act-police +ip-bridge +ustp +firewall4
   PKGARCH:=all
 endef
 
@@ -48,7 +48,11 @@ define Package/luci-app-olt/install
 	$(INSTALL_DATA) ./root/lib/functions/olt_acl.sh $(1)/lib/functions/olt_acl.sh
 	$(INSTALL_BIN) ./root/usr/sbin/olt-alarms $(1)/usr/sbin/olt-alarms
 	$(INSTALL_BIN) ./root/etc/init.d/olt-alarms $(1)/etc/init.d/olt-alarms
+	$(INSTALL_BIN) ./root/usr/sbin/olt-fdbwatch $(1)/usr/sbin/olt-fdbwatch
+	$(INSTALL_BIN) ./root/etc/init.d/olt-fdbwatch $(1)/etc/init.d/olt-fdbwatch
 	$(INSTALL_BIN) ./root/etc/init.d/olt-port $(1)/etc/init.d/olt-port
+	$(INSTALL_DIR) $(1)/etc/uci-defaults
+	$(INSTALL_BIN) ./root/etc/uci-defaults/90-olt-statistics $(1)/etc/uci-defaults/90-olt-statistics
 	$(INSTALL_DIR) $(1)/etc/config
 	$(INSTALL_CONF) ./root/etc/config/olt $(1)/etc/config/olt
 	$(INSTALL_DIR) $(1)/usr/share/luci/menu.d

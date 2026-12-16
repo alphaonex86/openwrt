@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# the port performance history (collectd interface + rrdtool, luci-app-statistics): every port, not only br-lan
+uci -q get luci_statistics.collectd_interface >/dev/null || exit 0
+uci set luci_statistics.collectd_interface.enable=1
+uci set luci_statistics.collectd_interface.Interfaces=lo
+uci set luci_statistics.collectd_interface.IgnoreSelected=1
+uci commit luci_statistics

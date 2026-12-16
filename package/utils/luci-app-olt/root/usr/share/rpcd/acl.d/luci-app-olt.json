@@ -14,6 +14,7 @@
 						"service_ports",
 						"mac_table",
 						"switch",
+						"uplink_optics",
 						"acl"
 				]
 			},

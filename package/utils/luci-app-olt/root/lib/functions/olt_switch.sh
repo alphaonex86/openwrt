@@ -5,12 +5,22 @@
 #   lag <netdev>    link aggregation: ports (of the bridge), mode (lacp|static), hash (layer2|layer2+3|layer3+4)
 #   stp stp         enabled (0|1), priority, hello_time, max_age, forward_delay: RSTP by ustpd
 #   mirror mirror   dest, ingress, egress: dest gets a copy of what these ports receive / send
+#   port <netdev>   also: storm_broadcast, storm_multicast (IPv4/IPv6 group MACs) in storm_unit kbps (16..) or pps,
+#                   storm_ifg (0|1: the 20-byte preamble + gap counted); mac_limit (dynamic MACs, then the port is locked),
+#                   mac_auth (0|1: locked, only its static MACs pass), mac_flapping (0|1: a MAC moving to/from it is
+#                   logged by olt-fdbwatch); prio (0..7: the 802.1p of its untagged frames, filtered); igmp_router (0|1: static multicast router port), igmp_fast_leave (0|1)
+#   protocol_vlan <any>  port, ethertype (0x0600..0xffff), vid, prio (0..7): the port's untagged frames of that type in vid
+#   igmp igmp       snooping, querier (0|1), aging, last_member_interval (s), last_member_count, unknown (flood|drop)
+#   mdb <any>       group (IPv4/IPv6 multicast address), port, vid: a static group member
 # netifd keeps what survives a reboot (bridge-vlan sections, bonding devices, STP); the isolation flags, VLAN 1 on the
-# ports leaving it and the mirror are runtime, applied again by /etc/init.d/olt-port when the bridge comes up.
+# ports leaving it, the mirror, the storm/protocol VLAN filters, the port locks and the IGMP timers are runtime, applied again by /etc/init.d/olt-port when the bridge comes up.
 OLT_MIRROR_STATE=${OLT_MIRROR_STATE:-/var/run/olt/mirror}	# "<dev> <ingress|egress> <dest>": the mirror filters ours
 OLT_SWITCH_LOCK=${OLT_SWITCH_LOCK:-/var/lock/olt_switch.lock}	# rpcd's commit and olt-port's reload apply one at a time
-OLT_MIRROR_PREF=32767	# before olt_l2_apply's filters: a frame is mirrored before a drop
-OLT_BR_OPTS="ports vlan_filtering stp stp_proto priority hello_time max_age forward_delay"	# ours in the bridge section
+OLT_PORT_TC_STATE=${OLT_PORT_TC_STATE:-/var/run/olt/port_tc}	# "<dev> <pref> <protocol> <flower...>": olt_port_tc_apply's
+OLT_MDB_STATE=${OLT_MDB_STATE:-/var/run/olt/mdb}	# "<port> <group> <vid>": the static groups olt_igmp_runtime added
+OLT_MIRROR_PREF=32699	# first: a frame is mirrored before a storm drop or a protocol VLAN
+OLT_PORT_PREF=32700	# storm control and protocol VLANs up to 32767, before olt_l2_apply's (OLT_TC_PREF) and bridger's
+OLT_BR_OPTS="ports vlan_filtering stp stp_proto priority hello_time max_age forward_delay igmp_snooping multicast_querier"
 
 olt_in() {
 	local w=$1 x
@@ -138,6 +148,61 @@ olt_switch_check() {
 			[ -e "/sys/class/net/$o" ] || { echo "mirror: source $o is not a netdev" >&2; err=1; }
 		done
 	}
+	olt_port_ctl_check "$mode" "$table" || err=1
+	[ -z "$err" ]
+}
+
+# olt_port_ctl_check <mode> <VLAN table>: the storm, MAC, IGMP and protocol VLAN settings valid, or non-zero with each
+# fault on stderr
+olt_port_ctl_check() {
+	local mode=$1 table=$2 s v o p e seen= err=
+	for s in $(olt_sections port); do
+		for o in storm_broadcast storm_multicast; do
+			v=$(uci -q get "olt.$s.$o") || continue
+			olt_num_in "$v" 1 100000000 || { echo "port $s: $o 1..100000000, not '$v'" >&2; err=1; continue; }
+			[ "$(uci -q get "olt.$s.storm_unit")" = pps ] || [ "$v" -ge 16 ] ||
+				{ echo "port $s: $o 16 kbit/s at least" >&2; err=1; }
+		done
+		case "$(uci -q get "olt.$s.storm_unit")" in ''|kbps|pps) ;; *) echo "port $s: storm_unit kbps or pps" >&2; err=1 ;; esac
+		for o in storm_ifg mac_auth mac_flapping igmp_router igmp_fast_leave; do
+			case "$(uci -q get "olt.$s.$o")" in ''|0|1) ;; *) echo "port $s: $o 0 or 1" >&2; err=1 ;; esac
+		done
+		v=$(uci -q get "olt.$s.prio") && { olt_num_in "$v" 0 7 && [ "$mode" = filtered ] ||
+			{ echo "port $s: prio 0..7, with uplink_vlan filtered" >&2; err=1; }; }
+		v=$(uci -q get "olt.$s.mac_limit") && { olt_num_in "$v" 1 65535 || { echo "port $s: mac_limit 1..65535, not '$v'" >&2; err=1; }; }
+		[ -n "$v" ] && [ "$(uci -q get "olt.$s.mac_auth")" = 1 ] && { echo "port $s: mac_limit or mac_auth, not both" >&2; err=1; }
+	done
+	for s in $(olt_sections protocol_vlan); do
+		p=$(uci -q get "olt.$s.port") e=$(uci -q get "olt.$s.ethertype") v=$(uci -q get "olt.$s.vid")
+		[ "$mode" = filtered ] || { echo "protocol_vlan $s: needs uplink_vlan filtered" >&2; err=1; }
+		case "$e" in 0x[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]|0x[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]) ;; *) e=0 ;; esac
+		if [ $((e)) -lt 1536 ] || olt_in "$((e))" 33024 34984 37120; then
+			echo "protocol_vlan $s: ethertype 0x0600..0xffff in hex, not a VLAN tag, not '$(uci -q get "olt.$s.ethertype")'" >&2; err=1
+		fi
+		olt_in "$v" $(uci -q get "olt.$p.pvid") $(uci -q get "olt.$p.untagged") $(uci -q get "olt.$p.tagged") ||
+			{ echo "protocol_vlan $s: VLAN '$v' is not one of port '$p''s VLANs" >&2; err=1; }
+		olt_in "$p/$((e))" $seen && { echo "protocol_vlan $s: port $p already maps $e" >&2; err=1; }
+		seen="$seen $p/$((e))"
+		v=$(uci -q get "olt.$s.prio") && { olt_num_in "$v" 0 7 || { echo "protocol_vlan $s: prio 0..7" >&2; err=1; }; }
+	done
+	for o in "aging 1 3000" "last_member_interval 1 25" "last_member_count 1 10"; do
+		set -- $o
+		v=$(uci -q get "olt.igmp.$1") || continue
+		olt_num_in "$v" "$2" "$3" || { echo "igmp: $1 $2..$3, not '$v'" >&2; err=1; }
+	done
+	for o in snooping querier; do
+		case "$(uci -q get "olt.igmp.$o")" in ''|0|1) ;; *) echo "igmp: $o 0 or 1" >&2; err=1 ;; esac
+	done
+	case "$(uci -q get olt.igmp.unknown)" in ''|flood|drop) ;; *) echo "igmp: unknown flood or drop" >&2; err=1 ;; esac
+	for s in $(olt_sections mdb); do
+		[ "$(uci -q get olt.igmp.snooping)" = 1 ] || { echo "mdb $s: a static group needs igmp snooping 1" >&2; err=1; }
+		case "$(uci -q get "olt.$s.group")" in
+		22[4-9].*|23[0-9].*|[fF][fF]*:*) ;;
+		*) echo "mdb $s: group an IPv4 or IPv6 multicast address, not '$(uci -q get "olt.$s.group")'" >&2; err=1 ;;
+		esac
+		v=$(uci -q get "olt.$s.vid") && { [ "$mode" = filtered ] && olt_in "$v" 1 $table ||
+			{ echo "mdb $s: vid needs uplink_vlan filtered and a VLAN of the table" >&2; err=1; }; }
+	done
 	[ -z "$err" ]
 }
 
@@ -165,6 +230,10 @@ olt_switch_render() {
 			v=$(uci -q get "olt.stp.$s") && echo "network.$sec.$s=$v"
 		done
 	fi
+	for s in snooping querier; do
+		[ "$(uci -q get "olt.igmp.$s")" = 1 ] || continue
+		[ "$s" = snooping ] && echo "network.$sec.igmp_snooping=1" || echo "network.$sec.multicast_querier=1"
+	done
 	[ "$mode" = filtered ] || { echo "network.$sec.vlan_filtering=0"; return 0; }
 	echo "network.$sec.vlan_filtering=1"
 	members=$(olt_switch_members "$br") onu=$(olt_uplink_vids)
@@ -261,7 +330,131 @@ olt_switch_runtime() {
 		fi
 	done
 	olt_mirror_apply || err=1
+	olt_port_tc_apply "$mode" "$br" || err=1
+	olt_igmp_runtime "$br" || err=1
+	for d in /sys/class/net/$br/brif/*; do
+		[ ! -e "$d" ] || olt_port_lock "$br" "${d##*/}" || err=1
+	done
 	[ -z "$err" ]
+}
+
+# olt_port_tc_rules <mode> <br>: "<dev> <protocol> <flower match and action>", one ingress filter per line: each
+# protocol VLAN (a tag pushed on an untagged frame of that type), then each port's storm policers (a frame over the
+# rate dropped, else on to the next filters). Bridger offloads only unicast: every frame these see reaches the CPU.
+olt_port_tc_rules() {
+	local mode=$1 br=$2 s p v d unit rate police pv=
+	[ "$mode" = filtered ] && for s in $(olt_sections protocol_vlan); do
+		p=$(uci -q get "olt.$s.port") v=$(uci -q get "olt.$s.prio") || v=0
+		[ -e "/sys/class/net/$br/brif/$p" ] || continue
+		echo "$p $(uci -q get "olt.$s.ethertype") action vlan push id $(uci -q get "olt.$s.vid") priority $v pipe action gact continue"
+	done
+	for d in /sys/class/net/$br/brif/*; do
+		[ -e "$d" ] || continue
+		p=${d##*/}
+		v=$(uci -q get "olt.$p.prio") && [ "$mode" = filtered ] && pv="$pv
+$p all num_of_vlans 0 action vlan push id $(uci -q get "olt.$p.pvid" || echo 1) priority $v pipe action gact continue"
+		unit=$(uci -q get "olt.$p.storm_unit") || unit=kbps
+		for s in broadcast multicast; do
+			rate=$(uci -q get "olt.$p.storm_$s") || continue
+			if [ "$unit" = pps ]; then
+				police="pkts_rate $rate pkts_burst $((rate / 10 > 8 ? rate / 10 : 8))"	# 100 ms of the rate
+			else
+				police="rate ${rate}kbit burst $((rate * 125 / 10 > 3200 ? rate * 125 / 10 : 3200))"
+				[ "$(uci -q get "olt.$p.storm_ifg")" = 1 ] && police="$police overhead 20"
+			fi
+			police="action police $police conform-exceed drop/continue"
+			if [ "$s" = broadcast ]; then
+				echo "$p all dst_mac ff:ff:ff:ff:ff:ff $police"
+			else
+				echo "$p all dst_mac 01:00:5e:00:00:00/25 $police"
+				echo "$p all dst_mac 33:33:00:00:00:00/16 $police"
+			fi
+		done
+	done
+	[ -z "$pv" ] || echo "${pv#?}"	# last: a protocol VLAN already tagged its frames
+}
+
+# olt_port_tc_apply <mode> <br>: olt_port_tc_rules on the ports' ingress, rewritten only on a change
+olt_port_tc_apply() {
+	local want have dev pref proto rest err=
+	mkdir -p "${OLT_PORT_TC_STATE%/*}" || return 1
+	want=$(olt_port_tc_rules "$1" "$2")
+	[ -f "$OLT_PORT_TC_STATE" ] && have=$(cut -d' ' -f1,3- "$OLT_PORT_TC_STATE")
+	[ "$want" = "$have" ] && return 0
+	[ -f "$OLT_PORT_TC_STATE" ] && while read -r dev pref rest; do
+		[ -e "/sys/class/net/$dev" ] || continue
+		tc filter del dev "$dev" ingress pref "$pref" || { echo "port tc: $dev pref $pref not removed" >&2; err=1; }
+	done < "$OLT_PORT_TC_STATE"
+	: > "$OLT_PORT_TC_STATE" || return 1
+	pref=$OLT_PORT_PREF
+	while read -r dev proto rest; do
+		[ -n "$dev" ] || continue
+		[ "$pref" -lt "$OLT_TC_PREF" ] || { echo "port tc: more than $((OLT_TC_PREF - OLT_PORT_PREF)) filters" >&2; err=1; break; }
+		tc qdisc show dev "$dev" | grep -q clsact || tc qdisc add dev "$dev" clsact ||
+			{ echo "port tc: no clsact on $dev" >&2; err=1; continue; }
+		tc filter add dev "$dev" ingress pref "$pref" protocol "$proto" flower $rest ||
+			{ echo "port tc: $dev $proto $rest refused" >&2; err=1; continue; }
+		echo "$dev $pref $proto $rest" >> "$OLT_PORT_TC_STATE"
+		pref=$((pref + 1))
+	done <<EOF
+$want
+EOF
+	[ -z "$err" ]
+}
+
+# olt_sysfs_set <file> <value>: written only when it differs
+olt_sysfs_set() {
+	[ "$(cat "$1" 2>/dev/null)" = "$2" ] || echo "$2" 2>/dev/null > "$1" || { echo "sysfs: $1 refused $2" >&2; return 1; }
+}
+
+# olt_igmp_runtime <br>: the snooping timers (kernel defaults when unset), each port's router/fast-leave flags and
+# unknown-multicast flooding, the static groups (OLT_MDB_STATE: what it added before removed first)
+olt_igmp_runtime() {
+	local br=$1 b=/sys/class/net/$1/bridge d p v g s err=
+	v=$(uci -q get olt.igmp.aging) && v=$((v * 100)) || v=26000
+	olt_sysfs_set "$b/multicast_membership_interval" "$v" || err=1
+	v=$(uci -q get olt.igmp.last_member_interval) && v=$((v * 100)) || v=100
+	olt_sysfs_set "$b/multicast_last_member_interval" "$v" || err=1
+	v=$(uci -q get olt.igmp.last_member_count) || v=2
+	olt_sysfs_set "$b/multicast_last_member_count" "$v" || err=1
+	for d in /sys/class/net/$br/brif/*; do
+		[ -e "$d" ] || continue
+		p=${d##*/}
+		[ "$(uci -q get "olt.$p.igmp_router")" = 1 ] && v=2 || v=1
+		olt_sysfs_set "$d/multicast_router" "$v" || err=1
+		v=$(uci -q get "olt.$p.igmp_fast_leave") || v=0
+		olt_sysfs_set "$d/multicast_fast_leave" "$v" || err=1
+		[ "$(uci -q get olt.igmp.unknown)" = drop ] && v=off || v=on
+		bridge -d link show dev "$p" | grep -q "mcast_flood $v" || bridge link set dev "$p" mcast_flood "$v" ||
+			{ echo "igmp: $p refused mcast_flood $v" >&2; err=1; }
+	done
+	mkdir -p "${OLT_MDB_STATE%/*}" || return 1
+	[ -f "$OLT_MDB_STATE" ] && while read -r p g v; do
+		[ -e "/sys/class/net/$p" ] || continue
+		bridge mdb del dev "$br" port "$p" grp "$g" $([ "$v" = 0 ] || echo vid "$v") 2>/dev/null
+	done < "$OLT_MDB_STATE"
+	: > "$OLT_MDB_STATE" || return 1
+	for s in $(olt_sections mdb); do
+		p=$(uci -q get "olt.$s.port") g=$(uci -q get "olt.$s.group") v=$(uci -q get "olt.$s.vid") || v=0
+		bridge mdb replace dev "$br" port "$p" grp "$g" permanent $([ "$v" = 0 ] || echo vid "$v") ||
+			{ echo "mdb $s: $g on $p refused" >&2; err=1; continue; }
+		echo "$p $g $v" >> "$OLT_MDB_STATE"
+	done
+	[ -z "$err" ]
+}
+
+# olt_port_lock <br> <port>: the port locked (a frame from a MAC it has not learnt nor holds static is dropped) when
+# mac_auth is on or its dynamic MACs reached mac_limit, unlocked otherwise; olt-fdbwatch runs it on each FDB event
+olt_port_lock() {
+	local br=$1 p=$2 want=off lim n
+	if [ "$(uci -q get "olt.$p.mac_auth")" = 1 ]; then
+		want=on
+	elif lim=$(uci -q get "olt.$p.mac_limit"); then
+		n=$(bridge fdb show br "$br" brport "$p" | grep -cvE ' (permanent|static)( |$)')
+		[ "$n" -lt "$lim" ] || want=on
+	fi
+	bridge -d link show dev "$p" | grep -q "locked $want" && return 0
+	bridge link set dev "$p" locked "$want" || { echo "mac limit: $p refused locked $want" >&2; return 1; }
 }
 
 # olt_mirror_apply: the mirror (UCI olt.mirror) as tc matchall + mirred filters, rewritten only on a change
@@ -331,4 +524,22 @@ olt_mac_flush() {
 	[ -z "$1" ] || [ -e "/sys/class/net/$br/brif/$1" ] || { echo "mac_flush: $1 is not a port of $br" >&2; return 1; }
 	[ -z "$2" ] || olt_num_in "$2" 1 4094 || { echo "mac_flush: VLAN 1..4094, not '$2'" >&2; return 1; }
 	bridge fdb flush dev "$br" ${1:+brport "$1"} ${2:+vlan "$2"} dynamic || { echo "mac_flush: $br refused" >&2; return 1; }
+}
+
+# olt_optics: one line "<name> <temperature C> <supply V> <bias mA> <tx dBm> <rx dBm>" per SFP module with digital
+# diagnostics, read from the kernel sfp driver's hwmon (- for a value it does not give); OLT_SYS stands for /sys
+olt_optics() {
+	local h
+	for h in ${OLT_SYS:-/sys}/class/hwmon/hwmon*; do
+		case "$(cat "$h/name" 2>/dev/null)" in sfp*) ;; *) continue ;; esac
+		for f in temp1_input in0_input curr1_input power1_input power2_input; do cat "$h/$f" 2>/dev/null || echo -; done |
+			awk -v n="$(cat "$h/name")" '
+			function dbm(uw) { return uw == "-" ? "-" : uw > 0 ? sprintf("%.2f", 10 * log(uw / 1000) / log(10)) : "-40.00" }
+			{ v[NR] = $1 }
+			END {
+				printf "%s %s %s %s %s %s\n", n, v[1] == "-" ? "-" : sprintf("%.1f", v[1] / 1000),
+					v[2] == "-" ? "-" : sprintf("%.2f", v[2] / 1000), v[3] == "-" ? "-" : sprintf("%.1f", v[3]),
+					dbm(v[4]), dbm(v[5])
+			}'
+	done
 }

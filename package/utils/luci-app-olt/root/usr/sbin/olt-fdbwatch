@@ -1,0 +1,41 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The bridges' FDB events (bridge monitor fdb): a port with mac_limit is locked/unlocked as its dynamic MACs reach the
+# limit or age out (olt_port_lock); a MAC moving to or from a port with mac_flapping is one syslog warning
+# "mac flapping: <mac> vlan <vid> <old> -> <new>".
+. "${OLT_SH:-/lib/functions/olt.sh}"
+
+# procd signals only this shell: the monitor and its filter run beside it with known PIDs, stopped by the trap
+fifo=$(mktemp -d /tmp/olt-fdbwatch.XXXXXX) && mkfifo "$fifo/raw" "$fifo/ev" || { logger -t olt-fdbwatch -p daemon.err "no fifo"; exit 1; }
+bridge monitor fdb > "$fifo/raw" & mon=$!
+awk '
+{
+	del = ($1 == "Deleted")
+	if (del) { $1 = ""; $0 = $0 }
+	mac = $1; dev = ""; vid = 0; br = ""
+	for (i = 2; i < NF; i++) {
+		if ($i == "dev") dev = $(i + 1)
+		else if ($i == "vlan") vid = $(i + 1)
+		else if ($i == "master") br = $(i + 1)
+	}
+	if (dev == "" || br == "" || / (permanent|static)( |$)/) next
+	k = mac " " vid
+	if (del) { if (last[k] == dev) delete last[k]; print "del", br, dev, mac, vid }
+	else if ((k in last) && last[k] != dev) print "move", br, dev, mac, vid, last[k]
+	else if (!(k in last)) print "add", br, dev, mac, vid
+	if (!del) last[k] = dev
+	fflush()
+}' < "$fifo/raw" > "$fifo/ev" & flt=$!
+trap 'kill $mon $flt 2>/dev/null; rm -r "$fifo"; exit 0' TERM INT
+while read -r ev br dev mac vid old; do
+	if [ "$ev" = move ] && olt_in 1 $(uci -q get "olt.$dev.mac_flapping") $(uci -q get "olt.$old.mac_flapping"); then
+		logger -t olt-fdbwatch -p daemon.warn "mac flapping: $mac vlan $vid $old -> $dev"
+	fi
+	for p in $dev $old; do
+		uci -q get "olt.$p.mac_limit" >/dev/null || continue
+		err=$(olt_port_lock "$br" "$p" 2>&1) || logger -t olt-fdbwatch -p daemon.err "$err"
+	done
+done < "$fifo/ev"
+kill $mon $flt 2>/dev/null; rm -r "$fifo"
+logger -t olt-fdbwatch -p daemon.err "bridge monitor fdb ended"
+exit 1

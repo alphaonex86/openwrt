@@ -1,0 +1,18 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-or-later
+# olt-fdbwatch, only while a port has mac_limit or mac_flapping
+
+START=97
+USE_PROCD=1
+
+start_service() {
+	uci -q show olt | grep -qE "^olt\.[A-Za-z0-9_]+\.(mac_limit|mac_flapping)=" || return 0
+	procd_open_instance
+	procd_set_param command /usr/sbin/olt-fdbwatch
+	procd_set_param respawn
+	procd_close_instance
+}
+
+service_triggers() {
+	procd_add_reload_trigger olt
+}

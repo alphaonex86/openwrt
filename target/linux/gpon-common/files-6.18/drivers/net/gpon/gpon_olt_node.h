@@ -24,6 +24,14 @@
 #define GPON_OLT_NODE_GET	(GPON_OLT_NODE_AR | 0x09)
 #define GPON_OLT_NODE_MIB_UPLOAD (GPON_OLT_NODE_AR | 0x0d)
 #define GPON_OLT_NODE_SHELL_CLASS 0x07	/* instance 0: the node shell on/off, 1: one command line (u8 length + text) */
+#define GPON_OLT_NODE_ALIVE_CLASS 0x04	/* the host's periodic Get, every GPON_OLT_NODE_ALIVE_MS */
+#define GPON_OLT_NODE_OMCI_CLASS 0x86	/* an ONU's OMCI: host Create (instance = ONU index), node AVC = its answer */
+#define GPON_OLT_NODE_EVENT_CLASS 0x87	/* the node's ONU state change: the host reads the ONU table again */
+#define GPON_OLT_NODE_ONU_CLASS	0x88	/* the ONU table: an AVC for a serial found, Set to admit, MIB upload to list */
+#define GPON_OLT_NODE_ALIVE_MS	6000
+#define GPON_OLT_NODE_ONUS	128	/* ONU indexes 0..127 on the node */
+#define GPON_OLT_NODE_QUEUE	32	/* host requests waiting for the one in flight */
+#define GPON_OLT_NODE_CONTENTS	(GPON_OLT_NODE_TX_LEN - 0x20)
 
 enum gpon_olt_node_type {
 	GPON_OLT_NODE_DISCOVER = 1,	/* host broadcast */
@@ -67,6 +75,22 @@ unsigned int gpon_olt_node_discover(u8 frame[GPON_OLT_NODE_TX_LEN], const u8 hos
 unsigned int gpon_olt_node_request(u8 frame[GPON_OLT_NODE_TX_LEN], const u8 node[6], const u8 host[6], u16 tci,
 				   u8 mt, u16 class_id, u16 inst, const u8 *contents, unsigned int len);
 
+/* What the host decides and receives: every op is mandatory (gpon_olt_node_init refuses a NULL one). */
+struct gpon_olt_node_ops {
+	bool (*admit)(void *sh, const u8 sn[8]);		/* a serial the node found: admit it? */
+	void (*onu_up)(void *sh, u16 index, const u8 sn[8]);	/* admitted and in the node's table */
+	void (*onu_down)(void *sh, u16 index);		/* gone from the table, or the node lost */
+	void (*omci_rx)(void *sh, u16 index, const u8 *pdu, unsigned int len);
+};
+
+struct gpon_olt_node_req {
+	u8 mt;
+	u16 class_id;
+	u16 inst;
+	u8 len;
+	u8 contents[GPON_OLT_NODE_CONTENTS];
+};
+
 enum gpon_olt_node_state {
 	GPON_OLT_NODE_SEEKING,		/* discovery sent, no node yet */
 	GPON_OLT_NODE_CONFIGURING,	/* replaying the boot configuration */
@@ -74,6 +98,8 @@ enum gpon_olt_node_state {
 };
 
 struct gpon_olt_node {
+	const struct gpon_olt_node_ops *ops;
+	void *sh;
 	const struct gpon_olt_node_step *steps;
 	unsigned int n_steps;
 	u8 host[6];
@@ -86,12 +112,27 @@ struct gpon_olt_node {
 	unsigned int tries;
 	u32 sent_ms;
 	u64 tx, replies, refused, timeouts, lost, stray, avc, shell_lines;
+	struct gpon_olt_node_req q[GPON_OLT_NODE_QUEUE];	/* after the boot: a ring, one request in flight */
+	unsigned int q_head, q_len;
+	struct gpon_olt_node_req cur;	/* the request in flight (retried as is) */
+	bool cur_is_req;		/* in flight: cur, not a boot step */
+	u32 alive_ms;
+	u16 upload_left, upload_seq;	/* the ONU table's MIB upload in progress */
+	bool upload_again;		/* a change came during the upload: read it again after */
+	u8 sn[GPON_OLT_NODE_ONUS][8];	/* the serial on each index the table listed */
+	u8 seen[GPON_OLT_NODE_ONUS / 8];	/* listed by the upload in progress */
+	u8 up[GPON_OLT_NODE_ONUS / 8];	/* reported up to the host */
+	u64 queue_full, omci_tx, omci_rx, onus_found, onus_up, onus_down;
 	const char *note;		/* an event the shell logs then clears: a refusal, a timeout, the node lost */
 	char text[GPON_OLT_NODE_TEXT];	/* the node shell's last output line, when note says so */
 };
 
-void gpon_olt_node_init(struct gpon_olt_node *n, const u8 host[6], const struct gpon_olt_node_step *steps,
-			unsigned int n_steps);
+/* -> 0, -EINVAL for a missing op */
+int gpon_olt_node_init(struct gpon_olt_node *n, const struct gpon_olt_node_ops *ops, void *sh, const u8 host[6],
+		       const struct gpon_olt_node_step *steps, unsigned int n_steps);
+/* One G.988 baseline OMCI message (48 bytes, its CRC left to the node) to the ONU at @index.
+ * -> 0, -ENOLINK when the node is not ready, -ENOSPC when the queue is full, -EINVAL for a bad index/length. */
+int gpon_olt_node_omci_tx(struct gpon_olt_node *n, u16 index, const u8 *pdu, unsigned int len);
 /* One frame from the node (@rx, @rx_len) or a tick (@rx NULL) at @now_ms.
  * -> the length of the frame to send now into @tx, 0 for none. */
 unsigned int gpon_olt_node_poll(struct gpon_olt_node *n, const u8 *rx, unsigned int rx_len, u32 now_ms,

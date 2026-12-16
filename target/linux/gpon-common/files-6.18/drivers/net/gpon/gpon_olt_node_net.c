@@ -3,7 +3,9 @@
 /*
  * gpon_olt_node_net.c -- the PON node link session (gpon_olt_node.c) on the standard packet interface: the node's
  * EtherType frames from its netdev feed it, a 100 ms tick retries and rediscovers, /proc/gpon_olt_node shows it.
- * Until the netdev registers the link waits and says so once. One node per host.
+ * Until the netdev registers the link waits and says so once. One node per host. Each ONU the node lists gets one
+ * OMCI engine (gpon_olt_omci.c), allocated when it comes up and freed when it goes (a work item: the node reports
+ * under the lock), its messages carried by the node link.
  */
 #include <linux/etherdevice.h>
 #include <linux/jiffies.h>
@@ -13,10 +15,16 @@
 #include <linux/skbuff.h>
 #include <linux/spinlock.h>
 #include <linux/timer.h>
+#include <linux/vmalloc.h>
+#include <linux/workqueue.h>
 
 #include "gpon_olt_node.h"
+#include "gpon_olt_omci.h"
 
 #define TICK_MS	100
+/* INFERRED from one ONU (stock gave index 2 Alloc-ID 1024 and GEM port 2048): one per index from there */
+#define NODE_ALLOC_BASE	(1024 - 2)
+#define NODE_GEM_BASE	(2048 - 2)
 
 static const char *netdev;
 
@@ -28,7 +36,109 @@ static struct {
 	atomic64_t tx_fail;
 	const struct gpon_olt_node_step *steps;
 	unsigned int n_steps;
+	struct work_struct eng_work;
+	struct {
+		struct gpon_olt_omci *eng;
+		bool up;
+	} onu[GPON_OLT_NODE_ONUS];
 } nd;
+
+static u32 now_ms(void)
+{
+	return jiffies_to_msecs(jiffies);
+}
+
+/* ---- the OMCI engines, under nd.lock ---- */
+
+static int eng_omci_tx(void *sh, u8 onu_id, const u8 *pdu, unsigned int len)
+{
+	int err = gpon_olt_node_omci_tx(&nd.link, onu_id, pdu, len);
+
+	if (err)
+		net_warn_ratelimited("gpon_olt_node: ONU %u: OMCI not queued (%d), its engine retries\n", onu_id, err);
+	return err;
+}
+
+static void eng_unsupported(void *sh, const char *kind, int cls, u32 val, const char *want, const u8 *data,
+			    unsigned int len)
+{
+	net_warn_ratelimited("gpon_olt_node: %s: unsupported class %d value 0x%x, expected %s\n", kind, cls, val, want);
+}
+
+static const struct gpon_olt_omci_ops eng_ops = { .omci_tx = eng_omci_tx, .unsupported = eng_unsupported };
+
+/* Every serial the node finds is admitted: the stock G01's automatic authorization. */
+static bool node_admit(void *sh, const u8 sn[8])
+{
+	pr_info("gpon_olt_node: ONU %4phN%4phN found, admitted\n", sn, sn + 4);
+	return true;
+}
+
+static void node_onu_up(void *sh, u16 index, const u8 sn[8])
+{
+	nd.onu[index].up = true;
+	pr_info("gpon_olt_node: ONU %4phN%4phN up at index %u\n", sn, sn + 4, index);
+	schedule_work(&nd.eng_work);
+}
+
+static void node_onu_down(void *sh, u16 index)
+{
+	nd.onu[index].up = false;
+	if (nd.onu[index].eng)
+		gpon_olt_omci_stop(nd.onu[index].eng);
+	pr_info("gpon_olt_node: ONU index %u down\n", index);
+	schedule_work(&nd.eng_work);
+}
+
+static void node_omci_rx(void *sh, u16 index, const u8 *pdu, unsigned int len)
+{
+	if (nd.onu[index].eng)
+		gpon_olt_omci_rx(nd.onu[index].eng, pdu, len, now_ms());
+}
+
+static const struct gpon_olt_node_ops node_ops = {
+	.admit = node_admit, .onu_up = node_onu_up, .onu_down = node_onu_down, .omci_rx = node_omci_rx,
+};
+
+/* An engine for each index up, none for an index down: RAM follows the ONUs. */
+static void node_eng_work(struct work_struct *w)
+{
+	unsigned int i;
+
+	for (i = 0; i < GPON_OLT_NODE_ONUS; i++) {
+		struct gpon_olt_omci *e = NULL;
+		struct gpon_olt_profile prof;
+		bool want;
+
+		spin_lock_bh(&nd.lock);
+		want = nd.onu[i].up && !nd.onu[i].eng;
+		if (!nd.onu[i].up && nd.onu[i].eng) {
+			e = nd.onu[i].eng;
+			nd.onu[i].eng = NULL;
+		}
+		spin_unlock_bh(&nd.lock);
+		vfree(e);
+		if (!want)
+			continue;
+		e = vzalloc(sizeof(*e));
+		if (!e) {
+			pr_err("gpon_olt_node: no memory for ONU index %u's OMCI engine: it stays unprovisioned\n", i);
+			continue;
+		}
+		gpon_olt_profile_default(&prof);
+		prof.alloc_id = (u16)(NODE_ALLOC_BASE + i);
+		prof.gem_port = (u16)(NODE_GEM_BASE + i);
+		spin_lock_bh(&nd.lock);
+		if (nd.onu[i].up && !nd.onu[i].eng) {
+			gpon_olt_omci_init(e, &eng_ops, NULL, (u8)i, &prof);
+			nd.onu[i].eng = e;
+			e = NULL;
+			gpon_olt_omci_start(nd.onu[i].eng, now_ms());
+		}
+		spin_unlock_bh(&nd.lock);
+		vfree(e);
+	}
+}
 
 static void node_send(struct net_device *dev, const u8 *frame, unsigned int len)
 {
@@ -60,7 +170,12 @@ static void node_step(const u8 *rx, unsigned int rx_len)
 	spin_lock_bh(&nd.lock);
 	dev = nd.dev;
 	if (dev && netif_running(dev)) {
-		len = gpon_olt_node_poll(&nd.link, rx, rx_len, jiffies_to_msecs(jiffies), tx);
+		unsigned int i;
+
+		for (i = 0; !rx && i < GPON_OLT_NODE_ONUS; i++)
+			if (nd.onu[i].eng)
+				gpon_olt_omci_tick(nd.onu[i].eng, now_ms());
+		len = gpon_olt_node_poll(&nd.link, rx, rx_len, now_ms(), tx);
 		dev_hold(dev);
 	} else {
 		dev = NULL;
@@ -114,9 +229,15 @@ static int node_event(struct notifier_block *nb, unsigned long event, void *ptr)
 	if (event == NETDEV_REGISTER && !nd.dev) {
 		dev_hold(dev);
 		WRITE_ONCE(nd.dev, dev);
-		gpon_olt_node_init(&nd.link, dev->dev_addr, nd.steps, nd.n_steps);
+		if (gpon_olt_node_init(&nd.link, &node_ops, NULL, dev->dev_addr, nd.steps, nd.n_steps))
+			pr_err("gpon_olt_node: node link refused its ops\n");	/* a build defect: node_ops is complete */
 		pr_info("gpon_olt_node: on %s, seeking the node\n", dev->name);
 	} else if (event == NETDEV_UNREGISTER && nd.dev == dev) {
+		unsigned int i;
+
+		for (i = 0; i < GPON_OLT_NODE_ONUS; i++)
+			if (nd.onu[i].up)
+				node_onu_down(NULL, (u16)i);
 		WRITE_ONCE(nd.dev, NULL);
 		dev_put(dev);
 		pr_warn("gpon_olt_node: %s gone, the node link is down\n", dev->name);
@@ -129,23 +250,50 @@ static struct notifier_block node_nb = { .notifier_call = node_event };
 
 static const char *const link_state[] = { "seeking", "configuring", "ready" };
 
-static int node_show(struct seq_file *s, void *v)
+static void node_show_copy(struct seq_file *s, struct gpon_olt_node *copy)
 {
-	struct gpon_olt_node l;
+	const struct gpon_olt_node *l = copy;
+	unsigned int i;
 	bool attached;
 
 	spin_lock_bh(&nd.lock);
-	l = nd.link;
+	*copy = nd.link;
 	attached = nd.dev;
 	spin_unlock_bh(&nd.lock);
 	if (!attached) {
 		seq_printf(s, "netdev %s: not registered, no node link\n", netdev);
-		return 0;
+		return;
 	}
-	seq_printf(s, "netdev %s state %s step %u/%u node %pM dev_id %u\n", netdev, link_state[l.state], l.step,
-		   nd.link.n_steps, l.node, l.dev_id);
+	seq_printf(s, "netdev %s state %s step %u/%u node %pM dev_id %u\n", netdev, link_state[l->state], l->step,
+		   nd.link.n_steps, l->node, l->dev_id);
 	seq_printf(s, "tx %llu tx_fail %llu replies %llu refused %llu timeouts %llu lost %llu stray %llu avc %llu shell_lines %llu\n",
-		   l.tx, (u64)atomic64_read(&nd.tx_fail), l.replies, l.refused, l.timeouts, l.lost, l.stray, l.avc, l.shell_lines);
+		   l->tx, (u64)atomic64_read(&nd.tx_fail), l->replies, l->refused, l->timeouts, l->lost, l->stray, l->avc, l->shell_lines);
+	seq_printf(s, "onus_found %llu onus_up %llu onus_down %llu omci_tx %llu omci_rx %llu queue_full %llu\n",
+		   l->onus_found, l->onus_up, l->onus_down, l->omci_tx, l->omci_rx, l->queue_full);
+	for (i = 0; i < GPON_OLT_NODE_ONUS; i++) {
+		u8 phase, why;
+
+		spin_lock_bh(&nd.lock);
+		if (!nd.onu[i].up) {
+			spin_unlock_bh(&nd.lock);
+			continue;
+		}
+		phase = nd.onu[i].eng ? nd.onu[i].eng->phase : GPON_OLT_PH_IDLE;
+		why = nd.onu[i].eng ? nd.onu[i].eng->fail.why : GPON_OLT_WHY_NONE;
+		spin_unlock_bh(&nd.lock);
+		seq_printf(s, "onu %u sn %4phN%4phN phase %s why %s\n", i, l->sn[i], l->sn[i] + 4, gpon_olt_phase_name(phase),
+			   gpon_olt_why_name(why));
+	}
+}
+
+static int node_show(struct seq_file *s, void *v)
+{
+	static struct gpon_olt_node copy;	/* too big for the stack: /proc reads serialised by show_mutex */
+	static DEFINE_MUTEX(show_mutex);
+
+	mutex_lock(&show_mutex);
+	node_show_copy(s, &copy);
+	mutex_unlock(&show_mutex);
 	return 0;
 }
 
@@ -162,6 +310,7 @@ int gpon_olt_node_net_start(const char *name, const struct gpon_olt_node_step *s
 	nd.n_steps = n_steps;
 
 	spin_lock_init(&nd.lock);
+	INIT_WORK(&nd.eng_work, node_eng_work);
 	timer_setup(&nd.tick, node_tick, 0);
 	err = register_netdevice_notifier(&node_nb);	/* replays NETDEV_REGISTER for a netdev already there */
 	if (err) {

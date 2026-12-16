@@ -229,10 +229,13 @@ config GPON_OLT_ROLE
 config GPON_OLT_NODE
 	bool
 	depends on GPON_CORE && NET
+	select GPON_OLT_ROLE
 	help
 	  An OLT host's link to its PON node over Ethernet (gpon_olt_node.c,
 	  gpon_olt_node_net.c): the node found, its boot configuration
-	  replayed, /proc/gpon_olt_node.  Selected by the chip that has one.
+	  replayed, each ONU the node lists provisioned by its own OMCI
+	  engine (gpon_olt_omci.c) through the node, /proc/gpon_olt_node.
+	  Selected by the chip that has one.
 
 config RTL8277C_NODE
 	bool "RTL8277C host <-> PON node link (HSGQ G01)"

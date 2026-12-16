@@ -1,8 +1,69 @@
-TACACS+ login (RFC 8907) through libtacplus, built when the libtacplus package is selected.
+TACACS+ login AAA (RFC 8907) and the login retry lockout through libtacplus, built when the libtacplus
+package is selected.
 
 A server's PASS or FAIL decides the password login; TACPLUS_LOCAL (TACACS+ off, or mode tacplus-local
-with no server answering) keeps the local crypt() check. Only the dropbear binary links libtacplus.
+with no server answering) keeps the local crypt() check. A TACACS+ user's session is authorized by the
+server; every outcome feeds the login guard (a locked user is refused); START/STOP accounting records
+bracket the authenticated session (task_id: the connection's process). Only the dropbear binary links
+libtacplus.
 
+--- a/Makefile.in
++++ b/Makefile.in
+@@ -222,7 +222,7 @@
+ dropbearconvert: $(dropbearconvertobjs)
+ 
+ dropbear: $(HEADERS) $(LIBTOM_DEPS) Makefile
+-	+$(CC) $(LDFLAGS) -o $@$(EXEEXT) $($@objs) $(LIBTOM_LIBS) $(LIBS) @CRYPTLIB@ $(PLUGIN_LIBS)
++	+$(CC) $(LDFLAGS) -o $@$(EXEEXT) $($@objs) $(LIBTOM_LIBS) $(LIBS) @CRYPTLIB@ $(PLUGIN_LIBS) $(TACPLUS_LIBS)
+ 
+ dbclient: $(HEADERS) $(LIBTOM_DEPS) Makefile
+ 	+$(CC) $(LDFLAGS) -o $@$(EXEEXT) $($@objs) $(LIBTOM_LIBS) $(LIBS)
+@@ -243,7 +243,7 @@
+ endif
+ 
+ dropbearmulti$(EXEEXT): $(HEADERS) $(MULTIOBJS) $(LIBTOM_DEPS) Makefile
+-	+$(CC) $(LDFLAGS) -o $@ $(MULTIOBJS) $(LIBTOM_LIBS) $(LIBS) @CRYPTLIB@
++	+$(CC) $(LDFLAGS) -o $@ $(MULTIOBJS) $(LIBTOM_LIBS) $(LIBS) @CRYPTLIB@ $(TACPLUS_LIBS)
+ 
+ multibinary: dropbearmulti$(EXEEXT)
+ 
+--- a/src/auth.h
++++ b/src/auth.h
+@@ -115,6 +115,9 @@
+ 	unsigned char authtypes; /* Flags indicating which auth types are still 
+ 								valid */
+ 	unsigned int failcount; /* Number of (failed) authentication attempts.*/
++#ifdef DROPBEAR_TACPLUS
++	time_t acct_start; /* monotonic time of the accounting START, 0 before it */
++#endif
+ 	unsigned int authdone; /* 0 if we haven't authed, 1 if we have. Applies for
+ 							  client and server (though has differing 
+ 							  meanings). */
+--- a/src/svr-auth.c
++++ b/src/svr-auth.c
+@@ -34,6 +34,9 @@
+ #include "packet.h"
+ #include "auth.h"
+ #include "runopts.h"
++#ifdef DROPBEAR_TACPLUS
++#include <tacplus.h>
++#endif
+ #include "dbrandom.h"
+ 
+ static int checkusername(const char *username, unsigned int userlen);
+@@ -463,6 +466,12 @@
+ 	svr_switch_user();
+ #endif
+ 	ses.connect_time = 0;
++#ifdef DROPBEAR_TACPLUS
++	/* the session's task_id is this connection's process */
++	ses.authstate.acct_start = monotonic_now();
++	if (tacplus_account(TACPLUS_CONF, ses.authstate.pw_name, "ssh", svr_ses.addrstring, 0, getpid(), 0))
++		dropbear_log(LOG_WARNING, "TACACS+ accounting START of '%s' not taken", ses.authstate.pw_name);
++#endif
+ 
+ 
+ #if DROPBEAR_SVR_DROP_PRIVS
 --- a/src/svr-authpasswd.c
 +++ b/src/svr-authpasswd.c
 @@ -28,6 +28,9 @@
@@ -36,7 +97,7 @@ with no server answering) keeps the local crypt() check. Only the dropbear binar
  		testcrypt = crypt(password, passwdcrypt);
  	}
  	m_burn(password, passwordlen);
-@@ -89,6 +99,18 @@
+@@ -89,6 +99,19 @@
  		return;
  	}
  
@@ -47,6 +108,7 @@ with no server answering) keeps the local crypt() check. Only the dropbear binar
 +	if (tac == TACPLUS_FAIL) {
 +		dropbear_log(LOG_WARNING, "TACACS+ refused '%s' from %s",
 +				ses.authstate.pw_name, svr_ses.addrstring);
++		login_guard_result(TACPLUS_CONF, ses.authstate.pw_name, 0, "ssh", svr_ses.addrstring);
 +		send_msg_userauth_failure(0, 1);
 +		return;
 +	}
@@ -55,32 +117,59 @@ with no server answering) keeps the local crypt() check. Only the dropbear binar
  	if (testcrypt == NULL) {
  		/* crypt() with an invalid salt like "!!" */
  		dropbear_log(LOG_WARNING, "User account '%s' is locked",
-@@ -106,6 +128,9 @@
+@@ -106,6 +129,19 @@
  	}
  
  	if (constant_time_strcmp(testcrypt, passwdcrypt) == 0) {
 +#ifdef DROPBEAR_TACPLUS
 +password_ok:
++		/* a TACACS+ user's session is authorized by the server too (TACPLUS_LOCAL: authorization off) */
++		if (tac == TACPLUS_PASS && tacplus_authorize(TACPLUS_CONF, ses.authstate.pw_name, "ssh",
++						svr_ses.addrstring) == TACPLUS_FAIL) {
++			dropbear_log(LOG_WARNING, "TACACS+ did not authorize a session of '%s' from %s",
++					ses.authstate.pw_name, svr_ses.addrstring);
++			login_guard_result(TACPLUS_CONF, ses.authstate.pw_name, 0, "ssh", svr_ses.addrstring);
++			send_msg_userauth_failure(0, 1);
++			return;
++		}
++		login_guard_result(TACPLUS_CONF, ses.authstate.pw_name, 1, "ssh", svr_ses.addrstring);
 +#endif
  		if (svr_opts.multiauthmethod && (ses.authstate.authtypes & ~AUTH_TYPE_PASSWORD)) {
  			/* successful password authentication, but extra auth required */
  			dropbear_log(LOG_NOTICE,
---- a/Makefile.in
-+++ b/Makefile.in
-@@ -222,7 +222,7 @@
- dropbearconvert: $(dropbearconvertobjs)
+@@ -127,6 +163,9 @@
+ 				"Bad password attempt for '%s' from %s",
+ 				ses.authstate.pw_name,
+ 				svr_ses.addrstring);
++#ifdef DROPBEAR_TACPLUS
++		login_guard_result(TACPLUS_CONF, ses.authstate.pw_name, 0, "ssh", svr_ses.addrstring);
++#endif
+ 		send_msg_userauth_failure(0, 1);
+ 	}
+ }
+--- a/src/svr-session.c
++++ b/src/svr-session.c
+@@ -39,6 +39,9 @@
+ #include "service.h"
+ #include "auth.h"
+ #include "runopts.h"
++#ifdef DROPBEAR_TACPLUS
++#include <tacplus.h>
++#endif
+ #include "crypto_desc.h"
+ #include "fuzz.h"
  
- dropbear: $(HEADERS) $(LIBTOM_DEPS) Makefile
--	+$(CC) $(LDFLAGS) -o $@$(EXEEXT) $($@objs) $(LIBTOM_LIBS) $(LIBS) @CRYPTLIB@ $(PLUGIN_LIBS)
-+	+$(CC) $(LDFLAGS) -o $@$(EXEEXT) $($@objs) $(LIBTOM_LIBS) $(LIBS) @CRYPTLIB@ $(PLUGIN_LIBS) $(TACPLUS_LIBS)
+@@ -231,6 +234,13 @@
+ 	/* Render the formatted exit message */
+ 	vsnprintf(exitmsg, sizeof(exitmsg), format, param);
  
- dbclient: $(HEADERS) $(LIBTOM_DEPS) Makefile
- 	+$(CC) $(LDFLAGS) -o $@$(EXEEXT) $($@objs) $(LIBTOM_LIBS) $(LIBS)
-@@ -243,7 +243,7 @@
- endif
- 
- dropbearmulti$(EXEEXT): $(HEADERS) $(MULTIOBJS) $(LIBTOM_DEPS) Makefile
--	+$(CC) $(LDFLAGS) -o $@ $(MULTIOBJS) $(LIBTOM_LIBS) $(LIBS) @CRYPTLIB@
-+	+$(CC) $(LDFLAGS) -o $@ $(MULTIOBJS) $(LIBTOM_LIBS) $(LIBS) @CRYPTLIB@ $(TACPLUS_LIBS)
- 
- multibinary: dropbearmulti$(EXEEXT)
++#ifdef DROPBEAR_TACPLUS
++	if (ses.authstate.acct_start && tacplus_account(TACPLUS_CONF, ses.authstate.pw_name, "ssh",
++				svr_ses.addrstring, 1, getpid(), monotonic_now() - ses.authstate.acct_start))
++		dropbear_log(LOG_WARNING, "TACACS+ accounting STOP of '%s' not taken", ses.authstate.pw_name);
++	ses.authstate.acct_start = 0;
++#endif
++
+ 	/* svr_ses.addrstring may not be set for some early exits, or for
+ 	the listener process */
+ 	fromaddr[0] = '\0';

@@ -8,6 +8,7 @@ PKG_NAME:=smartoltd
 PKG_VERSION:=1
 PKG_RELEASE:=1
 PKG_LICENSE:=GPL-2.0-or-later
+PKG_CONFIG_DEPENDS:=CONFIG_PACKAGE_libtacplus
 PKG_MAINTAINER:=Confiared <brule.herman@confiared.com>
 
 include $(INCLUDE_DIR)/package.mk
@@ -16,7 +17,7 @@ define Package/smartoltd
   SECTION:=utils
   CATEGORY:=Utilities
   TITLE:=SmartOLT management (C320 Telnet CLI + SNMP v2c) served by the OLT
-  DEPENDS:=+libjson-c
+  DEPENDS:=+libjson-c +PACKAGE_libtacplus:libtacplus
 endef
 
 define Package/smartoltd/description
@@ -31,7 +32,9 @@ endef
 
 define Build/Compile
 	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_LDFLAGS) -std=gnu11 -Wall -Wextra -Werror \
-		-o $(PKG_BUILD_DIR)/smartoltd $(PKG_BUILD_DIR)/smartoltd.c -ljson-c -lm
+		$(if $(CONFIG_PACKAGE_libtacplus),-DHAVE_TACPLUS) \
+		-o $(PKG_BUILD_DIR)/smartoltd $(PKG_BUILD_DIR)/smartoltd.c -ljson-c -lm \
+		$(if $(CONFIG_PACKAGE_libtacplus),-ltacplus)
 endef
 
 define Package/smartoltd/install

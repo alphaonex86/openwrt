@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* TIER: CORE */
-/* TACACS+ client (RFC 8907): login authentication, PAP or ASCII, over one TCP connection per server. */
+/* TACACS+ client (RFC 8907): login authentication (PAP or ASCII), authorization of a session,
+ * session accounting; one TCP connection per request and server. */
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
@@ -23,12 +24,16 @@
 #define MAJOR 0xc0
 #define MINOR_PAP 0x01		/* PAP needs minor version 1 (RFC 8907 5.4.2) */
 #define TYPE_AUTHEN 0x01
+#define TYPE_AUTHOR 0x02
+#define TYPE_ACCT 0x03
 #define FLAG_UNENCRYPTED 0x01
 #define BODY_MAX 4096
 #define MAX_SERVERS 8
 #define MAX_ROUNDS 4		/* ASCII prompts answered before giving up */
 
-enum { ACTION_LOGIN = 1, AUTHEN_ASCII = 1, AUTHEN_PAP = 2, SERVICE_LOGIN = 1 };
+enum { ACTION_LOGIN = 1, AUTHEN_ASCII = 1, AUTHEN_PAP = 2, SERVICE_LOGIN = 1, METH_TACACSPLUS = 6 };
+enum { AUTHOR_PASS_ADD = 1, AUTHOR_PASS_REPL = 2, AUTHOR_FAIL = 0x10 };
+enum { ACCT_START = 0x02, ACCT_STOP = 0x04, ACCT_SUCCESS = 1 };
 enum { ST_PASS = 1, ST_FAIL = 2, ST_GETDATA = 3, ST_GETUSER = 4, ST_GETPASS = 5, ST_RESTART = 6, ST_ERROR = 7,
        ST_FOLLOW = 0x21 };
 enum { MODE_LOCAL, MODE_TACPLUS, MODE_TACPLUS_LOCAL };
@@ -43,6 +48,8 @@ struct config {
 	int mode;
 	int pap;
 	int timeout_ms;
+	int authorization;
+	int accounting;
 	int servers;
 	struct server server[MAX_SERVERS];
 };
@@ -116,6 +123,12 @@ static int read_config(const char *path, struct config *c)
 			c->pap = !strcmp(a, "pap");
 		else if (!strcmp(key, "timeout") && n == 2 && atoi(a) > 0 && atoi(a) <= 60)
 			c->timeout_ms = atoi(a) * 1000;
+		else if (!strcmp(key, "authorization") && n == 2 && (!strcmp(a, "0") || !strcmp(a, "1")))
+			c->authorization = a[0] == '1';
+		else if (!strcmp(key, "accounting") && n == 2 && (!strcmp(a, "0") || !strcmp(a, "1")))
+			c->accounting = a[0] == '1';
+		else if ((!strcmp(key, "login_retry") || !strcmp(key, "lockout")) && n == 2)
+			;	/* the login guard's lines (login_guard.c) */
 		else if (!strcmp(key, "server") && n == 4 && c->servers < MAX_SERVERS && strlen(a) < sizeof(c->server[0].host)
 			 && strlen(b) < sizeof(c->server[0].port)) {
 			strcpy(c->server[c->servers].host, a);
@@ -217,15 +230,16 @@ static int connect_server(struct session *s, const struct server *srv)
 	return s->fd < 0 ? -1 : 0;
 }
 
-/* sends one authentication packet, reads the server's reply; -1 on any transport or protocol fault */
-static int exchange(struct session *s, uint8_t *body, size_t len, struct reply *rep)
+/* sends one packet of @type, reads the server's reply body into @in (BODY_MAX); its length, -1 on any transport
+ * or header fault */
+static ssize_t transact(struct session *s, uint8_t type, uint8_t *body, size_t len, uint8_t *in)
 {
-	uint8_t hdr[HDR_LEN], in[BODY_MAX];
-	size_t rlen, msg_len, data_len;
+	uint8_t hdr[HDR_LEN];
+	size_t rlen;
 
 	s->seq++;
 	hdr[0] = s->version;
-	hdr[1] = TYPE_AUTHEN;
+	hdr[1] = type;
 	hdr[2] = s->seq;
 	hdr[3] = 0;
 	put32(hdr + 4, s->id);
@@ -235,8 +249,8 @@ static int exchange(struct session *s, uint8_t *body, size_t len, struct reply *
 		return -1;
 	s->seq++;
 	rlen = get32(hdr + 8);
-	if ((hdr[0] & 0xf0) != MAJOR || hdr[1] != TYPE_AUTHEN || hdr[2] != s->seq || get32(hdr + 4) != s->id ||
-	    (hdr[3] & FLAG_UNENCRYPTED) || rlen < 6 || rlen > sizeof(in)) {
+	if ((hdr[0] & 0xf0) != MAJOR || hdr[1] != type || hdr[2] != s->seq || get32(hdr + 4) != s->id ||
+	    (hdr[3] & FLAG_UNENCRYPTED) || rlen < 5 || rlen > BODY_MAX) {
 		syslog(LOG_AUTH | LOG_ERR, "tacplus: malformed reply header (type %u seq %u flags %#x length %zu)",
 		       hdr[1], hdr[2], hdr[3], rlen);
 		return -1;
@@ -244,17 +258,40 @@ static int exchange(struct session *s, uint8_t *body, size_t len, struct reply *
 	if (io_all(s, in, rlen, 0))
 		return -1;
 	obfuscate(in, rlen, hdr, s->secret);
+	return rlen;
+}
+
+static void copy_msg(struct reply *rep, const uint8_t *p, size_t n)
+{
+	if (n >= sizeof(rep->msg))
+		n = sizeof(rep->msg) - 1;
+	memcpy(rep->msg, p, n);
+	rep->msg[n] = 0;
+}
+
+static int lengths_disagree(void)
+{
+	syslog(LOG_AUTH | LOG_ERR, "tacplus: reply lengths disagree (wrong secret?)");
+	return -1;
+}
+
+/* one authentication packet and its reply; -1 on any transport or protocol fault */
+static int exchange(struct session *s, uint8_t *body, size_t len, struct reply *rep)
+{
+	uint8_t in[BODY_MAX];
+	ssize_t rlen = transact(s, TYPE_AUTHEN, body, len, in);
+	size_t msg_len, data_len;
+
+	if (rlen < 0)
+		return -1;
+	if (rlen < 6)
+		return lengths_disagree();
 	msg_len = (size_t)in[2] << 8 | in[3];
 	data_len = (size_t)in[4] << 8 | in[5];
-	if (6 + msg_len + data_len != rlen) {
-		syslog(LOG_AUTH | LOG_ERR, "tacplus: reply lengths disagree (wrong secret?)");
-		return -1;
-	}
+	if (6 + msg_len + data_len != (size_t)rlen)
+		return lengths_disagree();
 	rep->status = in[0];
-	if (msg_len >= sizeof(rep->msg))
-		msg_len = sizeof(rep->msg) - 1;
-	memcpy(rep->msg, in + 6, msg_len);
-	rep->msg[msg_len] = 0;
+	copy_msg(rep, in + 6, msg_len);
 	return 0;
 }
 
@@ -300,20 +337,29 @@ static int cont(struct session *s, const char *answer, struct reply *rep)
 	return exchange(s, body, 5 + n, rep);
 }
 
+static int open_session(struct session *s, const struct config *c, const struct server *srv, uint8_t version)
+{
+	memset(s, 0, sizeof(*s));
+	s->fd = -1;
+	s->version = version;
+	s->secret = srv->secret;
+	s->deadline = now_ms() + c->timeout_ms;
+	if (getrandom(&s->id, sizeof(s->id), 0) != sizeof(s->id)) {
+		syslog(LOG_AUTH | LOG_ERR, "tacplus: getrandom: %m");
+		return -1;
+	}
+	return connect_server(s, srv);
+}
+
 /* TACPLUS_PASS / TACPLUS_FAIL from the server's word, -1 when this server gave none */
 static int ask_server(const struct config *c, const struct server *srv, const char *user, const char *password,
 		      const char *port, const char *remote)
 {
-	struct session s = { .fd = -1, .version = MAJOR | (c->pap ? MINOR_PAP : 0), .secret = srv->secret,
-			     .deadline = now_ms() + c->timeout_ms };
+	struct session s;
 	struct reply rep;
 	int round, r;
 
-	if (getrandom(&s.id, sizeof(s.id), 0) != sizeof(s.id)) {
-		syslog(LOG_AUTH | LOG_ERR, "tacplus: getrandom: %m");
-		return -1;
-	}
-	if (connect_server(&s, srv))
+	if (open_session(&s, c, srv, MAJOR | (c->pap ? MINOR_PAP : 0)))
 		return -1;
 	r = start(&s, c->pap, user, password, port, remote, &rep);
 	for (round = 0; !r && round < MAX_ROUNDS; round++) {
@@ -347,6 +393,8 @@ enum tacplus_verdict tacplus_login(const char *conf, const char *user, const cha
 
 	if (read_config(conf, &c))
 		return TACPLUS_FAIL;	/* a broken AAA setup must not fall open to the local password */
+	if (login_guard_locked(conf, user))
+		return TACPLUS_FAIL;
 	if (c.mode == MODE_LOCAL)
 		return TACPLUS_LOCAL;
 	if (!remote)
@@ -363,4 +411,157 @@ enum tacplus_verdict tacplus_login(const char *conf, const char *user, const cha
 	syslog(LOG_AUTH | LOG_ERR, "tacplus: no server answered for '%s'%s", user,
 	       c.mode == MODE_TACPLUS_LOCAL ? ", local password" : "");
 	return c.mode == MODE_TACPLUS_LOCAL ? TACPLUS_LOCAL : TACPLUS_FAIL;
+}
+
+/* the fields after the first byte(s) of an authorization or accounting request (RFC 8907 6.1, 7.1) -> the body's
+ * length, 0 when a field or the whole does not fit */
+static size_t put_request(uint8_t *body, size_t n, int pap, const char *user, const char *port, const char *remote,
+			  const char *const *args, int nargs)
+{
+	const char *field[] = { user, port, remote };
+	size_t len, i;
+
+	if (n + 8 + nargs > BODY_MAX)
+		return 0;
+	body[n++] = METH_TACACSPLUS;
+	body[n++] = 1;		/* privilege level: user */
+	body[n++] = pap ? AUTHEN_PAP : AUTHEN_ASCII;
+	body[n++] = SERVICE_LOGIN;
+	for (i = 0; i < 3; i++)
+		body[n + i] = strlen(field[i]);
+	body[n + 3] = nargs;
+	n += 4;
+	for (i = 0; i < (size_t)nargs; i++) {
+		len = strlen(args[i]);
+		if (len > 255)
+			return 0;
+		body[n++] = len;
+	}
+	for (i = 0; i < 3 + (size_t)nargs; i++) {
+		const char *v = i < 3 ? field[i] : args[i - 3];
+
+		len = strlen(v);
+		if (len > 255 || n + len > BODY_MAX)
+			return 0;
+		n += put_field(body + n, v);
+	}
+	return n;
+}
+
+/* one authorization request to one server: TACPLUS_PASS / TACPLUS_FAIL from its word, -1 when it gave none */
+static int author_server(const struct config *c, const struct server *srv, const char *user, const char *port,
+			 const char *remote, const char *const *args, int nargs)
+{
+	uint8_t body[BODY_MAX], in[BODY_MAX];
+	size_t len = put_request(body, 0, c->pap, user, port, remote, args, nargs), need;
+	struct session s;
+	struct reply rep;
+	ssize_t rlen;
+	int i;
+
+	if (!len || open_session(&s, c, srv, MAJOR))
+		return -1;
+	rlen = transact(&s, TYPE_AUTHOR, body, len, in);
+	close(s.fd);
+	if (rlen < 0)
+		return -1;
+	if (rlen < 6 || (size_t)rlen < 6 + (size_t)in[1])
+		return lengths_disagree();
+	need = 6 + in[1] + ((size_t)in[2] << 8 | in[3]) + ((size_t)in[4] << 8 | in[5]);
+	for (i = 0; i < in[1]; i++)
+		need += in[6 + i];
+	if (need != (size_t)rlen)
+		return lengths_disagree();
+	copy_msg(&rep, in + 6 + in[1], (size_t)in[2] << 8 | in[3]);
+	if (in[0] == AUTHOR_PASS_ADD || in[0] == AUTHOR_PASS_REPL || in[0] == AUTHOR_FAIL) {
+		syslog(LOG_AUTH | LOG_NOTICE, "tacplus: %s: '%s' %s a session%s%s", srv->host, user,
+		       in[0] == AUTHOR_FAIL ? "not authorized for" : "authorized for", rep.msg[0] ? ": " : "", rep.msg);
+		return in[0] == AUTHOR_FAIL ? TACPLUS_FAIL : TACPLUS_PASS;
+	}
+	syslog(LOG_AUTH | LOG_WARNING, "tacplus: %s: authorization status %d for '%s'%s%s", srv->host, in[0], user,
+	       rep.msg[0] ? ": " : "", rep.msg);
+	return -1;
+}
+
+enum tacplus_verdict tacplus_authorize(const char *conf, const char *user, const char *port, const char *remote)
+{
+	/* stock's session authorization: service=shell with an empty command */
+	static const char *const args[] = { "service=shell", "cmd=" };
+	struct config c;
+	int i, r;
+
+	if (read_config(conf, &c))
+		return TACPLUS_FAIL;
+	if (c.mode == MODE_LOCAL || !c.authorization)
+		return TACPLUS_LOCAL;
+	if (!remote)
+		remote = "";
+	if (strlen(user) > 255 || strlen(port) > 255 || strlen(remote) > 255)
+		return TACPLUS_FAIL;
+	for (i = 0; i < c.servers; i++) {
+		r = author_server(&c, &c.server[i], user, port, remote, args, 2);
+		if (r >= 0)
+			return r;
+	}
+	syslog(LOG_AUTH | LOG_ERR, "tacplus: no server answered the authorization of '%s'%s", user,
+	       c.mode == MODE_TACPLUS_LOCAL ? ", local rights" : "");
+	return c.mode == MODE_TACPLUS_LOCAL ? TACPLUS_LOCAL : TACPLUS_FAIL;
+}
+
+/* one accounting record to one server: 0 when it took it, -1 otherwise */
+static int acct_server(const struct config *c, const struct server *srv, uint8_t flags, const char *user,
+		       const char *port, const char *remote, const char *const *args, int nargs)
+{
+	uint8_t body[BODY_MAX], in[BODY_MAX];
+	size_t len;
+	struct session s;
+	struct reply rep;
+	ssize_t rlen;
+
+	body[0] = flags;
+	len = put_request(body, 1, c->pap, user, port, remote, args, nargs);
+	if (!len || open_session(&s, c, srv, MAJOR))
+		return -1;
+	rlen = transact(&s, TYPE_ACCT, body, len, in);
+	close(s.fd);
+	if (rlen < 0)
+		return -1;
+	if (5 + ((size_t)in[0] << 8 | in[1]) + ((size_t)in[2] << 8 | in[3]) != (size_t)rlen)
+		return lengths_disagree();
+	copy_msg(&rep, in + 5, (size_t)in[0] << 8 | in[1]);
+	if (in[4] == ACCT_SUCCESS)
+		return 0;
+	syslog(LOG_AUTH | LOG_WARNING, "tacplus: %s: accounting status %d for '%s'%s%s", srv->host, in[4], user,
+	       rep.msg[0] ? ": " : "", rep.msg);
+	return -1;
+}
+
+int tacplus_account(const char *conf, const char *user, const char *port, const char *remote, int stop,
+		    unsigned task_id, long elapsed_s)
+{
+	char store[4][64];
+	const char *args[4];
+	struct config c;
+	int nargs = 0, i;
+
+	if (read_config(conf, &c))
+		return -1;
+	if (c.mode == MODE_LOCAL || !c.accounting)
+		return 0;
+	if (!remote)
+		remote = "";
+	if (strlen(user) > 255 || strlen(port) > 255 || strlen(remote) > 255)
+		return -1;
+	snprintf(store[nargs++], sizeof(store[0]), "task_id=%u", task_id);
+	snprintf(store[nargs++], sizeof(store[0]), "%s=%lld", stop ? "stop_time" : "start_time", (long long)time(NULL));
+	snprintf(store[nargs++], sizeof(store[0]), "service=shell");
+	if (stop)
+		snprintf(store[nargs++], sizeof(store[0]), "elapsed_time=%ld", elapsed_s);
+	for (i = 0; i < nargs; i++)
+		args[i] = store[i];
+	for (i = 0; i < c.servers; i++)
+		if (!acct_server(&c, &c.server[i], stop ? ACCT_STOP : ACCT_START, user, port, remote, args, nargs))
+			return 0;
+	syslog(LOG_AUTH | LOG_ERR, "tacplus: no server took the accounting %s of '%s'", stop ? "STOP" : "START", user);
+	return -1;
 }

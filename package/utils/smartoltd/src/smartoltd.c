@@ -13,6 +13,10 @@
 #include <errno.h>
 #include <json-c/json.h>
 #include <math.h>
+#include <netdb.h>
+#ifdef HAVE_TACPLUS
+#include <tacplus.h>
+#endif
 #include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
@@ -28,6 +32,7 @@
 #include <unistd.h>
 
 #define MAX_SESSIONS 16
+#define MAX_BINDS 4
 #define IDLE_TIMEOUT_S 1800
 #define MAX_LOGIN_ATTEMPTS 3
 #define MAX_LINE 1024
@@ -1629,7 +1634,15 @@ static void feed(struct session *s, const char *line, struct strv *out)
 		for (int i = 0; i < olt.nusers; i++)
 			if (!strcmp(olt.users[i].name, s->user))
 				u = &olt.users[i];
-		if (u && !strcmp(u->password, text)) {
+		int ok = u && !strcmp(u->password, text);
+#ifdef HAVE_TACPLUS
+		/* the management login lockout shared with ssh and the web */
+		if (login_guard_locked(TACPLUS_CONF, s->user))
+			ok = 0;
+		else
+			login_guard_result(TACPLUS_CONF, s->user, ok, "telnet", NULL);
+#endif
+		if (ok) {
 			s->stage = ST_CLI;
 			s->base = u->privilege >= 15 ? '#' : '>';
 			syslog(LOG_INFO, "login %s", s->user);
@@ -2406,29 +2419,55 @@ static void snmp_input(int fd)
 static volatile sig_atomic_t stopping;
 static void on_signal(int sig) { (void)sig; stopping = 1; }
 
+/* one IPv4 or IPv6 address; FREEBIND: an IPv6 address still in DAD binds now and serves once it is valid */
 static int bound_socket(const char *ip, int port, int type)
 {
-	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)port) };
-	if (inet_pton(AF_INET, ip, &a.sin_addr) != 1)
-		die("smartoltd: --bind %s is not an IPv4 address", ip);
-	if (a.sin_addr.s_addr == htonl(INADDR_ANY))
+	struct addrinfo hints = { .ai_flags = AI_NUMERICHOST | AI_NUMERICSERV, .ai_socktype = type }, *ai;
+	char service[8];
+	snprintf(service, sizeof(service), "%d", port);
+	if (getaddrinfo(ip, service, &hints, &ai))
+		die("smartoltd: --bind %s is not an IPv4 or IPv6 address", ip);
+	int v6 = ai->ai_family == AF_INET6;
+	if (v6 ? IN6_IS_ADDR_UNSPECIFIED(&((struct sockaddr_in6 *)ai->ai_addr)->sin6_addr)
+	       : ((struct sockaddr_in *)ai->ai_addr)->sin_addr.s_addr == htonl(INADDR_ANY))
 		die("smartoltd: --bind %s listens on every interface; give the one address SmartOLT reaches", ip);
-	int fd = socket(AF_INET, type | SOCK_CLOEXEC, 0), one = 1;
+	int fd = socket(ai->ai_family, type | SOCK_CLOEXEC, 0), one = 1;
 	if (fd < 0 || setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)) ||
-	    bind(fd, (struct sockaddr *)&a, sizeof(a)) || (type == SOCK_STREAM && listen(fd, 8)))
+	    (v6 && (setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof(one)) ||
+		    setsockopt(fd, IPPROTO_IPV6, IPV6_FREEBIND, &one, sizeof(one)))) ||
+	    bind(fd, ai->ai_addr, ai->ai_addrlen) || (type == SOCK_STREAM && listen(fd, 8)))
 		die("smartoltd: %s port %s:%d: %s", type == SOCK_STREAM ? "telnet" : "snmp", ip, port, strerror(errno));
+	freeaddrinfo(ai);
 	return fd;
+}
+
+static void accept_session(int lfd, struct session *sessions)
+{
+	int fd = accept4(lfd, NULL, NULL, SOCK_CLOEXEC), slot = -1;
+	for (int i = 0; i < MAX_SESSIONS && fd >= 0 && slot < 0; i++)
+		if (sessions[i].fd < 0)
+			slot = i;
+	if (fd < 0) {
+		syslog(LOG_ERR, "telnet: accept: %s", strerror(errno));
+	} else if (slot < 0) {
+		syslog(LOG_NOTICE, "telnet: %d sessions open: a new one is refused", MAX_SESSIONS);
+		close(fd);
+	} else {
+		session_reset(&sessions[slot], fd);
+		telnet_open(&sessions[slot]);
+	}
 }
 
 static void usage(void)
 {
-	die("usage: smartoltd --bind IP --identity FILE --state DIR [--telnet-port 2333] [--snmp-port 2161]\n"
+	die("usage: smartoltd --bind IP [--bind IP6 ...] --identity FILE --state DIR [--telnet-port 2333] [--snmp-port 2161]\n"
 	    "                 [--onus-cmd 'ubus call olt onus'] [--olt-call 'ubus call olt'] [--onus-cache 2] [--foreground]");
 }
 
 int main(int argc, char **argv)
 {
-	const char *bind_ip = NULL, *identity = NULL, *state = NULL;
+	const char *bind_ip[MAX_BINDS], *identity = NULL, *state = NULL;
+	int nbind = 0;
 	int telnet_port = 2333, snmp_port = 2161, foreground = 0;
 	for (int i = 1; i < argc; i++) {
 		const char *k = argv[i];
@@ -2439,7 +2478,11 @@ int main(int argc, char **argv)
 		if (i + 1 >= argc)
 			usage();
 		const char *v = argv[++i];
-		if (!strcmp(k, "--bind")) bind_ip = v;
+		if (!strcmp(k, "--bind")) {
+			if (nbind == MAX_BINDS)
+				die("smartoltd: more than %d --bind", MAX_BINDS);
+			bind_ip[nbind++] = v;
+		}
 		else if (!strcmp(k, "--identity")) identity = v;
 		else if (!strcmp(k, "--state")) state = v;
 		else if (!strcmp(k, "--onus-cmd")) onus_cmd = v;
@@ -2449,7 +2492,7 @@ int main(int argc, char **argv)
 		else if (!strcmp(k, "--snmp-port")) snmp_port = atoi(v);
 		else usage();
 	}
-	if (!bind_ip || !identity || !state)
+	if (!nbind || !identity || !state)
 		usage();
 	openlog("smartoltd", LOG_PID | (foreground ? LOG_PERROR : 0), LOG_DAEMON);
 	static char path[4096];
@@ -2461,15 +2504,24 @@ int main(int argc, char **argv)
 	sigaction(SIGTERM, &sa, NULL);
 	sigaction(SIGINT, &sa, NULL);
 	signal(SIGPIPE, SIG_IGN);
-	int lfd = bound_socket(bind_ip, telnet_port, SOCK_STREAM), ufd = bound_socket(bind_ip, snmp_port, SOCK_DGRAM);
-	syslog(LOG_INFO, "listening: telnet %s:%d, snmp %s:%d, ONUs from: %s", bind_ip, telnet_port, bind_ip, snmp_port,
-	       onus_cmd);
+	int lfd[MAX_BINDS], ufd[MAX_BINDS];
+	for (int b = 0; b < nbind; b++) {
+		lfd[b] = bound_socket(bind_ip[b], telnet_port, SOCK_STREAM);
+		ufd[b] = bound_socket(bind_ip[b], snmp_port, SOCK_DGRAM);
+		syslog(LOG_INFO, "listening: telnet and snmp on %s ports %d/%d, ONUs from: %s", bind_ip[b], telnet_port,
+		       snmp_port, onus_cmd);
+	}
 	static struct session sessions[MAX_SESSIONS];
 	for (int i = 0; i < MAX_SESSIONS; i++)
 		sessions[i].fd = -1;
 	while (!stopping) {
-		struct pollfd fds[MAX_SESSIONS + 2] = { { lfd, POLLIN, 0 }, { ufd, POLLIN, 0 } };
-		int map[MAX_SESSIONS + 2], n = 2;
+		struct pollfd fds[MAX_SESSIONS + 2 * MAX_BINDS];
+		int map[MAX_SESSIONS + 2 * MAX_BINDS], n = 0;
+		for (int b = 0; b < nbind; b++) {
+			fds[n++] = (struct pollfd){ lfd[b], POLLIN, 0 };
+			fds[n++] = (struct pollfd){ ufd[b], POLLIN, 0 };
+		}
+		int first = n;
 		for (int i = 0; i < MAX_SESSIONS; i++)
 			if (sessions[i].fd >= 0) {
 				fds[n] = (struct pollfd){ sessions[i].fd, POLLIN, 0 };
@@ -2480,25 +2532,14 @@ int main(int argc, char **argv)
 				continue;
 			die("smartoltd: poll: %s", strerror(errno));
 		}
-		if (fds[0].revents & POLLIN) {
-			int fd = accept4(lfd, NULL, NULL, SOCK_CLOEXEC), slot = -1;
-			for (int i = 0; i < MAX_SESSIONS && fd >= 0 && slot < 0; i++)
-				if (sessions[i].fd < 0)
-					slot = i;
-			if (fd < 0) {
-				syslog(LOG_ERR, "telnet: accept: %s", strerror(errno));
-			} else if (slot < 0) {
-				syslog(LOG_NOTICE, "telnet: %d sessions open: a new one is refused", MAX_SESSIONS);
-				close(fd);
-			} else {
-				session_reset(&sessions[slot], fd);
-				telnet_open(&sessions[slot]);
-			}
+		for (int b = 0; b < nbind; b++) {
+			if (fds[2 * b].revents & POLLIN)
+				accept_session(lfd[b], sessions);
+			if (fds[2 * b + 1].revents & POLLIN)
+				snmp_input(ufd[b]);
 		}
-		if (fds[1].revents & POLLIN)
-			snmp_input(ufd);
 		time_t now = time(NULL);
-		for (int k = 2; k < n; k++) {
+		for (int k = first; k < n; k++) {
 			struct session *s = &sessions[map[k]];
 			if (fds[k].revents & (POLLIN | POLLHUP | POLLERR)) {
 				unsigned char b[4096];

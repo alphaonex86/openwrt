@@ -1,8 +1,10 @@
-TACACS+ login (RFC 8907) through libtacplus for the session login (LuCI over uhttpd), built with
--DTACPLUS_SUPPORT=ON.
+TACACS+ login AAA (RFC 8907) and the login retry lockout through libtacplus for the session login (LuCI
+over uhttpd), built with -DTACPLUS_SUPPORT=ON.
 
-A server's PASS or FAIL decides; TACPLUS_LOCAL keeps the login section's password check. Only the rpcd
-binary links libtacplus.
+A server's PASS or FAIL decides; TACPLUS_LOCAL keeps the login section's password check. A TACACS+ user's
+session is authorized by the server; every login outcome feeds the login guard; START/STOP accounting
+records bracket the session (task_id: the session id's last 8 hex digits). Only the rpcd binary links
+libtacplus.
 
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
@@ -19,19 +21,63 @@ binary links libtacplus.
  SET(PLUGINS "")
  
  IF(FILE_SUPPORT)
+--- a/include/rpcd/session.h
++++ b/include/rpcd/session.h
+@@ -47,6 +47,9 @@
+ 	struct avl_tree acls;
+ 
+ 	int timeout;
++#ifdef HAVE_TACPLUS
++	long long acct_start;	/* monotonic second of the accounting START, 0 before it */
++#endif
+ };
+ 
+ struct rpc_session_data {
 --- a/session.c
 +++ b/session.c
-@@ -33,6 +33,9 @@
+@@ -33,8 +33,24 @@
  #endif
  
  #include <rpcd/session.h>
 +#ifdef HAVE_TACPLUS
++#include <stdlib.h>
++#include <syslog.h>
++#include <time.h>
 +#include <tacplus.h>
 +#endif
  
  static struct avl_tree sessions;
++
++#ifdef HAVE_TACPLUS
++static long long rpc_now(void)
++{
++	struct timespec ts;
++
++	clock_gettime(CLOCK_MONOTONIC, &ts);
++	return ts.tv_sec ? ts.tv_sec : 1;
++}
++#endif
  static struct blob_buf buf;
-@@ -876,6 +879,18 @@
+ 
+ static LIST_HEAD(create_callbacks);
+@@ -266,6 +282,16 @@
+ 	list_for_each_entry(cb, &destroy_callbacks, list)
+ 		cb->cb(ses, cb->priv);
+ 
++#ifdef HAVE_TACPLUS
++	if (ses->acct_start) {
++		data = avl_find_element(&ses->data, "username", data, avl);
++		if (data && blobmsg_type(data->attr) == BLOBMSG_TYPE_STRING &&
++		    tacplus_account(TACPLUS_CONF, blobmsg_get_string(data->attr), "http", NULL, 1,
++				    strtoul(ses->id + RPC_SID_LEN - 8, NULL, 16), rpc_now() - ses->acct_start))
++			syslog(LOG_WARNING, "TACACS+ accounting STOP of a web session not taken");
++	}
++#endif
++
+ 	uloop_timeout_cancel(&ses->t);
+ 
+ 	avl_for_each_element_safe(&ses->acls, acl_scope, avl, nacl_scope) {
+@@ -876,6 +902,21 @@
  		if (!password)
  			return ptr.s;
  
@@ -39,6 +85,9 @@ binary links libtacplus.
 +		/* a TACACS+ server decides; the local password only when it says so */
 +		switch (tacplus_login(TACPLUS_CONF, username, password, "http", NULL)) {
 +		case TACPLUS_PASS:
++			/* a TACACS+ user's session is authorized by the server too */
++			if (tacplus_authorize(TACPLUS_CONF, username, "http", NULL) == TACPLUS_FAIL)
++				return NULL;
 +			return ptr.s;
 +		case TACPLUS_FAIL:
 +			return NULL;
@@ -50,3 +99,30 @@ binary links libtacplus.
  		/* test for matching password */
  		ptr.option = "password";
  		ptr.o = NULL;
+@@ -1150,6 +1191,10 @@
+ 
+ 	login = rpc_login_test_login(uci, blobmsg_get_string(tb[RPC_L_USERNAME]),
+ 	                                  blobmsg_get_string(tb[RPC_L_PASSWORD]));
++#ifdef HAVE_TACPLUS
++	/* every outcome feeds the lockout; a locked user is refused by tacplus_login */
++	login_guard_result(TACPLUS_CONF, blobmsg_get_string(tb[RPC_L_USERNAME]), login != NULL, "http", NULL);
++#endif
+ 
+ 	if (!login) {
+ 		rv = UBUS_STATUS_PERMISSION_DENIED;
+@@ -1177,6 +1222,15 @@
+ 	rpc_login_setup_acls(ses, login);
+ 
+ 	rpc_session_set(ses, tb[RPC_L_USERNAME]);
++#ifdef HAVE_TACPLUS
++	if (!ses->acct_start) {
++		/* the task_id of START and STOP: the session id's last 8 hex digits */
++		ses->acct_start = rpc_now();
++		if (tacplus_account(TACPLUS_CONF, blobmsg_get_string(tb[RPC_L_USERNAME]), "http", NULL, 0,
++				    strtoul(ses->id + RPC_SID_LEN - 8, NULL, 16), 0))
++			syslog(LOG_WARNING, "TACACS+ accounting START of a web session not taken");
++	}
++#endif
+ 	rpc_session_dump(ses, ctx, req);
+ 
+ out:

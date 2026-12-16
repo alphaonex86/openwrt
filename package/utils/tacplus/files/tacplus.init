@@ -1,5 +1,5 @@
 #!/bin/sh /etc/rc.common
-# Writes /etc/config/tacplus for libtacplus, read at each dropbear and rpcd login.
+# Writes /etc/config/tacplus for libtacplus, read at each dropbear, rpcd and smartoltd login.
 
 START=19
 USE_PROCD=1
@@ -19,12 +19,16 @@ add_server() {
 }
 
 start_service() {
-	local mode authen_type timeout
+	local mode authen_type timeout authorization accounting login_retry lockout
 
 	config_load tacplus
 	config_get mode global mode local
 	config_get authen_type global authen_type ascii
 	config_get timeout global timeout 5
+	config_get authorization global authorization 0
+	config_get accounting global accounting 0
+	config_get login_retry global login_retry 4
+	config_get lockout global lockout 60
 	mkdir -p /var/etc
 	(
 		umask 077
@@ -32,6 +36,10 @@ start_service() {
 			echo "mode $mode"
 			echo "authen_type $authen_type"
 			echo "timeout $timeout"
+			echo "authorization $authorization"
+			echo "accounting $accounting"
+			echo "login_retry $login_retry"
+			echo "lockout $lockout"
 			config_foreach add_server server
 		} > $CONF.new && mv $CONF.new $CONF
 	) || logger -t tacplus -p auth.err "cannot write $CONF"

@@ -419,7 +419,7 @@ static void put_str(struct gpon_olt_step *s, u8 attr, const void *v,
 }
 
 static void bridge_port(struct gpon_olt_step *s, u16 port, u8 tp_type,
-			u16 tp)
+			u16 tp, u8 mac_depth)
 {
 	put_num(s, 1, OLT_BRIDGE);
 	put_num(s, 2, port);
@@ -430,7 +430,7 @@ static void bridge_port(struct gpon_olt_step *s, u16 port, u8 tp_type,
 	put_num(s, 7, 0);
 	put_num(s, 8, 1);
 	put_num(s, 9, 1);
-	put_num(s, 13, 0);
+	put_num(s, 13, mac_depth);
 }
 
 static void vlan_row(const struct gpon_olt_profile *p, bool tag, u8 *row)
@@ -467,7 +467,7 @@ static void uni_port(struct gpon_olt_omci *o, u16 port, u16 class_id,
 	if (locked(o, class_id, inst, admin))
 		put_num(set(o, class_id, inst, 0), admin, 0);
 	bridge_port(create(o, OMCI_ME_MAC_BRIDGE_PORT, port, 0), port, tp_type,
-		    inst);
+		    inst, class_id == OMCI_ME_PPTP_ETH_UNI ? o->prof.uni_mac_limit : 0);
 	s = create(o, OMCI_ME_EXT_VLAN, port, 0);
 	put_num(s, 1, assoc);
 	put_num(s, 7, inst);
@@ -869,10 +869,10 @@ static void plan_service(struct gpon_olt_omci *o)
 			put_num(s, 12, 0);
 			put_num(s, 13, 0);	/* bridging mapping */
 			bridge_port(create(o, OMCI_ME_MAC_BRIDGE_PORT, ani, 0), ani, OMCI_BRIDGE_TP_PBIT_MAPPER,
-				    (u16)(OLT_MAPPER + k));
+				    (u16)(OLT_MAPPER + k), 0);
 		} else {
 			bridge_port(create(o, OMCI_ME_MAC_BRIDGE_PORT, ani, 0), ani, OMCI_BRIDGE_TP_GEM_IW,
-				    (u16)(OLT_IWTP + pl.lead[k]));
+				    (u16)(OLT_IWTP + pl.lead[k]), 0);
 		}
 		if (pl.g[pl.lead[k]].vlan) {
 			u8 list[24] = { 0 };

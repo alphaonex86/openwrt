@@ -15,7 +15,7 @@ var callAutofind = rpc.declare({ object: 'olt', method: 'autofind' });
 var callOnuAdd = rpc.declare({ object: 'olt', method: 'onu_add',
 	params: [ 'sn', 'vlan', 'name', 'nap', 'line_profile', 'service_profile' ] });
 var callProfiles = rpc.declare({ object: 'olt', method: 'profiles', params: [ 'kind' ] });
-var callProfileSet = rpc.declare({ object: 'olt', method: 'profile_set', params: [ 'kind', 'id', 'name', 'pbit', 'us_mbps', 'cir_mbps', 'cbs', 'pbs', 'uni', 'mac_limit', 'gems' ] });
+var callProfileSet = rpc.declare({ object: 'olt', method: 'profile_set', params: [ 'kind', 'id', 'name', 'pbit', 'us_mbps', 'cir_mbps', 'cbs', 'pbs', 'uni', 'mac_limit', 'uni_mac_limit', 'gems' ] });
 var callProfileDelete = rpc.declare({ object: 'olt', method: 'profile_delete', params: [ 'kind', 'id' ] });
 var callServicePorts = rpc.declare({ object: 'olt', method: 'service_ports' });
 var callServicePortSet = rpc.declare({ object: 'olt', method: 'service_port_set', params: [ 'id', 'name', 'dev', 'vlan', 'mode', 'svlan' ] });
@@ -53,7 +53,7 @@ var FIELDS = [
 	[ 'vlan', _('C-VLAN') ], [ 'line_profile', _('Line profile') ], [ 'pbit', _('P-bit') ],
 	[ 'us_mbps', _('Upstream limit (Mbit/s, 0: none)') ], [ 'us_cir_mbps', _('Committed upstream rate (Mbit/s)') ],
 	[ 'us_cbs', _('Committed burst (bytes)') ], [ 'us_pbs', _('Peak burst (bytes)') ], [ 'service_profile', _('Service profile') ],
-	[ 'uni', _('UNI VLAN (tag: the ONU tags, transparent: the subscriber tags)') ], [ 'mac_limit', _('MAC limit (0: none)') ], [ 'gem', _('GEM port') ], [ 'alloc', _('Alloc-ID') ], [ 'vendor', _('Vendor') ], [ 'version', _('Hardware version (ONU-G)') ],
+	[ 'uni', _('UNI VLAN (tag: the ONU tags, transparent: the subscriber tags)') ], [ 'mac_limit', _('MAC limit (0: none)') ], [ 'uni_mac_limit', _('MAC limit per UNI (0: none)') ], [ 'gem', _('GEM port') ], [ 'alloc', _('Alloc-ID') ], [ 'vendor', _('Vendor') ], [ 'version', _('Hardware version (ONU-G)') ],
 	[ 'sw_active', _('Main software version') ], [ 'sw_standby', _('Standby software version') ],
 	[ 'sw_committed', _('Committed image') ], [ 'omcc_version', _('OMCC version') ],
 	[ 'equipment_id', _('Equipment ID') ], [ 'last_up', _('Last up') ], [ 'last_down', _('Last down') ],
@@ -391,7 +391,8 @@ var PROFILES = {
 		[ 'pbs', _('Peak burst (bytes)') ],
 		[ 'gems', _('Other GEM ports: none, or T-CONT/VLAN/p-bits (hex)/Mbit/s[/CIR Mbit/s/CBS/PBS], comma separated') ] ] ],
 	service: [ _('Service profiles'), [ [ 'uni', _('UNI VLAN: tag (the ONU tags) or transparent (the subscriber tags)') ],
-		[ 'mac_limit', _('MAC addresses the ONU learns (0: no limit)') ] ] ]
+		[ 'mac_limit', _('MAC addresses the ONU learns (0: no limit)') ],
+		[ 'uni_mac_limit', _('MAC addresses each Ethernet UNI learns (0: no limit)') ] ] ]
 };
 
 function renderProfiles(kind, r) {
@@ -424,7 +425,7 @@ function editProfile(kind, p) {
 			var v = function(k) { var i = box.querySelector('[name="' + k + '"]'); return i ? i.value.trim() : ''; };
 			var n = function(k) { return v(k) === '' ? null : +v(k); };
 			callProfileSet(kind, +v('id'), v('name'), n('pbit'), n('us_mbps'), n('cir_mbps'), n('cbs'), n('pbs'),
-				v('uni') || null, n('mac_limit'), v('gems') || null).then(notify);
+				v('uni') || null, n('mac_limit'), n('uni_mac_limit'), v('gems') || null).then(notify);
 		} }, _('Save'))
 	]) ]);
 }

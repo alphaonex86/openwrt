@@ -122,6 +122,7 @@ struct gpon_olt_profile {
 	u32 us_pbs;
 	bool uni_transparent;		/* the UNIs pass the subscriber's own tags: no tagging row (service profile) */
 	u8 mac_limit;			/* ME 45 #9 MAC learning depth of the ONU's bridge, 0: no limit (service profile) */
+	u8 uni_mac_limit;		/* ME 47 #13 the same per Ethernet UNI bridge port (service profile) */
 	u8 ngem;			/* GEMs in gem[] (line profile) */
 	struct gpon_olt_gem gem[GPON_OLT_GEMS - 1];
 	char loid[25];

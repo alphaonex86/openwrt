@@ -271,14 +271,14 @@ olt_wifi_key() {
 }
 
 # Profiles, UCI config <kind>_profile '<prefix>_<id>': line (lp_: pbit, us_mbps, cir_mbps, cbs, pbs, gems) and service (sp_: uni,
-# mac_limit). Profile 1 of each
+# mac_limit, uni_mac_limit). Profile 1 of each
 # kind exists without a section; an option absent takes its default. ONUs and ports name theirs by option
 # <kind>_profile (absent: 1).
 # olt_profile_def <kind>: "<uci type> <section prefix> <kernel verb> <option>..."
 olt_profile_def() {
 	case "$1" in
 	line) echo "line_profile lp line pbit us_mbps cir_mbps cbs pbs gems" ;;
-	service) echo "service_profile sp service uni mac_limit" ;;
+	service) echo "service_profile sp service uni mac_limit uni_mac_limit" ;;
 	*) echo "'$1' is not a profile kind: line or service" >&2; return 1 ;;
 	esac
 }
@@ -293,8 +293,8 @@ olt_profile_check() {
 	us_mbps:*|cir_mbps:*) [ "$2" -le 1244 ] && return 0 ;;
 	cbs:*[!0-9]*|cbs:|pbs:*[!0-9]*|pbs:) ;;
 	cbs:*|pbs:*) [ "$2" -le 999999 ] && return 0 ;;
-	mac_limit:*[!0-9]*|mac_limit:) ;;
-	mac_limit:*) [ "$2" -le 255 ] && return 0 ;;
+	mac_limit:*[!0-9]*|mac_limit:|uni_mac_limit:*[!0-9]*|uni_mac_limit:) ;;
+	mac_limit:*|uni_mac_limit:*) [ "$2" -le 255 ] && return 0 ;;
 	esac
 	case "$1" in
 	pbit) echo "pbit: 0 to 7, not '$2'" >&2 ;;
@@ -303,6 +303,7 @@ olt_profile_check() {
 	cbs|pbs) echo "$1: a burst in bytes, 0 to 999999 (none without us_mbps), not '$2'" >&2 ;;
 	uni) echo "uni: tag (the ONU tags with its C-VLAN) or transparent (the subscriber tags), not '$2'" >&2 ;;
 	mac_limit) echo "mac_limit: 0 (no limit) to 255 MAC addresses the ONU learns, not '$2'" >&2 ;;
+	uni_mac_limit) echo "uni_mac_limit: 0 (no limit) to 255 MAC addresses each Ethernet UNI learns, not '$2'" >&2 ;;
 	gems) echo "gems: none, or <T-CONT 0..3>/<VLAN>/<p-bits hex>/<Mbit/s>[/<CIR Mbit/s>/<CBS>/<PBS>][,...] (the GEM ports beyond the service's), not '$2'" >&2 ;;
 	esac
 	return 1
@@ -355,7 +356,8 @@ olt_profile_template() {
 		echo "set us_cbs $5" 2>/dev/null > "$OLT_TABLE" && echo "set us_pbs $6" 2>/dev/null > "$OLT_TABLE" &&
 		echo "gems auto $7" 2>/dev/null > "$OLT_TABLE" ;;
 	service) [ "$2" = transparent ] && v=1 || v=0
-		echo "set uni_transparent $v" 2>/dev/null > "$OLT_TABLE" && echo "set mac_limit $3" 2>/dev/null > "$OLT_TABLE" ;;
+		echo "set uni_transparent $v" 2>/dev/null > "$OLT_TABLE" && echo "set mac_limit $3" 2>/dev/null > "$OLT_TABLE" &&
+		echo "set uni_mac_limit $4" 2>/dev/null > "$OLT_TABLE" ;;
 	esac || { echo "$1 profile: auto-add template refused by the PON MAC" >&2; return 1; }
 }
 

@@ -80,13 +80,18 @@ CHIDX=$(( 0x$(printf '%s' "$MAC" | tr -d ':' | tail -c 2) % 3 ))
 CHAN=$(echo 1 6 11 | cut -d' ' -f$((CHIDX + 1)))
 [ -n "$CHAN" ] || CHAN=1
 
+# The regulatory country the unit runs under (cfg80211.ieee80211_regdom on its kernel command line, set by the
+# lab's and a refurbished unit's build); none keeps OpenWrt's default.
+COUNTRY=$(cat /sys/module/cfg80211/parameters/ieee80211_regdom 2>/dev/null)
+case "$COUNTRY" in [A-Z][A-Z]) SET_COUNTRY="set wireless.radio0.country='$COUNTRY'" ;; *) SET_COUNTRY="" ;; esac
+
 uci -q batch <<EOF
 set wireless.radio0.channel='$CHAN'
 # WPA2-PSK for now. WPA2/WPA3-mixed (sae-mixed) needs 802.11w/PMF, which the rtl8192fe
 # AP driver does not yet support -- with sae-mixed a WPA3-first phone fails SAE and may
 # not fall back, giving zero association. WPA2-only is deterministic (all clients use the
 # WPA2 path). Re-enable sae-mixed once PMF is added to the driver.
-set wireless.radio0.country='BO'
+$SET_COUNTRY
 # Enable 802.11b/CCK legacy rates (1/2/5.5/11) so the beacon is a standard 2.4GHz
 # beacon transmitted at 1 Mbit CCK. Without this (OpenWrt default legacy_rates=0)
 # the AP is OFDM-only and beacons at 6 Mbit; some phones will NOT list a 2.4GHz AP

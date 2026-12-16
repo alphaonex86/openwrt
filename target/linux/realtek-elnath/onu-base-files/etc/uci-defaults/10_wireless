@@ -119,19 +119,14 @@ else
 	key=$(head -c 32 /dev/urandom | sha256sum | cut -c1-16)
 fi
 # ---------------------------------------------------------------------------
-# ★ REGULATORY DOMAIN = BO (Bolivia) -- operator directive 2026-07-26.
-# The units are deployed in Bolivia, so the regulatory domain is BOLIVIA, and
-# it deliberately OVERRIDES the value the board's own stock provisioning
-# carries (this board's config_hs.xml HW_WLAN0_COUNTRYSTR reads "US"): the
-# stock string reflects the vendor's build, not where the unit operates, and
-# transmitting on a channel/power the local regulator does not permit is not
-# something to inherit from a factory default.
-# Overridable per deployment: `uci set wireless.<radio>.country=XX`.
-# Still read the board value first, purely so it is logged and any future
-# deployment can flip WIFI_COUNTRY without editing this logic.
+# The regulatory country: the one the unit runs under (cfg80211.ieee80211_regdom on its
+# kernel command line, set by the lab's and a refurbished unit's build), else the board's
+# own provisioning (HW_WLAN0_COUNTRYSTR), else none: OpenWrt's default, where 5 GHz stays
+# no-IR until `uci set wireless.<radio>.country=XX`.
 board_country=$(echo "$country" | tr 'a-z' 'A-Z')
-country="BO"
-[ "${#country}" = "2" ] || country="BO"
+country=$(cat /sys/module/cfg80211/parameters/ieee80211_regdom 2>/dev/null)
+case "$country" in [A-Z][A-Z]) ;; *) country=$board_country ;; esac
+case "$country" in [A-Z][A-Z]) ;; *) country="" ;; esac
 
 # ---------------------------------------------------------------------------
 # ★ CHANNELS ARE DERIVED FROM THE BOARD'S OWN MAC -- never a compiled-in
@@ -141,10 +136,9 @@ country="BO"
 # ACS/DFS-driven auto-selection we trust yet.
 #
 # The derivation is deterministic (same board -> same channel across reboots,
-# so a client's saved network keeps working) and uses ONLY channels legal in
-# BO, which follows the FCC-style plan:
+# so a client's saved network keeps working):
 #   2.4 GHz -> the three NON-OVERLAPPING channels {1, 6, 11}  (2402-2482 @ 40)
-#   5 GHz   -> 149 ONLY. NOT derived, and that is a REGULATORY fact, not laziness.
+#   5 GHz   -> 36, OpenWrt's default, except where UNII-1 is not permitted (BO: 149).
 #
 # ★★ BO's actual kernel regulatory rules, read live off the board (2026-07-26):
 #       country BO: DFS-JP
@@ -164,7 +158,7 @@ mac_last=$(echo "$mac" | sed 's/.*\(..\)$/\1/')
 mac_n=$(printf '%d' "0x${mac_last:-0}" 2>/dev/null || echo 0)
 set -- 1 6 11
 eval "chan_2g=\${$(( mac_n % 3 + 1 ))}"
-chan_5g=149
+case "$country" in BO) chan_5g=149 ;; *) chan_5g=36 ;; esac
 
 # per-board vif MACs (see header); base comes from the same factory source
 base=$(echo "$mac" | sed 's/../&:/g;s/:$//')

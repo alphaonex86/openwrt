@@ -128,6 +128,11 @@ function ifadmin_rows(f, add) {
 
 const HSGQ = [1, 3, 6, 1, 4, 1, 50224, 3];
 const SYSINFO = { reset: 19, cpu: 20, memory: 21, save: 28 };	// sysInfo 50224.3.1.1.<n>.0
+// sysConfig 50224.3.1.7.<group>.<n>.0: the configuration transfer server, FTP (group 1: user, password, server, file,
+// action) and TFTP (group 2: server, file, action); an action SET 1 fetches the file and restores it, 2 sends a backup
+const SYSCONFIG = { '1.1': 'ftp_user', '1.2': 'ftp_password', '1.3': 'ftp_server', '1.4': 'ftp_file', '2.1': 'tftp_server',
+	'2.2': 'tftp_file' };
+const SYSCONFIG_ACTION = { '1.5': 'ftp', '2.3': 'tftp' };
 const ONU_INFO = [12, 2, 1], PORT_OPTICAL = [2, 4, 1], MAC_TABLE = [13, 1, 1], USER_TABLE = [1, 5, 1, 1];
 // gpononuInfoTable writable columns -> what a SET changes
 const ONU_SET = { '2': 'name', '3': 'state', '24': 'line_profile', '25': 'service_profile', '26': 'reset' };
@@ -158,6 +163,10 @@ function hsgq_rows(f, add) {
 	at([1, 1, SYSINFO.cpu, 0], 'integer', f.cpu);
 	at([1, 1, SYSINFO.memory, 0], 'integer', f.memory);
 	at([1, 1, SYSINFO.save, 0], 'integer', 0);
+	for (let k in SYSCONFIG)	// the password is write-only
+		at([1, 7, ...map(split(k, '.'), (x) => int(x)), 0], 'string', SYSCONFIG[k] == 'ftp_password' ? '' : f.sysconfig?.[SYSCONFIG[k]] ?? '');
+	for (let k in SYSCONFIG_ACTION)
+		at([1, 7, ...map(split(k, '.'), (x) => int(x)), 0], 'integer', 0);
 	for (let i = 0; i < length(f.users); i++)
 		at([...USER_TABLE, 2, i + 1], 'string', f.users[i]);
 	// state: inactive(0), active(1), disable(2); run state: initial(0), online(1), offline(2); auth: SN(0)
@@ -282,7 +291,26 @@ export function find(rows, cmd, oid) {
 	return null;
 }
 
-// an HSGQ SET -> {reboot} | {saved} | {ubus, args} to apply, or the pass_persist error word
+// a sysConfig SET -> {uci, value} | {transfer, dir}, or the pass_persist error word
+function sysconfig_set(f, sub, type, value) {
+	const k = sub[2] + '.' + sub[3];
+	if (SYSCONFIG[k])
+		return type != 'string' ? 'wrong-type' : length(value) > 127 ? 'wrong-length' : { uci: SYSCONFIG[k], value };
+	const proto = SYSCONFIG_ACTION[k];
+	if (!proto)
+		return 'not-writable';
+	if (type != 'integer')
+		return 'wrong-type';
+	const v = int(value);
+	if (v != 1 && v != 2)
+		return 'wrong-value';
+	const s = f.sysconfig ?? {};
+	if (!s[proto + '_server'] || (v == 1 && !s[proto + '_file']) || (proto == 'ftp' && !s.ftp_user))
+		return 'inconsistent-value';
+	return { transfer: proto, dir: v == 1 ? 'get' : 'put' };
+}
+
+// an HSGQ SET -> {reboot} | {saved} | {ubus, args} | a sysConfig request to apply, or the pass_persist error word
 function hsgq_set(f, a, type, value) {
 	const sub = slice(a, length(HSGQ));
 	if (oid_cmp(slice(a, 0, length(HSGQ)), HSGQ) != 0)
@@ -293,6 +321,8 @@ function hsgq_set(f, a, type, value) {
 		// saveConfigure: every write here is already committed to UCI (flash)
 		return sub[2] == SYSINFO.reset ? { reboot: true } : { saved: true };
 	}
+	if (length(sub) == 5 && sub[0] == 1 && sub[1] == 7 && sub[4] == 0)
+		return sysconfig_set(f, sub, type, value);
 	const what = length(sub) == 5 && oid_cmp(slice(sub, 0, 3), ONU_INFO) == 0 ? ONU_SET['' + sub[3]] : null;
 	if (!what)
 		return 'not-writable';

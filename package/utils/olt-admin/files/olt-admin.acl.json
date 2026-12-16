@@ -1,0 +1,11 @@
+{
+	"olt-admin": {
+		"description": "The OLT's management users, operation log and USB stick",
+		"read": {
+			"ubus": { "olt-admin": [ "users", "oplog", "usb" ] }
+		},
+		"write": {
+			"ubus": { "olt-admin": [ "user_set", "user_delete", "usb_backup", "usb_restore", "usb_upgrade" ] }
+		}
+	}
+}

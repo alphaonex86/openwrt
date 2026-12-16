@@ -25,7 +25,8 @@ define Package/olt-snmp/description
   ENTITY-MIB entPhysicalTable and the IF-MIB ifAdminStatus SET, read from
   the kernel bridge and netdevs and served through snmpd pass_persist; the
   HSGQ private MIB (ONU, optics, MAC, users, system) from ubus olt, and the
-  olt-alarms events as HSGQ traps to the snmpd sinks.
+  olt-alarms events as HSGQ traps to the snmpd sinks; the sysConfig
+  configuration backup and restore over FTP or TFTP.
 endef
 
 define Build/Compile
@@ -35,6 +36,7 @@ define Package/olt-snmp/install
 	$(INSTALL_DIR) $(1)/usr/share/ucode $(1)/usr/libexec $(1)/etc/uci-defaults
 	$(INSTALL_DATA) ./files/olt_snmp.uc $(1)/usr/share/ucode/olt_snmp.uc
 	$(INSTALL_BIN) ./files/olt-snmp $(1)/usr/libexec/olt-snmp
+	$(INSTALL_BIN) ./files/olt-config-transfer $(1)/usr/libexec/olt-config-transfer
 	$(INSTALL_BIN) ./files/olt-snmp.defaults $(1)/etc/uci-defaults/90-olt-snmp
 endef
 

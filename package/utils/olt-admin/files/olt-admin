@@ -1,0 +1,240 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# ubus olt-admin: the OLT's management accounts, operation log and USB stick (stock web user management, op_log,
+# USB backup/restore/upgrade), on OpenWrt's own pieces: rpcd login sections (LuCI's logins and their ACLs),
+# uhttpd -m (the password hash), sysupgrade (backup, restore, flash). Model: docs/reference/network/OLT-MANAGEMENT.md.
+. /usr/share/libubox/jshn.sh
+. /lib/functions/olt_oplog.sh
+
+USB_MNT=${OLT_USB_MNT:-/tmp/usb}
+SYS_BLOCK=${OLT_SYS_BLOCK:-/sys/block}
+
+# level -> the rpcd ACL groups it reads and writes (stock levels: admin, operator, guest)
+level_acl() {
+	case "$1" in
+	admin) echo "* *" ;;
+	operator) echo "* luci-app-olt" ;;
+	guest) echo "* -" ;;
+	*) return 1 ;;
+	esac
+}
+
+login_section() {
+	local s
+	for s in $(uci -q show rpcd | sed -n "s/^rpcd\.\([^.=]*\)=login$/\1/p"); do
+		[ "$(uci -q get "rpcd.$s.username")" = "$1" ] && echo "$s" && return 0
+	done
+	return 1
+}
+
+level_of() {
+	local w
+	w=$(uci -q get "rpcd.$1.write")
+	case "$w" in
+	"*") echo admin ;;
+	"") echo guest ;;
+	*) echo operator ;;
+	esac
+}
+
+admins() {
+	local s n=0
+	for s in $(uci -q show rpcd | sed -n "s/^rpcd\.\([^.=]*\)=login$/\1/p"); do
+		[ "$(level_of "$s")" = admin ] && n=$((n + 1))
+	done
+	echo $n
+}
+
+error() {
+	json_init
+	json_add_string error "$*"
+	json_dump
+	exit 0
+}
+
+user_set() {
+	local name password level s acl rd wr hash
+	json_get_var name name
+	json_get_var password password
+	json_get_var level level
+	case "$name" in ""|*[!A-Za-z0-9._@-]*) error "user '$name': letters, digits, . _ @ - only" ;; esac
+	s=$(login_section "$name")
+	[ -n "$s" ] || [ -n "$password" ] || error "a new user needs a password"
+	level=${level:-$([ -n "$s" ] && level_of "$s" || echo guest)}
+	acl=$(level_acl "$level") || error "level '$level': admin, operator or guest"
+	[ -n "$s" ] && [ "$(level_of "$s")" = admin ] && [ "$level" != admin ] && [ "$(admins)" -le 1 ] &&
+		error "'$name' is the last admin"
+	if [ -n "$password" ]; then
+		hash=$(uhttpd -m "$password") && [ -n "$hash" ] || error "cannot hash the password (uhttpd -m)"
+	fi
+	rd=${acl% *} wr=${acl#* }
+	if [ -z "$s" ]; then
+		s=$(uci add rpcd login) || error "cannot add a login to /etc/config/rpcd"
+		uci set "rpcd.$s.username=$name" || error "cannot set the user name"
+	fi
+	[ -z "$hash" ] || uci set "rpcd.$s.password=$hash" || error "cannot set the password"
+	uci -q delete "rpcd.$s.read"
+	uci -q delete "rpcd.$s.write"
+	uci add_list "rpcd.$s.read=$rd" || error "cannot set the read ACL"
+	[ "$wr" = - ] || uci add_list "rpcd.$s.write=$wr" || error "cannot set the write ACL"
+	uci commit rpcd || error "cannot save /etc/config/rpcd"
+	json_init
+	json_add_boolean ok 1
+	json_dump
+}
+
+user_delete() {
+	local name s
+	json_get_var name name
+	s=$(login_section "$name") || error "no user '$name'"
+	[ "$(level_of "$s")" = admin ] && [ "$(admins)" -le 1 ] && error "'$name' is the last admin"
+	uci delete "rpcd.$s" && uci commit rpcd || error "cannot save /etc/config/rpcd"
+	json_init
+	json_add_boolean ok 1
+	json_dump
+}
+
+users() {
+	local s
+	json_init
+	json_add_array users
+	for s in $(uci -q show rpcd | sed -n "s/^rpcd\.\([^.=]*\)=login$/\1/p"); do
+		json_add_object
+		json_add_string name "$(uci -q get "rpcd.$s.username")"
+		json_add_string level "$(level_of "$s")"
+		json_close_object
+	done
+	json_close_array
+	json_dump
+}
+
+oplog() {
+	local t user source action
+	json_init
+	json_add_array oplog
+	[ -r "$OLT_OPLOG" ] && while read -r t user source action; do
+		json_add_object
+		json_add_int time "$t"
+		json_add_string user "$user"
+		json_add_string source "$source"
+		json_add_string action "$action"
+		json_close_object
+	done < "$OLT_OPLOG"
+	json_close_array
+	json_dump
+}
+
+# dev = the first partition of the first USB disk (or the whole disk), mounted at USB_MNT; the caller unmounts
+usb_mount() {
+	local d p
+	dev=
+	for d in "$SYS_BLOCK"/sd*; do
+		[ -e "$d" ] || continue
+		readlink -f "$d" | grep -q /usb || continue
+		dev=/dev/${d##*/}
+		for p in "$d"/${d##*/}[0-9]*; do [ -e "$p" ] && dev=/dev/${p##*/} && break; done
+		break
+	done
+	[ -n "$dev" ] || error "no USB stick"
+	mkdir -p "$USB_MNT" && mount "$dev" "$USB_MNT" || error "cannot mount $dev on $USB_MNT"
+}
+
+usb_umount() {
+	sync
+	umount "$USB_MNT" || logger -t olt-admin -p daemon.err "cannot unmount $USB_MNT"
+}
+
+usb_status() {
+	local f
+	usb_mount
+	json_init
+	json_add_string device "$dev"
+	json_add_array files
+	for f in "$USB_MNT"/*; do
+		[ -f "$f" ] || continue
+		json_add_object
+		json_add_string name "${f##*/}"
+		json_add_int size "$(wc -c < "$f")"
+		json_close_object
+	done
+	json_close_array
+	usb_umount
+	json_dump
+}
+
+# file names on the stick: one path component, no hidden file
+stick_file() {
+	case "$1" in ""|.*|*/*) error "file '$1': a name on the stick" ;; esac
+}
+
+usb_backup() {
+	local name
+	usb_mount
+	name=$(uci -q get system.@system[0].hostname || echo OpenWrt)_config.tar.gz
+	if ! sysupgrade -b "$USB_MNT/$name" >/dev/null 2>&1; then
+		usb_umount
+		error "sysupgrade -b $USB_MNT/$name failed"
+	fi
+	usb_umount
+	json_init
+	json_add_string file "$name"
+	json_dump
+}
+
+usb_restore() {
+	local file
+	json_get_var file file
+	stick_file "$file"
+	usb_mount
+	if ! sysupgrade -r "$USB_MNT/$file" >/dev/null 2>&1; then
+		usb_umount
+		error "sysupgrade -r $file failed"
+	fi
+	usb_umount
+	json_init
+	json_add_boolean ok 1
+	json_add_string note "restored: reboot to apply"
+	json_dump
+}
+
+usb_upgrade() {
+	local file img=/tmp/olt-usb-upgrade.bin
+	json_get_var file file
+	stick_file "$file"
+	usb_mount
+	cp "$USB_MNT/$file" "$img"
+	local copied=$?
+	usb_umount
+	[ "$copied" = 0 ] || error "cannot copy $file from the stick"
+	sysupgrade -T "$img" >/dev/null 2>&1 || { rm -f "$img"; error "$file is not an image for this OLT"; }
+	json_init
+	json_add_boolean ok 1
+	json_dump
+	# the reply leaves first: sysupgrade reboots
+	( sleep 2; sysupgrade "$img" ) >/dev/null 2>&1 &
+}
+
+case "$1" in
+list)
+	echo '{ "users": {}, "user_set": { "name": "", "password": "", "level": "" }, "user_delete": { "name": "" },' \
+		'"oplog": {}, "usb": {}, "usb_backup": {}, "usb_restore": { "file": "" }, "usb_upgrade": { "file": "" } }'
+	;;
+call)
+	read -r input
+	json_load "$input"
+	case "$2" in
+	user_set|user_delete|usb_backup|usb_restore|usb_upgrade) olt_oplog_call "$2" "$input" ;;
+	esac
+	case "$2" in
+	users) users ;;
+	user_set) user_set ;;
+	user_delete) user_delete ;;
+	oplog) oplog ;;
+	usb) usb_status ;;
+	usb_backup) usb_backup ;;
+	usb_restore) usb_restore ;;
+	usb_upgrade) usb_upgrade ;;
+	*) error "no method $2" ;;
+	esac
+	;;
+esac

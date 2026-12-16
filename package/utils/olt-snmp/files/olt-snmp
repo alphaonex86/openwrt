@@ -171,6 +171,7 @@ function read_hsgq() {
 		users: read_users(),
 		cpu: read_cpu(),
 		memory: read_memory(),
+		sysconfig: cursor().get_all('olt', 'sysconfig'),
 	};
 }
 
@@ -183,10 +184,28 @@ function read_facts() {
 	return f;
 }
 
-// an HSGQ SET: the ubus olt call, a reboot, or nothing to do (saveConfigure: UCI is already on flash)
+// an HSGQ SET: the ubus olt call, a reboot, a sysConfig value or transfer, or nothing to do (saveConfigure: UCI is
+// already on flash)
 function apply_hsgq(req) {
 	if (req.saved)
 		return true;
+	if (req.uci) {
+		const c = cursor();
+		if (!c.get('olt', 'sysconfig'))
+			c.set('olt', 'sysconfig', 'sysconfig');
+		if (!c.set('olt', 'sysconfig', req.uci, req.value) || !c.commit('olt')) {
+			warn(`olt-snmp: sysConfig ${req.uci}: ${c.error()}\n`);
+			return false;
+		}
+		return true;
+	}
+	if (req.transfer) {
+		// the transfer outlives the SET's reply: it logs its own outcome
+		const rc = system(`/usr/libexec/olt-config-transfer ${req.transfer} ${req.dir} </dev/null >/dev/null 2>&1 &`);
+		if (rc != 0)
+			warn(`olt-snmp: olt-config-transfer ${req.transfer} ${req.dir}: exit ${rc}\n`);
+		return rc == 0;
+	}
 	if (req.reboot) {
 		bus ??= ubus.connect();
 		bus?.call('system', 'reboot', {});

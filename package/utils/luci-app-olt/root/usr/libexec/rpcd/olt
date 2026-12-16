@@ -35,7 +35,7 @@ onu_fields() {
 			;;
 		online) json_add_boolean online "$value" ;;
 		tx|rx) json_add_int "omci_$key" "$value" ;;
-		gem|alloc|vlan|ups|losses|rtd|eqd|distance_m|pbit|us_mbps|mac_limit) json_add_int "$key" "$value" ;;
+		gem|alloc|vlan|ups|losses|rtd|eqd|distance_m|pbit|us_mbps|us_cir_mbps|us_cbs|us_pbs|mac_limit) json_add_int "$key" "$value" ;;
 		up_s)
 			json_add_int uptime_s "$value"
 			[ "$value" -gt 0 ] && json_add_int last_up $((now - value))
@@ -82,11 +82,12 @@ onu_ports() {
 	json_close_array
 }
 
-# the line profile's GEM ports beyond the service's ("gem <onu> <gem> alloc <a> tcont <t> vlan <v> pbits <hex> us_mbps <m>")
+# the line profile's GEM ports beyond the service's
+# ("gem <onu> <gem> alloc <a> tcont <t> vlan <v> pbits <hex> us_mbps <m> us_cir_mbps <c> us_cbs <b> us_pbs <b>")
 onu_gems() {
-	local tag onu gem k1 alloc k2 tcont k3 vlan k4 pbits k5 mbps
+	local tag onu gem k1 alloc k2 tcont k3 vlan k4 pbits k5 mbps k6 cir k7 cbs k8 pbs rest
 	json_add_array gems
-	while read -r tag onu gem k1 alloc k2 tcont k3 vlan k4 pbits k5 mbps; do
+	while read -r tag onu gem k1 alloc k2 tcont k3 vlan k4 pbits k5 mbps k6 cir k7 cbs k8 pbs rest; do
 		[ "$tag $onu" = "gem $1" ] || continue
 		json_add_object
 		json_add_int gem "$gem"
@@ -95,6 +96,9 @@ onu_gems() {
 		json_add_int vlan "$vlan"
 		json_add_string pbits "$pbits"
 		json_add_int us_mbps "$mbps"
+		json_add_int us_cir_mbps "$cir"
+		json_add_int us_cbs "$cbs"
+		json_add_int us_pbs "$pbs"
 		json_close_object
 	done < "$TABLE"
 	json_close_array
@@ -376,7 +380,7 @@ list)
 		'"onu_add": { "port": "", "sn": "", "vlan": 0, "name": "", "nap": "", "line_profile": 1, "service_profile": 1 },' \
 		'"onu_set": { "port": "", "sn": "", "vlan": 0, "name": "", "nap": "", "line_profile": 1, "service_profile": 1 },' \
 		'"onu_delete": { "port": "", "sn": "" }, "profiles": { "kind": "" },' \
-		'"profile_set": { "kind": "", "id": 1, "name": "", "pbit": 0, "us_mbps": 0, "uni": "", "mac_limit": 0, "gems": "" },' \
+		'"profile_set": { "kind": "", "id": 1, "name": "", "pbit": 0, "us_mbps": 0, "cir_mbps": 0, "cbs": 0, "pbs": 0, "uni": "", "mac_limit": 0, "gems": "" },' \
 		'"profile_delete": { "kind": "", "id": 1 },' \
 		'"onu_wifi_set": { "port": "", "sn": "", "band": 0, "ssid": "", "key": "", "enabled": true },' \
 		'"onu_reboot": { "port": "", "sn": "" }, "onu_activate": { "port": "", "sn": "", "active": true },' \

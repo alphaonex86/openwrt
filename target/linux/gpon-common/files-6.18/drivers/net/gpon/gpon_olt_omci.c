@@ -511,7 +511,7 @@ struct olt_plan {
 		u16 alloc;
 		u16 vlan;
 		u8 pbits;
-		u32 pir;
+		u32 cir, pir, cbs, pbs;	/* its ME 280, none when pir is 0 */
 	} g[GPON_OLT_GEMS];
 	u8 n;
 	u8 group[GPON_OLT_GEMS];	/* GEM i's VLAN group */
@@ -532,7 +532,10 @@ static void plan_of(const struct gpon_olt_profile *p, struct olt_plan *pl)
 	pl->g[0].alloc = p->alloc_id;
 	pl->g[0].vlan = p->vlan;
 	pl->g[0].pbits = 0xff;
+	pl->g[0].cir = p->us_cir;
 	pl->g[0].pir = p->us_pir;
+	pl->g[0].cbs = p->us_cbs;
+	pl->g[0].pbs = p->us_pbs;
 	for (i = 0; i < n; i++) {
 		struct olt_gem *g = &pl->g[i + 1];
 
@@ -540,7 +543,10 @@ static void plan_of(const struct gpon_olt_profile *p, struct olt_plan *pl)
 		g->alloc = p->gem[i].alloc_id;
 		g->vlan = p->gem[i].vlan;
 		g->pbits = p->gem[i].pbits;
+		g->cir = p->gem[i].us_cir;
 		g->pir = p->gem[i].us_pir;
+		g->cbs = p->gem[i].us_cbs;
+		g->pbs = p->gem[i].us_pbs;
 		if (g->vlan == p->vlan)
 			pl->g[0].pbits &= (u8)~g->pbits;	/* the service GEM keeps what the others leave */
 	}
@@ -603,6 +609,8 @@ const char *gpon_olt_gems_check(const struct gpon_olt_profile *p)
 			return "a VLAN out of 0..4094";
 		if (!pl.g[i].pbits)
 			return i ? "a GEM port with no p-bit" : "the service GEM keeps no p-bit";
+		if (pl.g[i].cir > pl.g[i].pir || (!pl.g[i].pir && (pl.g[i].cbs || pl.g[i].pbs)))
+			return "a committed rate above the peak rate, or a burst with no peak rate";
 		if (pl.ngroup > 1 && !pl.g[i].vlan)
 			return "VLAN 0 (every VLAN) with other VLANs";
 		for (j = 0; j < i; j++) {
@@ -827,8 +835,10 @@ static void plan_service(struct gpon_olt_omci *o)
 
 		if (g->pir) {
 			s = create(o, OMCI_ME_GEM_TRAFFIC_DESC, (u16)(OLT_TD + i), 0);
-			put_num(s, 1, 0);
+			put_num(s, 1, g->cir);
 			put_num(s, 2, g->pir);
+			put_num(s, 3, g->cbs);
+			put_num(s, 4, g->pbs);
 		}
 		s = create(o, OMCI_ME_GEM_CTP, (u16)(OLT_CTP + i), 0);
 		put_num(s, 1, g->gem);

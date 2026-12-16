@@ -104,6 +104,9 @@ struct gpon_olt_gem {
 	u16 vlan;
 	u8 pbits;
 	u32 us_pir;		/* bytes/s on its own ME 280; 0: none */
+	u32 us_cir;		/* the same ME 280's committed rate (bytes/s, <= us_pir) and bursts (bytes) */
+	u32 us_cbs;
+	u32 us_pbs;
 };
 
 struct gpon_olt_profile {
@@ -114,6 +117,9 @@ struct gpon_olt_profile {
 	u8 pbit;
 	u16 gem_payload;
 	u32 us_pir;			/* bytes/s on an ME 280 named by ME 268 #5; 0: none */
+	u32 us_cir;			/* that ME 280's committed rate (bytes/s, <= us_pir) and bursts (bytes) */
+	u32 us_cbs;
+	u32 us_pbs;
 	bool uni_transparent;		/* the UNIs pass the subscriber's own tags: no tagging row (service profile) */
 	u8 mac_limit;			/* ME 45 #9 MAC learning depth of the ONU's bridge, 0: no limit (service profile) */
 	u8 ngem;			/* GEMs in gem[] (line profile) */

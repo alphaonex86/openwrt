@@ -75,6 +75,8 @@ start_service() {
 	local enabled url user pass iface agent dev dns live model=/etc/cwmp/model.tsv names=/etc/cwmp/inform-names.txt
 
 	config_load cwmp
+	config_get_bool enabled tr tr069 1
+	[ "$enabled" = 1 ] || { logger -t onu-cwmp "TR-069 is off in this image (cwmp.tr.tr069)"; return 0; }
 	config_get_bool enabled acs enabled 0
 	[ "$enabled" = 1 ] || return 0
 	config_get url acs url
@@ -85,6 +87,8 @@ start_service() {
 	. /lib/functions/network.sh
 	network_get_device dev "$iface" || { logger -t onu-cwmp "interface $iface is not up: started when it is"; return 0; }
 	if [ ! -s "$model" ]; then
+		config_get_bool enabled tr tr098 1
+		[ "$enabled" = 1 ] || { logger -t onu-cwmp "no ISP data model and TR-098 is off (cwmp.tr.tr098)"; return 1; }
 		model=$RUN/model.tsv names=$RUN/inform-names.txt live=-l
 		mkdir -p "$RUN" && native_model "$dev" "$model" "$names" ||
 			{ logger -t onu-cwmp "the native data model could not be written to $RUN"; return 1; }

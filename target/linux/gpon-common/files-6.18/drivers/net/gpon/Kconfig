@@ -111,6 +111,10 @@ config OLT_ZTE
 	  vmlinux on the X100DG (MIPS); 4096 B on the X400AXF (aarch64),
 	  exactly one page, so there the alignment quantum is what shows.
 
+	  TR-*: TR-069 TR-098 TR-181 TR-142
+	  (the ACS it provisions over ME 340; which data model that ACS reads
+	  is not captured yet, so both are kept)
+
 config OLT_HSGQ
 	bool "Serve HSGQ OLTs"
 	depends on GPON_CORE
@@ -127,6 +131,8 @@ config OLT_HSGQ
 	  writes reaches the wireless config (/proc/gpon_wifi, gpon-wifi).
 	  Off, all are unknown vendor classes again.
 
+	  TR-*: none
+
 config OLT_VSOL
 	bool "Serve VSOL OLTs"
 	depends on GPON_CORE
@@ -138,6 +144,8 @@ config OLT_VSOL
 	  constants, uploaded by every board; nothing an OLT writes is held.
 	  Off, they are unknown classes.
 
+	  TR-*: none
+
 config OLT_CTC
 	def_bool OLT_ZTE || OLT_HSGQ
 	help
@@ -146,6 +154,8 @@ config OLT_CTC
 	  authentication, Set by the Entel and AXS ZTE OLTs). A group: its
 	  selection is the list above, written once; an ME several OLTs share
 	  is gated on one such group, never copied per OLT (me_find.py).
+
+	  TR-*: none
 
 config OLT_HUAWEI
 	bool "Serve Huawei OLTs"
@@ -160,6 +170,8 @@ config OLT_HUAWEI
 	  (proprietary capability), placed by their stock plugin names; no
 	  Huawei OLT has been captured yet.
 
+	  TR-*: none
+
 config OLT_FIBERHOME
 	bool "Serve FiberHome OLTs"
 	depends on GPON_CORE
@@ -167,6 +179,8 @@ config OLT_FIBERHOME
 	help
 	  FiberHome's vendor ME 65363 (ONU), placed by its stock plugin name;
 	  no FiberHome OLT has been captured yet.
+
+	  TR-*: none
 
 config GPON_FLOW_OFFLOAD
 	bool

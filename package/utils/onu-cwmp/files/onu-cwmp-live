@@ -5,15 +5,17 @@
 # Hosts.Host.N: every LAN host, from the DHCP leases and the LAN's ARP table. Beside them the TR-181 Device.WiFi rows
 # TR-098 lacks: Radio.R, every radio with its bands, and AccessPoint.N (the N-th wifi-iface) with its SSID.N (interface)
 # on its Radio.R (channel, standards, noise)
-# and each client's signal, last rates and standard.
+# and each client's signal, last rates and standard. Each model only when on (cwmp.tr.tr098, cwmp.tr.tr181).
 L=InternetGatewayDevice.LANDevice.1
 P=$L.WLANConfiguration
 W=Device.WiFi
+t98=$([ "$(uci -q get cwmp.tr.tr098)" = 0 ] || echo 1)
+t181=$([ "$(uci -q get cwmp.tr.tr181)" = 0 ] || echo 1)
 status=$(ubus call network.wireless status) || { logger -t onu-cwmp-live "netifd gave no wireless status"; exit 1; }
-printf 'Device.\t0\n%s.\t0\n%s.Radio.\t0\n%s.SSID.\t0\n%s.AccessPoint.\t0\n' $W $W $W $W
+[ -z "$t181" ] || printf 'Device.\t0\n%s.\t0\n%s.Radio.\t0\n%s.SSID.\t0\n%s.AccessPoint.\t0\n' $W $W $W $W
 radios=$(iw phy | awk '$1 == "Wiphy" { print $2 }')
 r=0
-for phy in $radios; do
+[ -z "$t181" ] || for phy in $radios; do
 	r=$((r + 1))
 	bands=$(iw phy "$phy" info | awk '/^[ \t]*\* [0-9.]+ MHz/ { f = $2 + 0; b[f < 3000 ? "2.4GHz" : f < 5925 ? "5GHz" : "6GHz"] = 1 }
 		END { for (x in b) s = s "," x; sub(/^,/, "", s); print s }')
@@ -30,7 +32,7 @@ while sec=$(uci -X -q show "wireless.@wifi-iface[$i]" | sed -n '1s/^wireless\.\(
 	phy=$(echo "$info" | awk '$1 == "wiphy" { print "phy" $2 }')
 	mhz=$(echo "$info" | sed -n 's/^[ \t]*channel [0-9]* (\([0-9]*\) MHz).*/\1/p')
 	r=$(echo "$radios" | awk -v phy="$phy" 'phy != "" && $1 == phy { n = NR } END { print n + 0 }')
-	if [ "$r" != 0 ] && ! echo " $seen " | grep -q " $phy "; then
+	if [ -n "$t181" ] && [ "$r" != 0 ] && ! echo " $seen " | grep -q " $phy "; then
 		seen="$seen $phy"
 		chan=$(echo "$info" | awk '$1 == "channel" { print $2 }')
 		noise=$(iw dev "$dev" survey dump | awk '/frequency:/ { use = /in use/ } use && $1 == "noise:" { print $2; exit }')
@@ -48,12 +50,12 @@ while sec=$(uci -X -q show "wireless.@wifi-iface[$i]" | sed -n '1s/^wireless\.\(
 		printf '%s.Radio.%d.OperatingStandards\t0\txsd:string\t%s\n' $W "$r" "$std"
 		[ -z "$noise" ] || printf '%s.Radio.%d.Stats.\t0\n%s.Radio.%d.Stats.Noise\t0\txsd:int\t%s\n' $W "$r" $W "$r" "$noise"
 	fi
-	if [ -n "$dev" ]; then
+	if [ -n "$t181" ] && [ -n "$dev" ]; then
 		printf '%s.SSID.%d.\t0\n%s.SSID.%d.Name\t0\txsd:string\t%s\n' $W $i $W $i "$dev"
 		[ "$r" = 0 ] || printf '%s.SSID.%d.LowerLayers\t0\txsd:string\t%s.Radio.%d\n' $W $i $W "$r"
 		printf '%s.AccessPoint.%d.\t0\n%s.AccessPoint.%d.SSIDReference\t0\txsd:string\t%s.SSID.%d\n' $W $i $W $i $W $i
 	fi
-	echo "$dump" | awk -v p="$P.$i" -v q="$W.AccessPoint.$i" -v mhz="$mhz" '
+	echo "$dump" | awk -v p="$P.$i" -v q="$W.AccessPoint.$i" -v mhz="$mhz" -v t98="$t98" -v t181="$t181" '
 		function kbps(l) { return int(l * 1000 + 0.5) }
 		function standard(l) {    # the mode of the link (HT 4, VHT 5, HE 6, EHT 7) as TR-181 names it; legacy by band
 			if (l ~ /EHT-MCS/) return "be"; if (l ~ /HE-MCS/) return "ax"; if (l ~ /VHT-MCS/) return "ac"
@@ -66,13 +68,16 @@ while sec=$(uci -X -q show "wireless.@wifi-iface[$i]" | sed -n '1s/^wireless\.\(
 		/^[ \t]*tx bitrate:/ { sub(/^[ \t]*tx bitrate:[ \t]*/, ""); tx[n] = $0 }
 		/^[ \t]*rx bitrate:/ { sub(/^[ \t]*rx bitrate:[ \t]*/, ""); rx[n] = $0 }
 		END {
-			printf "%s.AssociatedDevice.\t0\n", q
-			printf "%s.TotalAssociations\t0\txsd:unsignedInt\t%d\n%s.AssociatedDevice.\t0\n", p, n, p
+			if (t181) printf "%s.AssociatedDevice.\t0\n", q
+			if (t98) printf "%s.TotalAssociations\t0\txsd:unsignedInt\t%d\n%s.AssociatedDevice.\t0\n", p, n, p
 			for (k = 1; k <= n; k++) {
 				d = p ".AssociatedDevice." k "."
-				printf "%s\t0\n%sAssociatedDeviceMACAddress\t0\txsd:string\t%s\n", d, d, mac[k]
-				printf "%sAssociatedDeviceIPAddress\t0\txsd:string\t%s\n", d, ip[mac[k]]
-				printf "%sAssociatedDeviceAuthenticationState\t0\txsd:boolean\t%d\n", d, auth[k]
+				if (t98) {
+					printf "%s\t0\n%sAssociatedDeviceMACAddress\t0\txsd:string\t%s\n", d, d, mac[k]
+					printf "%sAssociatedDeviceIPAddress\t0\txsd:string\t%s\n", d, ip[mac[k]]
+					printf "%sAssociatedDeviceAuthenticationState\t0\txsd:boolean\t%d\n", d, auth[k]
+				}
+				if (!t181) continue
 				d = q ".AssociatedDevice." k "."
 				printf "%s\t0\n%sMACAddress\t0\txsd:string\t%s\n", d, d, mac[k]
 				if (sig[k] != "") printf "%sSignalStrength\t0\txsd:int\t%d\n", d, sig[k]
@@ -82,6 +87,7 @@ while sec=$(uci -X -q show "wireless.@wifi-iface[$i]" | sed -n '1s/^wireless\.\(
 			}
 		}'
 done
+[ -n "$t98" ] || exit 0
 lan=$(ubus call network.interface.lan status | jsonfilter -e '@.l3_device')
 [ -n "$lan" ] || logger -t onu-cwmp-live "netifd gave no LAN device: Hosts from the leases only"
 leases=$(uci -q get dhcp.@dnsmasq[0].leasefile || echo /tmp/dhcp.leases)

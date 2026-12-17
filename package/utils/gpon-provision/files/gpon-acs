@@ -11,6 +11,7 @@ refused=$(get refused)
 [ -n "$refused" ] && once refused "a value the OLT provisioned was refused: $refused"
 url=$(get url)
 [ "$(get admin)" = 0 ] && [ -n "$url" ] || exit 0
+[ "$(uci -q get cwmp.tr.tr142)" != 0 ] || { once tr142 "the OLT provisioned the ACS $url and TR-142 is off in this image (cwmp.tr.tr142)"; exit 0; }
 [ -x /etc/init.d/onu-cwmp ] || { once cpe "the OLT provisioned the ACS $url and this image has no TR-069 CPE (onu-cwmp)"; exit 0; }
 set -- $(gpon-wan-discover --mgmt)
 iface=$(uci -q show network | tr -d "'" | awk -F= -v ip="${2%/*}" '$1 ~ /^network\.[^.]+\.ipaddr$/ {

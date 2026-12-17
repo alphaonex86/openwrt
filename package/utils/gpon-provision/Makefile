@@ -16,7 +16,14 @@ define Package/gpon-provision
   SECTION:=utils
   CATEGORY:=Utilities
   TITLE:=Per-board GPON ONU provisioning (MAC/SN from factory partition)
-  DEPENDS:=+zlib +PACKAGE_ppp:pppoe-discovery +onu-cwmp
+  DEPENDS:=+zlib +PACKAGE_ppp:pppoe-discovery +GPON_PROVISION_TR142:onu-cwmp
+endef
+
+define Package/gpon-provision/config
+config GPON_PROVISION_TR142
+	bool "TR-142: the ACS the OLT provisions over OMCI (G.988 ME 340) handed to the TR-069 CPE"
+	depends on PACKAGE_gpon-provision
+	default y
 endef
 
 define Package/gpon-provision/description
@@ -45,7 +52,7 @@ define Package/gpon-provision/install
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/gpon-capture $(1)/usr/sbin/gpon-capture
 	$(INSTALL_BIN) ./files/gpon-omci-view $(1)/usr/sbin/gpon-omci-view
 	$(INSTALL_BIN) ./files/gpon-wan-discover $(1)/usr/sbin/gpon-wan-discover
-	$(INSTALL_BIN) ./files/gpon-acs $(1)/usr/sbin/gpon-acs
+	$(if $(CONFIG_GPON_PROVISION_TR142),$(INSTALL_BIN) ./files/gpon-acs $(1)/usr/sbin/gpon-acs)
 	$(INSTALL_BIN) ./files/gpon-wifi $(1)/usr/sbin/gpon-wifi
 	$(INSTALL_BIN) ./files/gpon-reset $(1)/usr/sbin/gpon-reset
 	$(INSTALL_BIN) ./files/gpon-ppp $(1)/usr/sbin/gpon-ppp

@@ -4,6 +4,7 @@
 # one over OMCI (gpon-acs), which rules. An unchanged offer rewrites nothing: what the ACS set since stays.
 case "$1" in bound|renew) ;; *) exit 0 ;; esac
 [ -n "$opt43" ] || exit 0
+[ "$(uci -q get cwmp.tr.tr069)" != 0 ] || exit 0
 
 # Sub-option $1 of option 43 (udhcpc hands it as hex), as text.
 opt43_sub() {

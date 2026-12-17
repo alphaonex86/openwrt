@@ -16,6 +16,31 @@ onu_volume() {
 	nand_find_volume "$(nand_find_ubi "$CI_UBIPART")" "$1"
 }
 
+# The overlay volume fstools mounts. The vendor's UBI has none: it is made once in its free space, at
+# our first boot (lib/preinit/75_onu_rootfs_data) or before a sysupgrade, at the board's declared size.
+onu_rootfs_data_size() {
+	case "$(board_name)" in
+	hsgq,g01) echo 16MiB ;;
+	esac
+}
+
+onu_rootfs_data_ensure() {
+	local size=$(onu_rootfs_data_size) ubi vol
+
+	[ -n "$size" ] && [ -z "$(onu_volume rootfs_data)" ] || return 0
+	ubi=$(nand_find_ubi "$CI_UBIPART")
+	[ -n "$ubi" ] || { echo "No $CI_UBIPART UBI: no rootfs_data volume made."; return 1; }
+	ubimkvol "/dev/$ubi" -N rootfs_data -s "$size" >/dev/null || {
+		echo "Could not make the $size rootfs_data volume in $CI_UBIPART."
+		return 1
+	}
+	# preinit has no device manager: the node fstools mounts is made here
+	vol=$(onu_volume rootfs_data)
+	ubi_mknod "/sys/class/ubi/$vol" 2>/dev/null
+	[ -c "/dev/$vol" ] || { echo "Made rootfs_data, but no /dev/$vol node."; return 1; }
+	echo "Made the $size rootfs_data volume in $CI_UBIPART."
+}
+
 onu_bank() {
 	case " $(cat /proc/cmdline) " in
 	*" root=31:8 "*) echo 0 ;;
@@ -57,8 +82,8 @@ platform_check_image() {
 			return 1
 		}
 	done
-	[ -n "$(onu_volume rootfs_data)" ] || {
-		echo "This ONU's UBI has no rootfs_data volume: the configuration could not be kept."
+	[ -n "$(onu_volume rootfs_data)" ] || [ -n "$(onu_rootfs_data_size)" ] || {
+		echo "This ONU's UBI has no rootfs_data volume nor a declared size: the configuration could not be kept."
 		return 1
 	}
 	return 0
@@ -68,6 +93,7 @@ platform_do_upgrade() {
 	local member vol bank=$(onu_bank)
 
 	sync
+	onu_rootfs_data_ensure || return 1
 	for member in ubi_k$bank:kernel ubi_r$bank:root; do
 		vol=$(onu_volume "${member%%:*}")
 		tar xf "$1" "$(onu_member "$1" "${member#*:}")" -O |

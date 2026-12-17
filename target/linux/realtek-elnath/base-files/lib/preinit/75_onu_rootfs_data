@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Before the overlay is mounted (80_mount_root): the board's rootfs_data volume, made once (platform.sh).
+
+onu_rootfs_data_preinit() {
+	. /lib/upgrade/nand.sh
+	. /lib/upgrade/platform.sh
+	local said
+
+	said=$(onu_rootfs_data_ensure) || { echo "onu-rootfs-data: $said" >/dev/kmsg; return 0; }
+	[ -z "$said" ] || echo "onu-rootfs-data: $said" >/dev/kmsg
+}
+
+boot_hook_add preinit_main onu_rootfs_data_preinit

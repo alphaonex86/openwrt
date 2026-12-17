@@ -667,6 +667,17 @@ void gpon_olt_port_us_omci(struct gpon_olt_port *port, u16 gem_port, const u8 *p
 	}
 }
 
+/* The last value @e read back otherwise than provisioned, as "<class>/<instance>#<attribute>:<want>!=<got>", or "-" */
+static const char *readback_word(const struct gpon_olt_omci *e, char out[48])
+{
+	const struct gpon_olt_fail *f = &e->readback_last;
+
+	if (!e->readback_diff)
+		return "-";
+	snprintf(out, 48, "%u/%u#%u:%x!=%x", f->class_id, f->inst, f->attr, f->want, f->got);
+	return out;
+}
+
 void gpon_olt_port_tick(struct gpon_olt_port *port, u32 now_ms)
 {
 	unsigned int i;
@@ -683,6 +694,13 @@ void gpon_olt_port_tick(struct gpon_olt_port *port, u32 now_ms)
 		const struct gpon_olt_omci *e = &port->eng[i];
 
 		gpon_olt_omci_tick(&port->eng[i], now_ms);
+		if (e->readback_diff != port->readback_seen[i]) {
+			char word[48];
+
+			port->readback_seen[i] = e->readback_diff;
+			if (e->readback_diff)
+				port_event(port, gpon_olt_onu_id(i), "readback differs, kept in service", readback_word(e, word));
+		}
 		if (e->phase == port->phase_seen[i])
 			continue;
 		port->phase_seen[i] = e->phase;
@@ -768,7 +786,7 @@ int gpon_olt_port_show(const struct gpon_olt_port *port, unsigned int slot, u32 
 	const struct gpon_olt_link_rec *r;
 	const struct gpon_olt_omci *e;
 	char sn[GPON_SN_TEXT_SIZE], vendor[8], version[16], eqid[24], onu_rx[12], onu_tx[12], olt_rx[12];
-	char sw_active[16], sw_standby[16], omcc[8];
+	char sw_active[16], sw_standby[16], omcc[8], readback[48];
 	int active, committed;
 
 	if (slot >= port->n_eng || !port->pon.onu[slot].used)
@@ -784,7 +802,7 @@ int gpon_olt_port_show(const struct gpon_olt_port *port, unsigned int slot, u32 
 		mib_word(e, OMCI_ME_SW_IMAGE, active, 1, sw_active, sizeof(sw_active));
 		mib_word(e, OMCI_ME_SW_IMAGE, 1 - active, 1, sw_standby, sizeof(sw_standby));
 	}
-	return scnprintf(buf, size, "onu %u sn %s link %s down %s phase %s online %d gem %u alloc %u omci tx %u rx %u fail %s"
+	return scnprintf(buf, size, "onu %u sn %s link %s down %s phase %s online %d gem %u alloc %u omci tx %u rx %u fail %s readback_diff %u readback_last %s"
 			 " vlan %u up_s %u last_down %s down_s %d ups %u losses %u rtd %u eqd %u distance_m %u"
 			 " vendor %s version %s equipment_id %s onu_rx_dbm %s onu_tx_dbm %s olt_rx_dbm %s"
 			 " sw_active %s sw_standby %s sw_committed %s omcc_version %s reboot %s pbit %u us_mbps %u uni %s mac_limit %u"
@@ -792,8 +810,8 @@ int gpon_olt_port_show(const struct gpon_olt_port *port, unsigned int slot, u32 
 			 gpon_olt_onu_id(slot), sn, gpon_olt_link_name(r->state),
 			 r->state != GPON_OLT_LINK_UP && r->down ? gpon_olt_down_name(r->down) : "-", gpon_olt_phase_name(e->phase),
 			 e->online, e->prof.gem_port, e->prof.alloc_id, e->tx, e->rx,
-			 e->fail.why ? gpon_olt_why_name(e->fail.why) : "-", e->prof.vlan,
-			 r->state == GPON_OLT_LINK_UP ? (now_ms - r->since_ms) / 1000 : 0,
+			 e->fail.why ? gpon_olt_why_name(e->fail.why) : "-", e->readback_diff, readback_word(e, readback),
+			 e->prof.vlan, r->state == GPON_OLT_LINK_UP ? (now_ms - r->since_ms) / 1000 : 0,
 			 r->lost_ms ? gpon_olt_down_name(r->last_down) : "-",
 			 r->lost_ms ? (int)((now_ms - r->lost_ms) / 1000) : -1, r->ups, r->losses, r->rtd, r->eqd,
 			 r->rtd ? gpon_olt_distance_m(r->rtd) : 0,

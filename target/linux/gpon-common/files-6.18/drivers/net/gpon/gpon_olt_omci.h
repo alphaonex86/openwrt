@@ -213,6 +213,8 @@ struct gpon_olt_omci {
 	u16 confirm_class;	/* the last upload value a Get was asked to confirm */
 	u16 confirm_inst;
 	u8 confirm_attr;
+	u16 graph_seen;		/* this walk of the service graph: values the ONU contradicts, met so far */
+	u16 graph_kept;		/* this provisioning: contradicted values a Get confirmed, kept in service */
 	u8 mds;
 	bool mib_synced;
 	bool configured;
@@ -251,6 +253,8 @@ struct gpon_olt_omci {
 	u32 upload_opaque;
 	u32 upload_suspect;
 	u32 upload_disagree;
+	u32 readback_diff;	/* values the ONU reads back otherwise than a Create/Set it answered 0 for */
+	struct gpon_olt_fail readback_last;	/* the last of them: class, instance, attribute, want, got */
 	u32 resyncs;
 	u32 starts;
 };

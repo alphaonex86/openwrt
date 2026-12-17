@@ -47,6 +47,7 @@ struct gpon_olt_port {
 	bool fec_ds;
 	bool optics_modelled;		/* the shell computes olt_rx from a model, it measures nothing */
 	u8 phase_seen[GPON_OLT_PON_ONUS];
+	u32 readback_seen[GPON_OLT_PON_ONUS];	/* each engine's readback_diff last reported */
 	u32 grant_ms;
 };
 

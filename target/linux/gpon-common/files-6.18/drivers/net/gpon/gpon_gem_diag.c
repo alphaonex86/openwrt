@@ -41,3 +41,39 @@ int gpon_gem_diag_line(const struct gpon_data_armed *armed,
 			 gpon_data_plan_name(plan), gpon_data_blocker_name(why));
 	return pos;
 }
+
+int gpon_gem_diag_mc_line(const struct gpon_gem_mc_diag *d, char *out, size_t sz)
+{
+	int pos;
+
+	if (!d || !out || !sz)
+		return 0;
+	if (d->cam < 0)
+		pos = scnprintf(out, sz, "ds_mc: e%u=READ-FAILED(%d)", d->flow, d->cam);
+	else
+		pos = scnprintf(out, sz, "ds_mc: e%u(mcast)=gem%u hit%u tcfg=0x%x", d->flow,
+				d->cam & 0xfff, (d->cam >> 16) & 1, d->tcfg);
+	pos += scnprintf(out + pos, sz - pos, " mc_cfg=0x%02x", d->mc_cfg);
+	if (d->filter_hits < 0)
+		pos += scnprintf(out + pos, sz - pos, " filter_hit=READ-FAILED(%d)", d->filter_hits);
+	else
+		pos += scnprintf(out + pos, sz - pos, " filter_hit=%d/%u", d->filter_hits, d->filter_depth);
+	return pos + scnprintf(out + pos, sz - pos, " f%u_rx_total=%llu", d->flow,
+			       (unsigned long long)d->rx_total);
+}
+
+int gpon_gem_diag_cam_hits(int (*read)(u32 idx, bool *hit), u32 depth)
+{
+	int n = 0;
+	u32 idx;
+
+	for (idx = 0; idx < depth; idx++) {
+		bool hit;
+		int rc = read(idx, &hit);
+
+		if (rc < 0)
+			return rc;
+		n += hit;
+	}
+	return n;
+}

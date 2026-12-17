@@ -1799,7 +1799,7 @@ static int luna_cam_xact(enum luna_cam cam, u32 mode, u32 index, u16 *value, boo
 		ind = r->ds_alloc_ind, wr = r->ds_alloc_wr, rd = r->ds_alloc_rd;
 		mask = r->ds_alloc_idx_mask;
 	} else if (cam == LUNA_CAM_MC_FILTER) {
-		ind = r->gem_ds_mc_ind, wr = reg_none(), rd = reg_none();
+		ind = r->gem_ds_mc_ind, wr = reg_none(), rd = r->gem_ds_mc_rd;
 		mask = r->gem_ds_mc_idx_mask;
 	}
 
@@ -1836,6 +1836,10 @@ static int luna_alloc_cam_write(u32 tcont, u16 alloc)
 	return luna_cam_xact(LUNA_CAM_ALLOC, GPON_GTC_CAM_OP_WRITE, tcont, &alloc, NULL);
 }
 
+#ifdef CONFIG_GPON_GEM_DIAG
+static u64 luna_mcast_flow_rx_total;	/* summed over every clear-on-read read, whoever made it */
+#endif
+
 /* Per-flow downstream GEM Ethernet RX packet count (clear-on-read). */
 static u32 gpon_gem_ds_rx_cnt(u8 flow)
 {
@@ -1846,6 +1850,10 @@ static u32 gpon_gem_ds_rx_cnt(u8 flow)
 	spin_lock_irqsave(&gpon_ind_lock, flags);
 	rc = gpon_gtc_gem_ds_rx_cnt_read(&gpon_io, &luna_gpon_chip.gtc, flow,
 					 &cnt, gpon_cam_delay_us);
+#ifdef CONFIG_GPON_GEM_DIAG
+	if (rc >= 0 && flow == GPON_MCAST_FLOW)
+		luna_mcast_flow_rx_total += cnt;
+#endif
 	spin_unlock_irqrestore(&gpon_ind_lock, flags);
 	return rc < 0 ? 0xffffffffu : cnt;
 }
@@ -1918,6 +1926,15 @@ static int gpon_ds_mc_filter_clear(void)
 	}
 	return 0;
 }
+
+#ifdef CONFIG_GPON_GEM_DIAG
+static int gpon_ds_mc_filter_read(u32 idx, bool *hit)
+{
+	u16 val;
+
+	return luna_cam_xact(LUNA_CAM_MC_FILTER, GPON_GTC_CAM_OP_READ, idx, &val, hit);
+}
+#endif
 
 /* The reset's garbage is gone (cleared once after it): a Configure_Port-ID then
  * cleans only the flows this driver programs, 127 transactions fewer (~0.6 ms on
@@ -2511,6 +2528,26 @@ static int gpon_proc_show_locked(struct seq_file *s, void *v)
 					   GPON_DATA_FLOW, c1 & 0xfff, !!(c1 & BIT(16)),
 					   gpon_rd(GPON_GTC_DS_TRAFFIC_CFG + GPON_DATA_FLOW * 4) & 0x1f);
 		}
+#ifdef CONFIG_GPON_GEM_DIAG
+		{
+			struct gpon_gem_mc_diag mc = {
+				.flow = GPON_MCAST_FLOW, .cam = gpon_ds_cam_read(GPON_MCAST_FLOW),
+				.tcfg = gpon_rd(GPON_GTC_DS_TRAFFIC_CFG + GPON_MCAST_FLOW * DS_TRAFFIC_CFG_STRIDE) & 0x1f,
+				.mc_cfg = gpon_rd(GPON_GEM_DS_MC_CFG),
+				.filter_depth = luna_gpon_chip.gtc.gem_ds_mc_idx_mask + 1,
+			};
+			char line[128];
+			unsigned long flags;
+
+			mc.filter_hits = gpon_gem_diag_cam_hits(gpon_ds_mc_filter_read, mc.filter_depth);
+			gpon_gem_ds_rx_cnt(GPON_MCAST_FLOW);	/* folds the pending count in */
+			spin_lock_irqsave(&gpon_ind_lock, flags);
+			mc.rx_total = luna_mcast_flow_rx_total;
+			spin_unlock_irqrestore(&gpon_ind_lock, flags);
+			gpon_gem_diag_mc_line(&mc, line, sizeof(line));
+			seq_printf(s, "%s\n", line);
+		}
+#endif
 	}
 	/* Full per-flow de-encap sweep: does ANY flow de-encapsulate a GEM frame?
 	 * If some flow > 0 => the OLT IS sending de-encodable GEM (find the OMCI
@@ -6725,7 +6762,8 @@ skip_bosa_init:
 	luna_ds_cam_scrubbed = !gpon_ds_cam_clear_all();
 	if (!luna_ds_cam_scrubbed)
 		pr_warn("luna-gpon: DS GEM-port CAM not cleared after the reset: the first Configure_Port-ID clears it\n");
-	gpon_ds_mc_filter_clear();
+	if (gpon_ds_mc_filter_clear())
+		pr_warn("luna-gpon: the boot goes on with stale DS multicast filter entries: a group one matches never reaches the LAN\n");
 
 	/* Optical loss-of-signal monitoring, inverted polarity. The downstream framer
 	 * gates on OPTIC_LOS_SIG; until the input is enabled with the correct

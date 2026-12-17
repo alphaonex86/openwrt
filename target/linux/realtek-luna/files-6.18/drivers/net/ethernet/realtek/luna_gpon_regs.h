@@ -811,6 +811,7 @@ static const struct gpon_chip luna_gpon_chip = {
 		.gem_us_port_stride	= 4,		/* = GEM_US_PORT_MAP_STRIDE (luna_gpon.c); register map array-offset 32 bits */
 		.gem_ds_mc_cfg		= REG_AT(0x4080),	/* = GPON_GEM_DS_MC_CFG; register map 0x704080 */
 		.gem_ds_mc_ind		= REG_AT(0x4084),	/* = GPON_GEM_DS_MC_IND; register map 0x704084 */
+		.gem_ds_mc_rd		= REG_AT(0x4090),	/* = GPON_GEM_DS_MC_RD; register map 0x704090 */
 		.gem_ds_mc_idx_mask	= 0xff,		/* 256 entries -- MC_ITEM_OP_IDX[7:0] */
 		.ds_traffic_cfg		= REG_AT(0x1400),	/* = GPON_GTC_DS_TRAFFIC_CFG; register map 0x701400 */
 		.ds_traffic_stride	= 4,		/* = DS_TRAFFIC_CFG_STRIDE; register map array-offset 32 bits */

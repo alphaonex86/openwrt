@@ -44,18 +44,19 @@ record() {
 
 # "<seq> <page> <unix s>" of every mtdoops record, oldest first
 records() {
-	local size big i t
+	local big i t seq magic w1 w2
 
 	[ -n "$PART" ] || return 0
-	size=$(cat "$ONU_ROOT/sys/class/mtd/$PART/size") || return 1
+	[ -r "$ONU_ROOT/dev/${PART}ro" ] || return 1
 	big=$(printf '\001\000' | hexdump -e '1/2 "%u"')
 	i=0
 	# Each record: u32 seq, u32 magic, s64 ns of the wall clock, in the CPU's byte order.
-	while [ $((i * RECORD)) -lt "$size" ]; do
-		set -- $(record $i | hexdump -n 16 -e '4/4 "%u " "\n"')
-		if [ "$2" = $MAGIC ]; then
-			[ "$big" = 256 ] && t=$(($3 * 4294967296 + $4)) || t=$(($4 * 4294967296 + $3))
-			echo "$1 $i $((t / 1000000000))"
+	# One pass (a boot-path cost): each record's head printed, its rest skipped by an empty unit.
+	hexdump -v -e "4/4 \"%u \" $((RECORD - 16))/1 \"\" \"\\n\"" "$ONU_ROOT/dev/${PART}ro" |
+	while read -r seq magic w1 w2; do
+		if [ "$magic" = $MAGIC ]; then
+			[ "$big" = 256 ] && t=$((w1 * 4294967296 + w2)) || t=$((w2 * 4294967296 + w1))
+			echo "$seq $i $((t / 1000000000))"
 		fi
 		i=$((i + 1))
 	done | sort -n

@@ -1083,7 +1083,7 @@ static void cortina_ni_teardown(void *data)
 	cortina_ni_flowoffload_quiesce();	/* the self-requeuing sweep     */
 }
 
-static int cortina_ni_probe(struct platform_device *pdev)
+static int cortina_ni_probe_engine(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct cortina_ni *ni;
@@ -1192,6 +1192,19 @@ static int cortina_ni_probe(struct platform_device *pdev)
 
 	dev_info(dev, "M2c probe complete\n");
 	return 0;
+}
+
+/* A failed probe stops the engine before devres frees the rings it may still DMA through: the unit boots on, no netdev */
+static int cortina_ni_probe(struct platform_device *pdev)
+{
+	int ret = cortina_ni_probe_engine(pdev);
+	struct cortina_ni *ni = platform_get_drvdata(pdev);
+
+	if (ret && ret != -EPROBE_DEFER && ni && ni->win[CA_NI_WIN_GLB]) {
+		cortina_ni_ne_quiesce(ni->win[CA_NI_WIN_GLB]);
+		dev_err(&pdev->dev, "probe failed (%d): NE quiesced, this boot has no NE netdev\n", ret);
+	}
+	return ret;
 }
 
 static const struct of_device_id cortina_ni_of_match[] = {

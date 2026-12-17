@@ -352,7 +352,8 @@ static int cortina_wdt_probe(struct platform_device *pdev)
 			return dev_err_probe(dev, ret, "cannot enable the SoC reset\n");
 	}
 
-	if (adopted) {
+	/* armed-at-probe (DT): armed from here whatever the boot medium; the core feeds it until userspace opens it */
+	if (adopted || of_property_read_bool(dev->of_node, "cortina,armed-at-probe")) {
 		/* Take the window OVER rather than inherit it. Two reasons, ...
 		 * dev/MEASURED-cortina-wdt.c.md sec 12. */
 		cortina_wdt_start(&wdt->wdd);
@@ -373,9 +374,10 @@ static int cortina_wdt_probe(struct platform_device *pdev)
 			 nowayout ? ", nowayout" : "");
 	else
 		dev_info(dev,
-			 "PER_WDT at %pa: %u s timeout, reset-on-timeout %s, expiry irq %s, stopped at kernel entry%s\n",
+			 "PER_WDT at %pa: %u s timeout, reset-on-timeout %s, expiry irq %s, stopped at kernel entry%s%s\n",
 			 &phys, wdt->wdd.timeout, wdt->reset ? "on" : "off",
 			 wdt->irq_armed ? "taken" : "not wired",
+			 watchdog_hw_running(&wdt->wdd) ? ", armed at probe" : "",
 			 nowayout ? ", nowayout" : "");
 
 	return 0;
@@ -395,7 +397,18 @@ static struct platform_driver cortina_wdt_driver = {
 		.of_match_table	= cortina_wdt_of_match,
 	},
 };
-module_platform_driver(cortina_wdt_driver);
+/* subsys, not device: armed before the network drivers probe, so a boot that wedges in one is still reset */
+static int __init cortina_wdt_init(void)
+{
+	return platform_driver_register(&cortina_wdt_driver);
+}
+subsys_initcall(cortina_wdt_init);
+
+static void __exit cortina_wdt_exit(void)
+{
+	platform_driver_unregister(&cortina_wdt_driver);
+}
+module_exit(cortina_wdt_exit);
 
 MODULE_DESCRIPTION("Cortina-Access peripheral watchdog");
 MODULE_LICENSE("GPL");

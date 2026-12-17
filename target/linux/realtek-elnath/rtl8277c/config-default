@@ -63,3 +63,5 @@ CONFIG_MDIO_I2C=y
 CONFIG_PHYLINK=y
 CONFIG_SFP=y
 CONFIG_HWMON=y
+# the kernel stops feeding the watchdog armed at probe if userspace has not opened it by then
+CONFIG_WATCHDOG_OPEN_TIMEOUT=180

@@ -16,8 +16,8 @@ u32 cg_sn_word(const u8 *p)
 	return ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | p[3];
 }
 
-/* ★★★ THE SERIAL-NUMBER CODEC MOVED TO THE COMMON CORE (2026-08-27), operator: *"se deberia migrar
- * ya todo los funciones del X400AXF a la familia ... */
+/* ★★★ THE SERIAL-NUMBER CODEC MOVED TO THE COMMON CORE (2026-08-27), operator: *"all the X400AXF
+ * functions should move to the family now ... */
 int cg_sn_parse(const char *s, u8 out[8])
 {
 	return gpon_sn_parse(s, out) ? -EINVAL : 0;

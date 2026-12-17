@@ -61,25 +61,20 @@
 
 . /lib/functions.sh
 . /lib/functions/system.sh
+. /lib/functions/onu-identity.sh
 
 # wifi config must have generated the radios already; if not (phy probe
 # raced), exit non-zero so uci_apply_defaults keeps us for the next boot.
 [ -s /etc/config/wireless ] || exit 1
 
 mnt="/tmp/.factory_cfg"
-mac="" country="" ssid_2g="" key_2g=""
+mac="" country=""
 mkdir -p "$mnt"
 if mount -t ubifs -o ro ubi0:ubi_Config "$mnt" 2>/dev/null; then
 	mac=$(sed -n 's/.*Name="ELAN_MAC_ADDR"[^V]*Value="\([0-9a-fA-F]\{12\}\)".*/\1/p' \
 		"$mnt/config_hs.xml" 2>/dev/null | head -n1)
 	country=$(sed -n 's/.*Name="HW_WLAN0_COUNTRYSTR"[^V]*Value="\([A-Za-z][A-Za-z]\)".*/\1/p' \
 		"$mnt/config_hs.xml" 2>/dev/null | head -n1)
-	# The label pair: the manufacturer's default in the HW half; config.xml's AP is
-	# what the previous customer set and is never served.
-	ssid_2g=$(sed -n 's/.*Name="DEFAULT_WLAN_SSID"[^V]*Value="\([^"]*\)".*/\1/p' \
-		"$mnt/config_hs.xml" 2>/dev/null | head -n1 | tr -d "'")
-	key_2g=$(sed -n 's/.*Name="DEFAULT_WLAN_WPAKEY"[^V]*Value="\([^"]*\)".*/\1/p' \
-		"$mnt/config_hs.xml" 2>/dev/null | head -n1 | tr -d "'")
 	umount "$mnt"
 fi
 rmdir "$mnt" 2>/dev/null
@@ -101,19 +96,15 @@ case "$mac" in
 	;;
 esac
 suffix="${mac#??????}"
-# A label names THIS unit (its SSID carries the MAC's last 4 hex digits); the vendor's
-# bare default ("HS", "FTTH") is the fleet's and is refused.
-tail=$(echo "$suffix" | cut -c3-6 | tr 'a-f' 'A-F')
-case "$(echo "$ssid_2g" | tr 'a-f' 'A-F')" in
-""|*"$tail"*) ;;
-*)	logger -t 10_wireless "factory default SSID '$ssid_2g' does not name this unit (no $tail): not served"
-	ssid_2g="" ;;
-esac
-# ONE SSID + ONE key on BOTH bands so a phone picks the band itself: the unit's
-# stock 2.4G name and key (operator 2026-10-16), else ONU-<last-3-MAC-octets>
-# uppercase and a random per-unit key -- never a fleet-wide literal.
-if [ -n "$ssid_2g" ] && [ "${#key_2g}" -ge 8 ]; then
-	ssid="$ssid_2g"; key="$key_2g"
+# ONE SSID + ONE key on BOTH bands so a phone picks the band itself: the unit's label
+# pair by the common rule (onu-identity.sh unit_wifi_label, read from ubi_Config), else
+# ONU-<last-3-MAC-octets> uppercase and a random per-unit key -- never a fleet-wide literal.
+unit_wifi_label "$mac" || {
+	logger -t 10_wireless "ubi_Config unreadable ($WIFI_UNREAD) - retrying next boot"
+	exit 1
+}
+if [ -n "$WIFI_SSID" ]; then
+	ssid="$WIFI_SSID"; key="$WIFI_PSK"
 else
 	ssid="ONU-$(echo "$suffix" | tr 'a-f' 'A-F')"
 	key=$(head -c 32 /dev/urandom | sha256sum | cut -c1-16)

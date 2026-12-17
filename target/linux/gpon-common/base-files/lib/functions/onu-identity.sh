@@ -53,19 +53,92 @@ unit_volume() {
 	return 1
 }
 
-# One field of this unit's factory config partition into FACTORY_VALUE. Returns 0
-# with it, 1 when the unit has none, 3 when the partition stayed unreadable: "no
+# One field of this unit's factory config into FACTORY_VALUE: the vendor config UBI volume
+# when the unit has one (Cortina ubi_Config), else the factory config partition (Luna).
+# Returns 0 with it, 1 when the unit has none, 3 when the store stayed unreadable: "no
 # value" and "read failed" are two answers, so a failed read is asked again.
 factory_get() {
 	local try=1 rc
 	while :; do
-		FACTORY_VALUE=$(${ONU_RTK_FACTORY:-/usr/sbin/rtk_factory} -p config "$1" 2>/dev/null)
+		if unit_volume ubi_Config > /dev/null; then
+			FACTORY_VALUE=$(config_volume_get "$1")
+		else
+			FACTORY_VALUE=$(${ONU_RTK_FACTORY:-/usr/sbin/rtk_factory} -p config "$1" 2>/dev/null)
+		fi
 		rc=$?
 		case "$rc" in 0|1) return "$rc" ;; esac
 		[ "$try" -lt "${ONU_FACTORY_TRIES:-5}" ] || return 3
 		try=$((try + 1))
 		sleep 1
 	done
+}
+
+# One rtk_factory verb from the vendor config UBI volume (Cortina: its XML MIB in a UBIFS,
+# the hardware half in config_hs.xml); the stock AP is the 2.4 GHz radio's, MIB radio 1.
+# Prints the value; returns 1 when the unit has none, 3 when the volume does not mount.
+config_volume_get() {
+	local file=config_hs.xml key mnt v rc=0
+	case "$1" in
+	mac) key=ELAN_MAC_ADDR ;;
+	sn) key=GPON_SN ;;
+	wlan_ssid) key=DEFAULT_WLAN_SSID ;;
+	wlan_psk) key=DEFAULT_WLAN_WPAKEY ;;
+	customer_wlan_ssid) file=config.xml key=WLAN1_SSID ;;
+	customer_wlan_psk) file=config.xml key=WLAN1_WPA_PSK ;;
+	*) return 1 ;;
+	esac
+	mnt=$(mktemp -d "${TMPDIR:-/tmp}/.onu_config.XXXXXX") || return 3
+	if mount -t ubifs -o ro "$(unit_volume ubi_Config)" "$mnt" 2>/dev/null; then
+		[ -r "$mnt/$file" ] || rc=3
+		v=$(sed -n "s/.*Name=\"$key\"[^V]*Value=\"\([^\"]*\)\".*/\1/p" "$mnt/$file" 2>/dev/null | head -n 1)
+		umount "$mnt" || rc=3
+	else
+		rc=3
+	fi
+	rmdir "$mnt"
+	[ "$rc" = 0 ] || return "$rc"
+	[ -n "$v" ] || return 1
+	case "$1:$v" in
+	mac:[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F])
+		v=$(echo "$v" | sed 's/../&:/g; s/:$//') ;;
+	esac
+	printf '%s\n' "$v"
+}
+
+# This unit's LABEL WiFi pair into WIFI_SSID/WIFI_PSK (operator 2026-10-16): the factory
+# default when it names this unit (its SSID carries the MAC's last 4 hex digits of $1),
+# else the stock AP while untouched (it names this unit AND keeps the factory key); a
+# vendor's bare default ("HS", "FTTH") or a pair a customer chose never is. Both empty
+# when the unit has none. Returns 3 with WIFI_UNREAD=<field> when a store stayed
+# unreadable. The key is never logged.
+unit_wifi_label() {
+	local tail fpsk s p
+	tail=$(printf '%s' "$1" | tr -d ':' | tr 'a-f' 'A-F' | cut -c9-12)
+	WIFI_SSID= WIFI_PSK= WIFI_UNREAD=
+	wifi_pair wlan_ssid wlan_psk || return 3
+	fpsk=$p
+	if wifi_is_label "factory default"; then
+		WIFI_SSID=$s WIFI_PSK=$p
+		return 0
+	fi
+	wifi_pair customer_wlan_ssid customer_wlan_psk || return 3
+	[ -n "$fpsk" ] && [ "$p" = "$fpsk" ] && wifi_is_label "stock AP" && WIFI_SSID=$s WIFI_PSK=$p
+	return 0
+}
+
+wifi_pair() {
+	factory_get "$1" || [ $? = 1 ] || { WIFI_UNREAD=$1; return 1; }
+	s=$FACTORY_VALUE
+	factory_get "$2" || [ $? = 1 ] || { WIFI_UNREAD=$2; return 1; }
+	p=$FACTORY_VALUE
+}
+
+wifi_is_label() {
+	case "$s$p" in *\'*) return 1 ;; esac
+	[ -n "$s" ] && [ "${#p}" -ge 8 ] || return 1
+	case "$(printf '%s' "$s" | tr 'a-f' 'A-F')" in *"$tail"*) return 0 ;; esac
+	logger -t onu-wifi "$1 SSID '$s' does not name this unit (no $tail): not served"
+	return 1
 }
 
 # This unit's MAC in the operator's order (2026-10-01): its factory config

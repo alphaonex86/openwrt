@@ -684,8 +684,7 @@ static const struct omci_attr omci_attrs[] = {
 	A_CNT(334, 13, 4, 57),		/* #13 Octets128to255 */
 	A_CNT(334, 14, 4, 61),		/* #14 Octets256to511 */
 	A_CNT(334, 15, 4, 65),		/* #15 Octets512to1023 */
-	A_CNT(334, 16, 4, 69),		/* #16 Octets1024to1518 */
-	A_CNT(334, 17, 4, 73),		/* #17 LastHistoryPointer */
+	A_CNT(334, 16, 4, 69),		/* #16 Octets1024to1518, G.988's last: stock's 17th field is its own */
 	/* ---- ME 341 GEM port network CTP PM history data (mib_GemPortNetworkCtpPMHD) ---- */
 	A_ST(341, 1, 1, 0, 1),		/* #1  IntervalEndTime */
 	A_ST(341, 2, 2, 1, 7),		/* #2  ThresholdData12Id */

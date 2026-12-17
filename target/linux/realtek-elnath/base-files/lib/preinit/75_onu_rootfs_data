@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: GPL-2.0-only
-# Before the overlay is mounted (80_mount_root): the board's rootfs_data volume, made once (platform.sh).
+# A boot never writes the vendor UBI's volume table (stock shares that UBI): rootfs_data is made only by the step
+# that installs our bank (platform.sh's onu_rootfs_data_ensure at sysupgrade, ONU-upgrade's ubi_bank.py). Without
+# it fstools mounts a tmpfs overlay: said loudly here, never fixed by making the volume.
 
 onu_rootfs_data_preinit() {
 	. /lib/upgrade/nand.sh
 	. /lib/upgrade/platform.sh
-	local said
 
-	said=$(onu_rootfs_data_ensure) || { echo "onu-rootfs-data: $said" >/dev/kmsg; return 0; }
-	[ -z "$said" ] || echo "onu-rootfs-data: $said" >/dev/kmsg
+	[ -z "$(onu_rootfs_data_size)" ] || [ -n "$(onu_volume rootfs_data)" ] ||
+		echo "onu-rootfs-data: NO rootfs_data volume in $CI_UBIPART: the overlay is tmpfs, the configuration is NOT kept across a reboot; the install step makes it" >/dev/kmsg
 }
 
 boot_hook_add preinit_main onu_rootfs_data_preinit

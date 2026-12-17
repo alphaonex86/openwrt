@@ -16,8 +16,9 @@ onu_volume() {
 	nand_find_volume "$(nand_find_ubi "$CI_UBIPART")" "$1"
 }
 
-# The overlay volume fstools mounts. The vendor's UBI has none: it is made once in its free space, at
-# our first boot (lib/preinit/75_onu_rootfs_data) or before a sysupgrade, at the board's declared size.
+# The overlay volume fstools mounts. The vendor's UBI has none: it is made once in its free space, at the board's
+# declared size, by the step that installs our bank (here before a sysupgrade), never by a boot: a boot does not
+# write the volume table stock shares (lib/preinit/75_onu_rootfs_data only says the overlay is then tmpfs).
 onu_rootfs_data_size() {
 	case "$(board_name)" in
 	hsgq,g01) echo 16MiB ;;

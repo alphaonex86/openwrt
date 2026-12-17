@@ -894,20 +894,31 @@ static void plan_service(struct gpon_olt_omci *o)
 	local(o, GPON_OLT_PH_VERIFY, LOCAL_ONLINE, 0);
 }
 
-/* A value the ONU reads back otherwise than a Create/Set it answered 0 for (an error fails that step by its result):
- * stock OLTs keep such an ONU in service, so ours counts and names it and goes on. */
-static void readback_kept(struct gpon_olt_omci *o, u16 class_id, u16 inst, u8 attr, u32 want, u32 got)
+/* The one rule for a value the ONU reads back otherwise than a Create/Set it answered 0 for, by a Get after the Set
+ * or in the service graph (an error fails that step by its result): stock OLTs keep such an ONU in service, so ours
+ * counts and names it and goes on. */
+static void value_kept(struct gpon_olt_omci *o, u8 why, u8 mt, u16 class_id, u16 inst, u8 attr, u32 want, u32 got)
 {
-	const struct gpon_olt_fail f = { .why = GPON_OLT_WHY_GRAPH, .mt = OMCI_MT_MIB_UPLOAD, .attr = attr,
+	const struct gpon_olt_fail f = { .why = why, .mt = mt, .attr = attr,
 					 .class_id = class_id, .inst = inst, .want = want, .got = got };
 
-	o->graph_kept++;
 	o->readback_diff++;
 	o->readback_last = f;
 }
 
-/* An upload that disagrees is asked once by Get, then the graph is judged again; what the Get confirms is kept.
- * The walk's order is fixed, so a walk's first graph_kept disagreements are the ones already confirmed. */
+/* The walk's order is fixed, so a walk's first graph_kept contradictions are the ones already kept. */
+static bool graph_known(struct gpon_olt_omci *o)
+{
+	return ++o->graph_seen <= o->graph_kept;
+}
+
+static void readback_kept(struct gpon_olt_omci *o, u16 class_id, u16 inst, u8 attr, u32 want, u32 got)
+{
+	o->graph_kept++;
+	value_kept(o, GPON_OLT_WHY_GRAPH, OMCI_MT_MIB_UPLOAD, class_id, inst, attr, want, got);
+}
+
+/* An upload that disagrees is asked once by Get, then the graph is judged again; what the Get confirms is kept. */
 static bool expect(struct gpon_olt_omci *o, u16 class_id, u16 inst, u8 attr,
 		   u32 want)
 {
@@ -918,7 +929,7 @@ static bool expect(struct gpon_olt_omci *o, u16 class_id, u16 inst, u8 attr,
 		got = 0xffffffff;
 	else if (got == want)
 		return true;
-	if (++o->graph_seen <= o->graph_kept)
+	if (graph_known(o))
 		return true;
 	if ((o->confirm_class == class_id && o->confirm_inst == inst &&
 	     o->confirm_attr == attr) || o->nsteps + 2 > GPON_OLT_STEPS) {
@@ -982,7 +993,7 @@ static void check_graph(struct gpon_olt_omci *o)
 		     !expect(o, OMCI_ME_VLAN_TAG_FILTER, ani, 3, 1)))
 			return;
 	}
-	if (mib_index(o, OMCI_ME_MAC_BRIDGE_SVC, OLT_BRIDGE, 0) < 0)
+	if (mib_index(o, OMCI_ME_MAC_BRIDGE_SVC, OLT_BRIDGE, 0) < 0 && !graph_known(o))
 		readback_kept(o, OMCI_ME_MAC_BRIDGE_SVC, OLT_BRIDGE, 0, 1, 0);
 	for (i = 0; i < o->nuni + (o->has_veip ? 1u : 0u); i++) {
 		u16 tp = i < o->nuni ? o->uni[i] : o->veip;
@@ -1141,12 +1152,9 @@ static void on_readback(struct gpon_olt_omci *o, const u8 *pdu, u32 now)
 
 		if (!(o->rb_chunk & OMCI_ATTR_BIT(attr)))
 			continue;
-		if (memcmp(pdu + pos, want, sz)) {
-			fault(o, GPON_OLT_WHY_READBACK, attr,
-			      be_n(want, sz > 4 ? 4 : sz),
-			      be_n(pdu + pos, sz > 4 ? 4 : sz));
-			return;
-		}
+		if (memcmp(pdu + pos, want, sz))
+			value_kept(o, GPON_OLT_WHY_READBACK, OMCI_MT_GET, s->class_id, s->inst, attr,
+				   be_n(want, sz > 4 ? 4 : sz), be_n(pdu + pos, sz > 4 ? 4 : sz));
 		pos += sz;
 	}
 	readback_next(o, now);

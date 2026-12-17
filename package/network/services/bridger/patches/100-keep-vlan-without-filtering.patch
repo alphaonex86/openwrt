@@ -1,0 +1,21 @@
+From: OpenXPON <noreply@openxpon.invalid>
+Subject: bridger: keep the frame's VLAN tag on a bridge without VLAN filtering
+
+With vlan_filtering off the bridge forwards a tagged frame as it came in, but
+device_vlan_get_output() answers 0 (no tag) there, so the offloaded flow pops
+the tag the slow path keeps: a VLAN service crossing a transparent bridge
+(an OLT's PON-to-uplink bridge) answers its first packet, then goes silent
+once the flow is offloaded. Without VLAN filtering the output tag is the
+input one.
+
+--- a/flow.c
++++ b/flow.c
+@@ -154,6 +154,8 @@
+ 	out_vlan = device_vlan_get_output(fdb_out->dev, fkey.vlan);
+ 	if (out_vlan < 0)
+ 		return;
++	if (!br->vlan_enabled)
++		out_vlan = key->vlan;	/* a transparent bridge forwards the tag as it came */
+ 
+ 	flow = avl_find_element(&flows, key, flow, node);
+ 	if (!flow) {

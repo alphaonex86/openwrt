@@ -368,12 +368,13 @@ set_wifi_cal() {
 	log "WiFi cal from this unit's MIB handed to the driver"
 }
 
+# $1 = fresh: read the factory again (a retry); else provision()'s read stands.
 try_identity() {
 	local part source sn p backend
 
 	config_load gpon
 	config_get part storage config_part config
-	rtk_load "$part"
+	if [ "${1:-}" = fresh ]; then rtk_load "$part"; else rtk_need "$part"; fi
 	sn=$(gpon_serial "${RTK_sn:-$(unit_identity sn)}")
 	[ -n "$sn" ] || { log "no GPON serial available; will retry"; return 1; }
 
@@ -402,7 +403,7 @@ try_identity() {
 
 retry_identity() {
 	local interval=5
-	until try_identity; do
+	until try_identity fresh; do
 		sleep "$interval"
 		interval=$((interval * 2))
 		[ "$interval" -le 300 ] || interval=300

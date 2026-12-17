@@ -179,8 +179,11 @@ owrt_version() {
 }
 
 # The OMCI identity fields the GPON driver takes, read from the driver itself (the
-# core's OMCI_ID_LIST): a field added there needs nothing in any script.
+# core's OMCI_ID_LIST): a field added there needs nothing in any script. Luna's own
+# parameter first: its /proc/gpon is a diagnostic dump (1.1 s of BOSA reads on the X111W).
 omci_id_fields() {
+	local p=${ONU_OMCI_FIELDS:-/sys/module/luna_gpon/parameters/omci_id_fields}
+	[ -r "$p" ] && cat "$p" && return 0
 	sed -n 's/^omci_id_fields: //p' "${GPON_PROC:-/proc/gpon}" 2>/dev/null
 }
 

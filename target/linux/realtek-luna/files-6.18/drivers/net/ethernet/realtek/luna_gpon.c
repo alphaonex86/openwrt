@@ -4533,6 +4533,16 @@ static const struct kernel_param_ops onu_capacity_ops = {
 	.set = onu_capacity_param_set,
 	.get = param_get_charp,
 };
+/* The same list as /proc/gpon's omci_id_fields line, without that dump's BOSA reads (boot path). */
+static int omci_id_fields_get(char *buf, const struct kernel_param *kp)
+{
+	return sysfs_emit(buf, "%s\n", OMCI_ID_FIELDS_LINE + sizeof("omci_id_fields:"));
+}
+
+static const struct kernel_param_ops omci_id_fields_ops = { .get = omci_id_fields_get };
+module_param_cb(omci_id_fields, &omci_id_fields_ops, NULL, 0444);
+MODULE_PARM_DESC(omci_id_fields, "the OMCI identity fields this driver takes (onu_<name>), in list order");
+
 module_param_cb(onu_capacity, &onu_capacity_ops, &onu_capacity, 0644);
 MODULE_PARM_DESC(onu_capacity, "this unit's stock T-CONTs,priority queues,schedulers "
 		 "(unset = the board's onu-capacity)");

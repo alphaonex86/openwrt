@@ -6,14 +6,27 @@
 'use strict';
 
 import * as fs from 'fs';
+import * as log from 'log';
 import * as rtnl from 'rtnl';
 import * as ubus from 'ubus';
 import { cursor } from 'uci';
 import { ROOTS, build, find, set_request, trap_varbinds, trap_commands } from 'olt_snmp';
 
 const root = ARGV[0];
+
+// net-snmp joins a pass_persist child's stderr to its reply pipe: a warning there desynchronises the protocol
+log.openlog('olt-snmp', 0, 'daemon');
+function note(msg) {
+	log.syslog('warning', '%s', rtrim(replace(msg, /^olt-snmp: /, ''), '\n'));
+}
+
+// net-snmp hands a SET's string quoted, its quotes and backslashes escaped
+function unquote(v) {
+	const q = match(v, /^"(.*)"$/s);
+	return q ? replace(q[1], /\\(.)/g, '$1') : v;
+}
 if (!ROOTS[root] && root != 'trap') {
-	warn(`olt-snmp: unknown root '${root}' (one of ${join(', ', keys(ROOTS))})\n`);
+	note(`olt-snmp: unknown root '${root}' (one of ${join(', ', keys(ROOTS))})\n`);
 	exit(1);
 }
 
@@ -30,7 +43,7 @@ function sys_int(path) {
 }
 
 function log_rtnl(what) {
-	warn(`olt-snmp: ${what}: ${rtnl.error() ?? 'no answer'}\n`);
+	note(`olt-snmp: ${what}: ${rtnl.error() ?? 'no answer'}\n`);
 }
 
 function read_ifaces() {
@@ -127,7 +140,7 @@ function olt_call(method, args) {
 	bus ??= ubus.connect();
 	const r = bus?.call('olt', method, args ?? {});
 	if (r == null || r.error)
-		warn(`olt-snmp: ubus olt ${method}: ${r?.error ?? ubus.error() ?? 'no ubus'}\n`);
+		note(`olt-snmp: ubus olt ${method}: ${r?.error ?? ubus.error() ?? 'no ubus'}\n`);
 	return r;
 }
 
@@ -194,7 +207,7 @@ function apply_hsgq(req) {
 		if (!c.get('olt', 'sysconfig'))
 			c.set('olt', 'sysconfig', 'sysconfig');
 		if (!c.set('olt', 'sysconfig', req.uci, req.value) || !c.commit('olt')) {
-			warn(`olt-snmp: sysConfig ${req.uci}: ${c.error()}\n`);
+			note(`olt-snmp: sysConfig ${req.uci}: ${c.error()}\n`);
 			return false;
 		}
 		return true;
@@ -203,7 +216,7 @@ function apply_hsgq(req) {
 		// the transfer outlives the SET's reply: it logs its own outcome
 		const rc = system(`/usr/libexec/olt-config-transfer ${req.transfer} ${req.dir} </dev/null >/dev/null 2>&1 &`);
 		if (rc != 0)
-			warn(`olt-snmp: olt-config-transfer ${req.transfer} ${req.dir}: exit ${rc}\n`);
+			note(`olt-snmp: olt-config-transfer ${req.transfer} ${req.dir}: exit ${rc}\n`);
 		return rc == 0;
 	}
 	if (req.reboot) {
@@ -211,7 +224,7 @@ function apply_hsgq(req) {
 		bus?.call('system', 'reboot', {});
 		const err = bus ? ubus.error() : 'no ubus';
 		if (err)
-			warn(`olt-snmp: reboot: ${err}\n`);
+			note(`olt-snmp: reboot: ${err}\n`);
 		return !err;
 	}
 	const r = olt_call(req.ubus, req.args);
@@ -223,7 +236,7 @@ function send_trap(state, onu, alarm, value) {
 	const sn = match(onu ?? '', /^[0-9]+$/) ? olt_call('onu', { id: int(onu) })?.sn : null;
 	const vbs = trap_varbinds(state, onu, alarm, value, sn);
 	if (!vbs) {
-		warn(`olt-snmp: no HSGQ trap for '${alarm}' (syslog only)\n`);
+		note(`olt-snmp: no HSGQ trap for '${alarm}' (syslog only)\n`);
 		return 0;
 	}
 	const sinks = [], ctx = cursor();
@@ -233,7 +246,7 @@ function send_trap(state, onu, alarm, value) {
 	for (let t in trap_commands(sinks, ctx.get('snmpd', 'trapcommunity', 'community'), vbs)) {
 		const rc = system(t.argv);
 		if (rc != 0) {
-			warn(`olt-snmp: snmptrap to ${t.to} exited ${rc}\n`);
+			note(`olt-snmp: snmptrap to ${t.to} exited ${rc}\n`);
 			failed++;
 		}
 	}
@@ -279,7 +292,7 @@ for (let cmd = read_line(); cmd != null; cmd = read_line()) {
 	else if (cmd == 'set') {
 		const oid = read_line() ?? '', tv = match(read_line() ?? '', /^(\S+)\s+(.*)$/);
 		view();
-		const req = tv ? set_request(root, facts, oid, tv[1], tv[2]) : 'wrong-type';
+		const req = tv ? set_request(root, facts, oid, tv[1], tv[1] == 'string' ? unquote(tv[2]) : tv[2]) : 'wrong-type';
 		if (type(req) == 'string') {
 			reply(req);
 			continue;
@@ -300,7 +313,7 @@ for (let cmd = read_line(); cmd != null; cmd = read_line()) {
 		reply('DONE');
 	}
 	else {
-		warn(`olt-snmp: unknown command '${cmd}'\n`);
+		note(`olt-snmp: unknown command '${cmd}'\n`);
 		reply('NONE');
 	}
 }

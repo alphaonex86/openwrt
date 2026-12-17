@@ -2,35 +2,45 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # olt-config-transfer <ftp|tftp> <get|put>: the HSGQ sysConfigAction (olt-snmp). get fetches the configured file and
 # restores it (sysupgrade -r, applied at the next boot); put sends a backup (sysupgrade -b) named
-# <time>_<hostname>_olt.tar.gz. The server, file and FTP login are UCI olt.sysconfig. Every outcome goes to syslog.
+# <time>_<hostname>_olt.tar.gz. The server, file and FTP login are UCI olt.sysconfig; the client is curl. Every outcome
+# goes to syslog.
 proto=$1 dir=$2
 tmp=${OLT_XFER_TMP:-/tmp/olt-config-transfer.tar.gz}
 say() { logger -t olt-config-transfer -p daemon.${2:-notice} "$proto $dir: $1"; }
-fail() { say "$1" err; rm -f "$tmp"; exit 1; }
+fail() { say "$1" err; rm -f "$tmp" "$tmp.curl"; exit 1; }
 cfg() { uci -q get "olt.sysconfig.$1"; }
 
 case "$proto:$dir" in ftp:get|ftp:put|tftp:get|tftp:put) ;; *) echo "usage: $0 <ftp|tftp> <get|put>" >&2; exit 2 ;; esac
-for a in ${proto}get ${proto}put; do
-	[ "$proto" = tftp ] && a=tftp
-	busybox --list | grep -qx "$a" || fail "busybox has no $a applet in this image"
-done
+# one transfer at a time: an NMS retrying a slow SET starts a second one on the same files
+exec 9>/var/lock/olt-config-transfer.lock && flock -n 9 || { say "a transfer is already running: request ignored" warning; exit 1; }
 server=$(cfg ${proto}_server) file=$(cfg ${proto}_file)
 [ -n "$server" ] || fail "no ${proto}_server in olt.sysconfig"
-login="-u $(cfg ftp_user) -p $(cfg ftp_password)"
-
+case "$server" in *:*) host="[$server]" ;; *) host=$server ;; esac
 if [ "$dir" = put ]; then
 	file=$(date +%Y%m%d%H%M%S)_$(uci -q get system.@system[0].hostname || echo OpenWrt)_olt.tar.gz
-	sysupgrade -b "$tmp" >/dev/null 2>&1 || fail "sysupgrade -b failed"
-	if [ "$proto" = ftp ]; then busybox ftpput $login "$server" "$file" "$tmp"; else busybox tftp -p -l "$tmp" -r "$file" "$server"; fi ||
-		fail "cannot send $file to $server"
-	rm -f "$tmp"
+else
+	[ -n "$file" ] || fail "no ${proto}_file in olt.sysconfig"
+fi
+case "$file" in *[!A-Za-z0-9._/-]*|/*|*..*) fail "file '$file': letters, digits, . _ - / only, relative" ;; esac
+
+# curl's options in a 0600 file: the FTP login never shows on a command line (ps)
+rm -f "$tmp" "$tmp.curl"
+( umask 077 && : > "$tmp.curl" ) || fail "cannot create $tmp.curl"
+{
+	echo 'silent'; echo 'show-error'; echo 'fail'; echo 'connect-timeout = 10'; echo 'max-time = 300'
+	[ "$proto" = ftp ] && printf 'user = "%s"\n' "$(printf '%s:%s' "$(cfg ftp_user)" "$(cfg ftp_password)" | sed 's/[\\"]/\\&/g')"
+	echo "url = \"$proto://$host/$file\""
+} >> "$tmp.curl" || fail "cannot write $tmp.curl"
+
+if [ "$dir" = put ]; then
+	err=$(sysupgrade -b "$tmp" 2>&1) || fail "sysupgrade -b failed: $err"
+	err=$(curl -K "$tmp.curl" -T "$tmp" 2>&1) || fail "cannot send $file to $server: $err"
+	rm -f "$tmp" "$tmp.curl"
 	say "sent $file to $server"
 	exit 0
 fi
-[ -n "$file" ] || fail "no ${proto}_file in olt.sysconfig"
-rm -f "$tmp"
-if [ "$proto" = ftp ]; then busybox ftpget $login "$server" "$tmp" "$file"; else busybox tftp -g -l "$tmp" -r "$file" "$server"; fi ||
-	fail "cannot fetch $file from $server"
+err=$(curl -K "$tmp.curl" -o "$tmp" 2>&1) || fail "cannot fetch $file from $server: $err"
+rm -f "$tmp.curl"
 sysupgrade -r "$tmp" >/dev/null 2>&1 || fail "$file is not a configuration backup (sysupgrade -r)"
 rm -f "$tmp"
 say "restored $file from $server: applied at the next boot"

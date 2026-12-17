@@ -7,6 +7,8 @@
 . /lib/functions/olt_oplog.sh
 
 USB_MNT=${OLT_USB_MNT:-/tmp/usb}
+PROC=${OLT_PROC:-/proc}
+PASSWD=${OLT_PASSWD:-/etc/passwd}
 SYS_BLOCK=${OLT_SYS_BLOCK:-/sys/block}
 
 # level -> the rpcd ACL groups it reads and writes (stock levels: admin, operator, guest)
@@ -45,6 +47,41 @@ admins() {
 	echo $n
 }
 
+rank() {
+	case "$1" in admin) echo 2 ;; operator) echo 1 ;; *) echo 0 ;; esac
+}
+
+status_of() {
+	sed -n "s/^$2:[[:space:]]*\([0-9]*\).*/\1/p" "$PROC/$1/status" 2>/dev/null
+}
+
+# logout <name>: ends every session of a deleted or demoted user: its rpcd (web, ubus) sessions and, when it is also a
+# system account, its ssh (dropbear) and telnet (login) sessions: each process it runs under one of them, and that parent
+logout() {
+	local name=$1 line sid uid d pid ppid
+	ubus -S call session list 2>/dev/null | while read -r line; do
+		[ "$(jsonfilter -s "$line" -e '@.data.username' 2>/dev/null)" = "$name" ] || continue
+		sid=$(jsonfilter -s "$line" -e '@.ubus_rpc_session')
+		ubus call session destroy "{\"ubus_rpc_session\":\"$sid\"}" >/dev/null 2>&1 ||
+			logger -t olt-admin -p authpriv.err "cannot end the web session of $name"
+	done
+	uid=$(awk -F: -v u="$name" '$1 == u { print $3 }' "$PASSWD")
+	[ -n "$uid" ] || return 0
+	for d in "$PROC"/[0-9]*; do
+		pid=${d##*/}
+		[ "$(status_of "$pid" Uid)" = "$uid" ] || continue
+		case "$(cat "$d/comm" 2>/dev/null)" in dropbear|login) continue ;; esac
+		ppid=$(status_of "$pid" PPid)
+		case "$(cat "$PROC/$ppid/comm" 2>/dev/null)" in
+		dropbear|login)
+			# dropbear leaves a session's command running when only its session process ends
+			kill "$pid" "$ppid" 2>/dev/null && logger -t olt-admin -p authpriv.notice "ended session $ppid of $name" ||
+				logger -t olt-admin -p authpriv.err "cannot end session $ppid of $name"
+			;;
+		esac
+	done
+}
+
 error() {
 	json_init
 	json_add_string error "$*"
@@ -53,12 +90,12 @@ error() {
 }
 
 user_set() {
-	local name password level s acl rd wr hash
+	local name password level s acl rd wr hash old=
 	json_get_var name name
 	json_get_var password password
 	json_get_var level level
 	case "$name" in ""|*[!A-Za-z0-9._@-]*) error "user '$name': letters, digits, . _ @ - only" ;; esac
-	s=$(login_section "$name")
+	s=$(login_section "$name") && old=$(level_of "$s")
 	[ -n "$s" ] || [ -n "$password" ] || error "a new user needs a password"
 	level=${level:-$([ -n "$s" ] && level_of "$s" || echo guest)}
 	acl=$(level_acl "$level") || error "level '$level': admin, operator or guest"
@@ -78,6 +115,7 @@ user_set() {
 	uci add_list "rpcd.$s.read=$rd" || error "cannot set the read ACL"
 	[ "$wr" = - ] || uci add_list "rpcd.$s.write=$wr" || error "cannot set the write ACL"
 	uci commit rpcd || error "cannot save /etc/config/rpcd"
+	[ -n "$old" ] && [ "$(rank "$level")" -lt "$(rank "$old")" ] && logout "$name"
 	json_init
 	json_add_boolean ok 1
 	json_dump
@@ -89,6 +127,7 @@ user_delete() {
 	s=$(login_section "$name") || error "no user '$name'"
 	[ "$(level_of "$s")" = admin ] && [ "$(admins)" -le 1 ] && error "'$name' is the last admin"
 	uci delete "rpcd.$s" && uci commit rpcd || error "cannot save /etc/config/rpcd"
+	logout "$name"
 	json_init
 	json_add_boolean ok 1
 	json_dump
@@ -222,9 +261,7 @@ list)
 call)
 	read -r input
 	json_load "$input"
-	case "$2" in
-	user_set|user_delete|usb_backup|usb_restore|usb_upgrade) olt_oplog_call "$2" "$input" ;;
-	esac
+	olt_oplog_call olt-admin "$2" "$input"
 	case "$2" in
 	users) users ;;
 	user_set) user_set ;;

@@ -5,6 +5,7 @@
 # (/proc/ponvirt_olt, one "onu ..." line per ONU); with no table it answers an error, never an empty list.
 . /usr/share/libubox/jshn.sh
 . /lib/functions/olt.sh
+. /lib/functions/olt_oplog.sh
 
 TABLE=$OLT_TABLE
 
@@ -458,6 +459,7 @@ list)
 call)
 	read -r input
 	json_load "$input"
+	olt_oplog_call olt "$2" "$input"
 	case "$2" in switch|switch_set|switch_delete|mac_flush|uplink_optics|acl|acl_set)
 		olt_use_port pon1 2>/dev/null || OLT_TABLE=/dev/null
 		switch_call "$2"

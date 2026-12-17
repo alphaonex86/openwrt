@@ -1,11 +1,13 @@
 {
 	"olt-admin": {
-		"description": "The OLT's management users, operation log and USB stick",
+		"description": "The OLT's management users, AAA (TACACS+, lockout), operation log and USB stick",
 		"read": {
-			"ubus": { "olt-admin": [ "users", "oplog", "usb" ] }
+			"ubus": { "olt-admin": [ "users", "oplog", "usb" ] },
+			"uci": [ "tacplus" ]
 		},
 		"write": {
-			"ubus": { "olt-admin": [ "user_set", "user_delete", "usb_backup", "usb_restore", "usb_upgrade" ] }
+			"ubus": { "olt-admin": [ "user_set", "user_delete", "usb_backup", "usb_restore", "usb_upgrade" ] },
+			"uci": [ "tacplus" ]
 		}
 	}
 }

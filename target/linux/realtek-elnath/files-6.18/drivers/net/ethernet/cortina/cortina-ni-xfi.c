@@ -39,13 +39,13 @@ static const struct ca_xfi_mode *ca_xfi_mode_of(phy_interface_t iface)
 	return NULL;
 }
 
-static void ca_xfi_mac(void __iomem *ne, const struct ca_xfi_mode *m)
+static void ca_xfi_mac(void __iomem *ne, const struct ca_xfi_mode *m, u32 rx_cfg)
 {
 	void __iomem *pcs = ne + CA_XFI_MAC_PCS, *cfg = ne + CA_XFI_MAC_CFG;
 	const u32 cfg_clr = BIT(13) | 0x70;
 
 	/* stock's XGE MAC init (aal_ni_xge_rx_config_set, _mac_frame_len_set, __ni_flow_ctrl_init, set_mac_address) */
-	writel(CA_XFI_MAC_RX_CFG_STOCK, ne + CA_XFI_MAC_RX_CFG);
+	writel(rx_cfg, ne + CA_XFI_MAC_RX_CFG);
 	writel(CA_XFI_MAC_FRAME_LEN_STOCK, ne + CA_XFI_MAC_FRAME_LEN);
 	writel(CA_XFI_MAC_FC_STOCK, ne + CA_XFI_MAC_FC);
 	ca_xfi_rmw(ne + CA_NI_PORT_STATIC_CFG(CA_XFI_LSPID), CA_XFI_STATIC_LOW, 0);
@@ -87,7 +87,7 @@ int cortina_ni_xfi_config(void *owner, unsigned int port, struct device_node *np
 	struct eth_sds_ind sds = { .data = qx + CA_XFI_QX_SDS_DATA, .cmd = qx + CA_XFI_QX_SDS_CMD,
 				   .write = CA_XFI_SDS_WRITE, .read = CA_XFI_SDS_READ };
 	unsigned int i;
-	u32 v;
+	u32 rx_cfg, v;
 	int ret;
 
 	if (!m) {
@@ -98,6 +98,8 @@ int cortina_ni_xfi_config(void *owner, unsigned int port, struct device_node *np
 		dev_err(ni->dev, "port %u: XFI needs the QX window (reg %u), absent\n", port, CA_NI_WIN_QX);
 		return -ENODEV;
 	}
+	/* the XGE MAC RX config is the board DT's stock word (cortina,ne-stock, applied at probe): kept across the P6 reset */
+	rx_cfg = readl(ni->win[CA_NI_WIN_NI] + CA_XFI_MAC_RX_CFG);
 	syscon_shared_write_bits(&ni->glb_rst, CA_XFI_GLB_RESET_P6, CA_XFI_GLB_RESET_P6);
 	udelay(1);
 	syscon_shared_write_bits(&ni->glb_rst, CA_XFI_GLB_RESET_P6, 0);
@@ -119,7 +121,7 @@ int cortina_ni_xfi_config(void *owner, unsigned int port, struct device_node *np
 		return ret;
 	}
 	msleep(400);
-	ca_xfi_mac(ni->win[CA_NI_WIN_NI], m);
+	ca_xfi_mac(ni->win[CA_NI_WIN_NI], m, rx_cfg);
 	ret = eth_sds_ind_polarity(ni->dev, &sds, np, "rx-polarity", m->pol_word, m->pol_rx);
 	if (ret)
 		return ret;

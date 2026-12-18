@@ -338,7 +338,6 @@
 #define CA_XFI_HV_HOLD		BIT(20)		/* in CA_NI_HV_CFG_A1B8 */
 #define CA_XFI_MAC_CFG		0xb200		/* [15:14] reset pulse, [13] and [6:4] cleared */
 #define CA_XFI_MAC_RX_CFG	0xb204
-#define  CA_XFI_MAC_RX_CFG_STOCK 0x232
 #define  CA_XFI_MAC_RX_PAUSE_TERM BIT(4)	/* a received pause frame stops TX */
 #define CA_XFI_MAC_MODE		0xb208		/* [1:0] = 1: 10G; [5:4] = 3 stock's TX config */
 #define  CA_XFI_MAC_MODE_TX	(BIT(5) | BIT(4))

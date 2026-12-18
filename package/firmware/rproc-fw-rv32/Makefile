@@ -19,8 +19,13 @@ define Package/cortina-pe-fw
   DEPENDS:=@(TARGET_realtek_elnath_rtl9607f||TARGET_realtek_elnath_virt)
 endef
 
-# RTL9607F packet engine: PE address 0 = the start of its 0x80000-byte DRAM carve-out
-CORTINA_PE:=FW=cortina-pe RAM_SIZE=0x80000
+# RTL9607F packet engine: PE address 0 = the start of its 0x80000-byte DRAM carve-out. CSR 0x7c3 holds one
+# attribute nibble per 512 MiB region (8 = uncached): stock's 0x81881111 with region 0 uncached, since the host
+# reads the status and trace there and this firmware does no cache maintenance (lab, 2026-12-17).
+CORTINA_PE:=FW=cortina-pe RAM_SIZE=0x80000 MEM_ATTR_CSR=0x7c3 MEM_ATTR=0x81881118 \
+	APP_OBJS="rtl9607f_wfo_pe0.o wfo_rx.o rpmsg.o cortina_ni_tx_logic.o" \
+	APP_DIRS="$(LINUX_DIR)/drivers/net/ethernet/cortina $(LINUX_DIR)/drivers/net/flowcore" \
+	RTW89_TXRX=$(LINUX_DIR)/drivers/net/wireless/realtek/rtw89/txrx.h
 
 define Build/Prepare
 	mkdir -p $(PKG_BUILD_DIR)

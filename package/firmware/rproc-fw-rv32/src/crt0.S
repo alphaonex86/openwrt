@@ -4,6 +4,13 @@
 	.globl _start
 _start:
 	csrw	mie, zero
+#ifdef MEM_ATTR
+	li	t0, MEM_ATTR
+	csrw	MEM_ATTR_CSR, t0	/* before any store: the image region is shared with the host */
+#endif
+	lui	t0, %hi(.Linked)		/* the core resets into a 64 KiB alias of this image: go to its link address */
+	jr	%lo(.Linked)(t0)
+.Linked:
 	la	sp, __stack_top
 	la	t0, trap_entry
 	csrw	mtvec, t0		/* direct mode: every trap lands in trap_entry */

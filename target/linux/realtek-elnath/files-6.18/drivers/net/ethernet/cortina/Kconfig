@@ -25,6 +25,7 @@ config CORTINA_NI
 	depends on OF
 	depends on HAS_IOMEM
 	select PHYLIB
+	select MFD_SYSCON	# GLB +0xa0 is shared with other reset owners through the GLB syscon
 	select GPON_CORE	# its MAC source comes from the common gpon_hwaddr
 	help
 	  This driver supports the Cortina-Access NI packet engine found in

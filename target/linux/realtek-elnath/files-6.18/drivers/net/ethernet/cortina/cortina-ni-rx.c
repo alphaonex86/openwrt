@@ -3594,11 +3594,10 @@ static void cortina_ni_rx_fbm_init(struct cortina_ni *ni)
 
 	/* (1) aal_fbm_reset: soft-reset the FBM via NI GLB-ctrl +0xa0 bit17, pulse 1->0. */
 	if (ni_glb) {
-		u32 v = readl(ni_glb + CA_NI_GLB_FBM_RESET);
-
-		writel(v | CA_NI_GLB_FBM_RESET_BIT, ni_glb + CA_NI_GLB_FBM_RESET);
+		BUILD_BUG_ON(CA_NI_GLB_FBM_RESET != CA_NI_GLB_BLOCK_RESET);
+		syscon_shared_write_bits(&ni->glb_rst, CA_NI_GLB_FBM_RESET_BIT, CA_NI_GLB_FBM_RESET_BIT);
 		cortina_ni_rx_settle();
-		writel(v & ~CA_NI_GLB_FBM_RESET_BIT, ni_glb + CA_NI_GLB_FBM_RESET);
+		syscon_shared_write_bits(&ni->glb_rst, CA_NI_GLB_FBM_RESET_BIT, 0);
 		cortina_ni_rx_settle();
 	}
 
@@ -4053,12 +4052,11 @@ void cortina_ni_rx_link_up(struct cortina_ni *ni)
 	/* ★ DIAGNOSTIC: dphy_rst reset-manager (GLB+0xa0) = internal digital-PHY reset.
 	 * Ours boots 0x50302340 (many reset bits set), STOCK(working)=0x10000000, so
 	 * ours holds internal-GPHY/datapath sub-blocks in reset. */
-	if (ni->win[CA_NI_WIN_GLB] && ca_soc_has(CA_NI_GLB_EARLY_RELEASE_VAL)) {
-		void __iomem *glb = ni->win[CA_NI_WIN_GLB];
-
-		dev_info(ni->dev, "block_reset was 0x%08x -> writing 0x%08x\n",
-			 readl(glb + CA_NI_GLB_BLOCK_RESET), CA_NI_GLB_EARLY_RELEASE_VAL);
-		writel(CA_NI_GLB_EARLY_RELEASE_VAL, glb + CA_NI_GLB_BLOCK_RESET);
+	if (ca_soc_has(CA_NI_GLB_EARLY_RELEASE_VAL)) {
+		dev_info(ni->dev, "block_reset was 0x%08x -> writing 0x%08x (other owners' bits 0x%08x kept)\n",
+			 readl(ni->win[CA_NI_WIN_GLB] + CA_NI_GLB_BLOCK_RESET), CA_NI_GLB_EARLY_RELEASE_VAL,
+			 ni->glb_rst.others);
+		syscon_shared_write_bits(&ni->glb_rst, U32_MAX, CA_NI_GLB_EARLY_RELEASE_VAL);
 	}
 
 	/* ★ Load the internal-GPHY SRAM firmware + resume the uC HERE ...

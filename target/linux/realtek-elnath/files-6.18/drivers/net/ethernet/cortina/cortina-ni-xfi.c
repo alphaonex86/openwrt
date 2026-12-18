@@ -83,7 +83,7 @@ int cortina_ni_xfi_config(void *owner, unsigned int port, struct device_node *np
 {
 	struct cortina_ni *ni = owner;
 	const struct ca_xfi_mode *m = ca_xfi_mode_of(iface);
-	void __iomem *qx = ni->win[CA_NI_WIN_QX], *glb = ni->win[CA_NI_WIN_GLB] + CA_NI_GLB_BLOCK_RESET;
+	void __iomem *qx = ni->win[CA_NI_WIN_QX];
 	struct eth_sds_ind sds = { .data = qx + CA_XFI_QX_SDS_DATA, .cmd = qx + CA_XFI_QX_SDS_CMD,
 				   .write = CA_XFI_SDS_WRITE, .read = CA_XFI_SDS_READ };
 	unsigned int i;
@@ -98,9 +98,9 @@ int cortina_ni_xfi_config(void *owner, unsigned int port, struct device_node *np
 		dev_err(ni->dev, "port %u: XFI needs the QX window (reg %u), absent\n", port, CA_NI_WIN_QX);
 		return -ENODEV;
 	}
-	ca_xfi_rmw(glb, 0, CA_XFI_GLB_RESET_P6);
+	syscon_shared_write_bits(&ni->glb_rst, CA_XFI_GLB_RESET_P6, CA_XFI_GLB_RESET_P6);
 	udelay(1);
-	ca_xfi_rmw(glb, CA_XFI_GLB_RESET_P6, 0);
+	syscon_shared_write_bits(&ni->glb_rst, CA_XFI_GLB_RESET_P6, 0);
 	ca_xfi_rmw(qx + CA_XFI_QX_CTRL, 0, BIT(0));
 	ca_xfi_rmw(qx + CA_XFI_QX_CLK, 0, 0x1f);
 	usleep_range(1000, 2000);

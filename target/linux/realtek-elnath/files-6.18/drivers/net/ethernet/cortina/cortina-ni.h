@@ -11,6 +11,7 @@
 #include <linux/netdevice.h>
 #include <linux/phy.h>
 #include <linux/spinlock.h>
+#include <linux/syscon_shared_bits.h>
 #include <linux/timer.h>
 #include <linux/types.h>
 #include <linux/workqueue.h>
@@ -20,6 +21,7 @@
 #include "eth_port_netdev.h"
 #include "eth_regs_dump.h"
 #include "eth_rx_geom.h"	/* the one RX frame geometry, chains included */
+
 
 /* platform driver name; also what `ethtool -i` reports */
 #define CA_NI_DRV_NAME		"cortina-ni"
@@ -361,6 +363,7 @@ struct cortina_ni {
 	/* debugfs root (the bounded arbitrary-offset peek + the ethtool -d
 	 * decode map); NULL when debugfs is not built in */
 	struct dentry		*dbgfs;
+	struct syscon_shared	glb_rst;	/* GLB +0xa0 block_reset, shared with other reset owners */
 };
 
 /* DS PON control-frame hand-off: the NI CPU-RX path ... -- dev/MEASURED-cortina-ni.h.md sec 12. */

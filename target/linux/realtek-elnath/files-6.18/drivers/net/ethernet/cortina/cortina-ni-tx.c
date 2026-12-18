@@ -530,10 +530,11 @@ static int cortina_ni_tx_hw_init(struct cortina_ni *ni)
 	 * GPHY/MAC init) - stock's dphy_rst (GLB+0xa0) = 0x10000000, ours boots
 	 * 0x50302340 (sub-blocks held in reset).  Release-late (link_up) didn't
 	 * revive it, so try release-then-init order: release here, before init. */
-	if (ni->win[CA_NI_WIN_GLB] && ca_soc_has(CA_NI_GLB_EARLY_RELEASE_VAL)) {
-		dev_info(ni->dev, "early block_reset 0x%08x -> 0x10000000\n",
-			 readl(ni->win[CA_NI_WIN_GLB] + CA_NI_GLB_BLOCK_RESET));
-		writel(CA_NI_GLB_EARLY_RELEASE_VAL, ni->win[CA_NI_WIN_GLB] + CA_NI_GLB_BLOCK_RESET);
+	if (ca_soc_has(CA_NI_GLB_EARLY_RELEASE_VAL)) {
+		dev_info(ni->dev, "early block_reset 0x%08x -> 0x%08x (other owners' bits 0x%08x kept)\n",
+			 readl(ni->win[CA_NI_WIN_GLB] + CA_NI_GLB_BLOCK_RESET), CA_NI_GLB_EARLY_RELEASE_VAL,
+			 ni->glb_rst.others);
+		syscon_shared_write_bits(&ni->glb_rst, U32_MAX, CA_NI_GLB_EARLY_RELEASE_VAL);
 	}
 
 	/* stock aal_ni_init order: reset -> NI globals -> TX-DMA engine */

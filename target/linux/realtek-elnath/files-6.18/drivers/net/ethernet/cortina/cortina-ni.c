@@ -998,18 +998,16 @@ static u32 cortina_ni_block_reset_pulse(void __iomem *rst, u32 bit)
  * postcore_initcall below and probe.  The sequence is stock's own
  * ca_ni_global_reset order (ni, l2fe, l2tm, l3fe, tqm; index 4 = sdram skipped).
  */
-static void cortina_ni_ne_quiesce(void __iomem *glb)
+static void cortina_ni_ne_quiesce(const struct syscon_shared *r)
 {
 	static const int order[] = { 0, 1, 2, 3, 5 };	/* ni,l2fe,l2tm,l3fe,tqm */
 	int j;
 
-	writel(CA_NI_GLB_BLOCK_RESET_VAL, glb + CA_NI_GLB_BLOCK_RESET);
+	syscon_shared_write_bits(r, U32_MAX, CA_NI_GLB_BLOCK_RESET_VAL);
 	for (j = 0; j < ARRAY_SIZE(order); j++) {
-		u32 v = readl(glb + CA_NI_GLB_BLOCK_RESET);
-
-		writel(v | BIT(order[j]), glb + CA_NI_GLB_BLOCK_RESET);
+		syscon_shared_write_bits(r, BIT(order[j]), BIT(order[j]));
 		mdelay(1);
-		writel(v & ~BIT(order[j]), glb + CA_NI_GLB_BLOCK_RESET);
+		syscon_shared_write_bits(r, BIT(order[j]), 0);
 	}
 	mdelay(100);					/* final settle (stock) */
 }
@@ -1024,25 +1022,25 @@ static void cortina_ni_ne_quiesce(void __iomem *glb)
  */
 static int __init cortina_ni_early_quiesce(void)
 {
+	struct syscon_shared r;
 	struct device_node *np;
-	void __iomem *glb;
+	int ret;
 	u32 was;
 
 	np = of_find_compatible_node(NULL, NULL, CA_NI_DT_COMPATIBLE);
 	if (!np)
 		return 0;			/* not this board */
-	glb = of_iomap(np, CA_NI_WIN_GLB);
 	of_node_put(np);
-	if (!glb) {
-		pr_warn("%s: early quiesce: GLB window unmapped - the boot loader DMA did not stop: the NE keeps its targets until probe\n",
-			CA_NI_DRV_NAME);
+	ret = syscon_shared_get(&r, "cortina,glb", CA_NI_GLB_BLOCK_RESET);
+	if (ret) {
+		pr_warn("%s: early quiesce: no GLB syscon (%d) - the boot loader DMA did not stop: the NE keeps its targets until probe\n",
+			CA_NI_DRV_NAME, ret);
 		return 0;
 	}
-	was = readl(glb + CA_NI_GLB_BLOCK_RESET);
-	cortina_ni_ne_quiesce(glb);
-	pr_info("%s: NE quiesced before rootfs (block_reset 0x%08x -> 0x%08x): boot loader DMA stopped\n",
-		CA_NI_DRV_NAME, was, readl(glb + CA_NI_GLB_BLOCK_RESET));
-	iounmap(glb);
+	was = syscon_shared_read(&r);
+	cortina_ni_ne_quiesce(&r);
+	pr_info("%s: NE quiesced before rootfs (block_reset 0x%08x -> 0x%08x, other owners' bits 0x%08x kept): boot loader DMA stopped\n",
+		CA_NI_DRV_NAME, was, syscon_shared_read(&r), r.others);
 	return 0;
 }
 postcore_initcall(cortina_ni_early_quiesce);
@@ -1106,20 +1104,22 @@ static int cortina_ni_probe_engine(struct platform_device *pdev)
 	ret = cortina_ni_map_windows(ni);
 	if (ret)
 		return ret;
+	ret = syscon_shared_get(&ni->glb_rst, "cortina,glb", CA_NI_GLB_BLOCK_RESET);
+	if (ret)
+		return dev_err_probe(dev, ret, "GLB syscon (block_reset)\n");
 
 	/* ★ Release the internal-GPHY <-> NI datapath sub-blocks from ...
 	 * dev/MEASURED-cortina-ni.c.md sec 15. */
-	if (ni->win[CA_NI_WIN_GLB]) {
-		void __iomem *glb = ni->win[CA_NI_WIN_GLB];
+	{
 		/* ★★ build64: the EXACT stock ca_ni_global_reset sequence ...
 		 * dev/MEASURED-cortina-ni.c.md sec 16.  The early initcall above
 		 * has normally already done this; repeating it costs 105 ms and
 		 * keeps probe correct on a kernel where the initcall did not run. */
-		u32 was = readl(glb + CA_NI_GLB_BLOCK_RESET);
+		u32 was = syscon_shared_read(&ni->glb_rst);
 
-		cortina_ni_ne_quiesce(glb);
-		dev_info(dev, "ne-reset: sequential ni,l2fe,l2tm,l3fe,tqm at probe start (0x%08x -> 0x%08x)\n",
-			 was, readl(glb + CA_NI_GLB_BLOCK_RESET));
+		cortina_ni_ne_quiesce(&ni->glb_rst);
+		dev_info(dev, "ne-reset: sequential ni,l2fe,l2tm,l3fe,tqm at probe start (0x%08x -> 0x%08x, other owners' bits 0x%08x kept)\n",
+			 was, syscon_shared_read(&ni->glb_rst), ni->glb_rst.others);
 	}
 
 	/* ★ NE block reset DISABLED (storm bisect test): our L2FE ...
@@ -1200,8 +1200,8 @@ static int cortina_ni_probe(struct platform_device *pdev)
 	int ret = cortina_ni_probe_engine(pdev);
 	struct cortina_ni *ni = platform_get_drvdata(pdev);
 
-	if (ret && ret != -EPROBE_DEFER && ni && ni->win[CA_NI_WIN_GLB]) {
-		cortina_ni_ne_quiesce(ni->win[CA_NI_WIN_GLB]);
+	if (ret && ret != -EPROBE_DEFER && ni && !IS_ERR_OR_NULL(ni->glb_rst.map)) {
+		cortina_ni_ne_quiesce(&ni->glb_rst);
 		dev_err(&pdev->dev, "probe failed (%d): NE quiesced, this boot has no NE netdev\n", ret);
 	}
 	return ret;

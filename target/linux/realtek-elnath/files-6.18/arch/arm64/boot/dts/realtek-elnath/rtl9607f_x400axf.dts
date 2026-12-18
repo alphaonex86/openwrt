@@ -197,6 +197,21 @@
 	};
 };
 
+/* The packet engines' board words, handed to cortina-pe.elf as its host resource: <DMA-LSO VP, DMA-LSO window as
+ * the PE sees it>. Stock's PE0/1/2 own VP 9/10/11 (PE-WIFI-OFFLOAD.md); the host keeps VP 2..5. No PER doorbell
+ * word: the host takes no PE interrupt yet. */
+&pe0_rproc {
+	firmware-cfg = <9 0xf7001000>;
+};
+
+&pe1_rproc {
+	firmware-cfg = <10 0xf7001000>;
+};
+
+&pe2_rproc {
+	firmware-cfg = <11 0xf7001000>;
+};
+
 &soc_thermal {
 	deviation = <2000>;	/* the stock tree's value */
 };

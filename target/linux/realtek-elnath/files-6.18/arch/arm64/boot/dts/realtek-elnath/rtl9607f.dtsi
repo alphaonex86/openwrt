@@ -226,7 +226,7 @@
 	};
 
 	/* Packet engine 0 (RV32), our firmware only. Reset: GLB 0xa0 bits 18 then 20; clock gate: GLB 0xc8 bit 28. */
-	remoteproc-pe0 {
+	pe0_rproc: remoteproc-pe0 {
 		compatible = "cortina,pe-rproc";
 		memory-region = <&pe0_mem>;
 		firmware-name = "cortina-pe.elf";
@@ -236,7 +236,7 @@
 	};
 
 	/* Packet engine 1 (RV32), our firmware only. Reset: GLB 0xa0 bits 19 then 21; clock gate: GLB 0xc8 bit 29. */
-	remoteproc-pe1 {
+	pe1_rproc: remoteproc-pe1 {
 		compatible = "cortina,pe-rproc";
 		memory-region = <&pe1_mem>;
 		firmware-name = "cortina-pe.elf";
@@ -246,7 +246,7 @@
 	};
 
 	/* Packet engine 2 (RV32), our firmware only. Reset: GLB 0xa0 bits 31 then 9; clock gate: GLB 0xc8 bit 1. */
-	remoteproc-pe2 {
+	pe2_rproc: remoteproc-pe2 {
 		compatible = "cortina,pe-rproc";
 		memory-region = <&pe2_mem>;
 		firmware-name = "cortina-pe.elf";

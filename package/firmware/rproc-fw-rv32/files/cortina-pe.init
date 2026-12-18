@@ -1,0 +1,40 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+# Start every remoteproc whose firmware is cortina-pe.elf (rproc-rv32 never boots one itself), each in the
+# background: a refused start is logged with its state, never holds the boot.
+
+START=96
+USE_PROCD=1
+
+pe_start() {
+	local name state
+	name=$(cat "$1/name")
+	state=$(cat "$1/state")
+	if [ "$state" = running ]; then
+		logger -t cortina-pe "$name already running"
+	elif echo start > "$1/state"; then
+		logger -t cortina-pe "$name started: $(cat "$1/state")"
+	else
+		logger -p daemon.err -t cortina-pe "$name refused the start (was $state): see dmesg"
+	fi
+}
+
+start_service() {
+	local rp found=0
+
+	for rp in /sys/class/remoteproc/remoteproc*; do
+		[ "$(cat "$rp/firmware" 2>/dev/null)" = cortina-pe.elf ] || continue
+		found=$((found + 1))
+		pe_start "$rp" &
+	done
+	[ "$found" -gt 0 ] || logger -p daemon.err -t cortina-pe "no remoteproc runs cortina-pe.elf"
+}
+
+stop_service() {
+	local rp
+
+	for rp in /sys/class/remoteproc/remoteproc*; do
+		[ "$(cat "$rp/firmware" 2>/dev/null)" = cortina-pe.elf ] && [ "$(cat "$rp/state")" = running ] &&
+			{ echo stop > "$rp/state" || logger -p daemon.err -t cortina-pe "$(cat "$rp/name") refused the stop"; }
+	done
+}

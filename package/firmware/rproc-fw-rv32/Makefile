@@ -99,6 +99,8 @@ endef
 define Package/cortina-pe-fw/install
 	$(INSTALL_DIR) $(1)/lib/firmware
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/cortina-pe.elf $(1)/lib/firmware/
+	$(INSTALL_DIR) $(1)/etc/init.d
+	$(INSTALL_BIN) ./files/cortina-pe.init $(1)/etc/init.d/cortina-pe
 endef
 
 $(eval $(call HostBuild))

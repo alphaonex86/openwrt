@@ -58,6 +58,25 @@ volatile struct rfw_resource_table fw_rsc = {
 static u32 ipc;				/* the PER block, 0: the host polls the used rings */
 static int announced;
 
+/* one vendor CSR into the trace; csrr takes its number as an immediate, hence a macro */
+#define LOG_CSR(n) do { \
+	u32 v; \
+	__asm__ volatile("csrr %0, " #n : "=r"(v)); \
+	log_puts(" " #n "="); \
+	log_hex(v); \
+} while (0)
+
+/* The CSRs stock's reset code reads (0xfd1) or sets (the rest), as this core holds them when our image runs: the
+ * meanings are inferred (core id, local memory control, window base/limit pairs), the boot record confirms them. */
+static void log_vendor_csrs(void)
+{
+	log_puts("csr");
+	LOG_CSR(0xfd1); LOG_CSR(0x7c0); LOG_CSR(0x7c1); LOG_CSR(0x7c5); LOG_CSR(0x7c8);
+	LOG_CSR(0x7d0); LOG_CSR(0x7d1); LOG_CSR(0x7d2); LOG_CSR(0x7d3);
+	LOG_CSR(0x7d4); LOG_CSR(0x7d5); LOG_CSR(0x7d6); LOG_CSR(0x7d7);
+	log_puts("\n");
+}
+
 static void count(unsigned int i)
 {
 	fw_status.count[i]++;
@@ -133,6 +152,7 @@ void app_init(void)
 {
 	const char *why;
 
+	log_vendor_csrs();
 	ipc = fw_rsc.host.ncfg > CFG_IPC ? fw_rsc.host.cfg[CFG_IPC] : 0;
 	rpmsg_host_pa = fw_rsc.host.pa_lo;	/* RAM above 4 GiB: every descriptor is refused, counted CTL_BAD */
 	why = ni_setup();

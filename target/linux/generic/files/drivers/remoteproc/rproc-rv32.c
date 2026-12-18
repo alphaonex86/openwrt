@@ -28,7 +28,9 @@ struct rv32_rproc {
 	u32 rst_reg, rst_first, rst_second;	/* deassert order: first, 1 ms, second */
 	u32 gate_reg, gate_bit;			/* set = clock gated */
 	void __iomem *mem;
+	phys_addr_t mem_pa;			/* the bus address of the core's address 0 */
 	size_t mem_size;
+	u32 ncfg, cfg[RFW_HOST_CFG_WORDS];	/* DT firmware-cfg, handed to the firmware's host resource */
 	struct rfw_status __iomem *status;	/* from the firmware's vendor resource */
 	u32 last_heartbeat;
 	unsigned int misses;
@@ -126,16 +128,39 @@ static void *rv32_rproc_da_to_va(struct rproc *rproc, u64 da, size_t len, bool *
 	return (void __force *)(rp->mem + da);
 }
 
+/* Written into the cached table, which remoteproc copies over the loaded image's before the start. */
+static void rv32_rproc_fill_host(struct rv32_rproc *rp, struct rfw_rsc_host *h)
+{
+	h->pa_lo = lower_32_bits(rp->mem_pa);
+	h->pa_hi = upper_32_bits(rp->mem_pa);
+	h->ncfg = rp->ncfg;
+	memcpy(h->cfg, rp->cfg, sizeof(h->cfg));
+	dev_info(rp->dev, "host resource: RAM at %pa, %u firmware-cfg word(s)\n", &rp->mem_pa, rp->ncfg);
+}
+
 static int rv32_rproc_handle_rsc(struct rproc *rproc, u32 type, void *rsc, int offset, int avail)
 {
 	struct rv32_rproc *rp = rproc->priv;
-	const size_t hdr = offsetof(struct rfw_rsc_status, da);	/* the core passes the entry past its type */
+	const size_t hdr = sizeof(u32);		/* the core passes the entry past its type */
 	const struct rfw_rsc_status *st = rsc - hdr;
+	size_t need;
 
-	if (type != RFW_RSC_STATUS)
+	if (type == RFW_RSC_STATUS)
+		need = sizeof(struct rfw_rsc_status);
+	else if (type == RFW_RSC_HOST)
+		need = sizeof(struct rfw_rsc_host);
+	else
 		return RSC_IGNORED;
-	if (avail < (int)(sizeof(*st) - hdr) || st->len < sizeof(struct rfw_status) ||
-	    !rv32_rproc_da_to_va(rproc, st->da, st->len, NULL)) {
+	if (avail < (int)(need - hdr)) {
+		dev_err(rp->dev, "resource %u at 0x%x truncated: %d bytes, %zu needed\n", type, offset, avail,
+			need - hdr);
+		return -EINVAL;
+	}
+	if (type == RFW_RSC_HOST) {
+		rv32_rproc_fill_host(rp, rsc - hdr);
+		return RSC_HANDLED;
+	}
+	if (st->len < sizeof(struct rfw_status) || !rv32_rproc_da_to_va(rproc, st->da, st->len, NULL)) {
 		dev_err(rp->dev, "status resource at 0x%x: bad (da 0x%x len %u)\n", offset, st->da, st->len);
 		return -EINVAL;
 	}
@@ -177,6 +202,17 @@ static int rv32_rproc_of(struct rv32_rproc *rp, struct device_node *np)
 	rp->gate_reg = gate[0];
 	rp->gate_bit = gate[1];
 
+	ret = of_property_count_u32_elems(np, "firmware-cfg");
+	if (ret == -EINVAL)
+		ret = 0;			/* no property: the firmware runs without its board words */
+	if (ret < 0 || ret > RFW_HOST_CFG_WORDS)
+		return dev_err_probe(rp->dev, ret < 0 ? ret : -EINVAL, "firmware-cfg: %d words, at most %d\n", ret,
+				     RFW_HOST_CFG_WORDS);
+	rp->ncfg = ret;
+	ret = rp->ncfg ? of_property_read_u32_array(np, "firmware-cfg", rp->cfg, rp->ncfg) : 0;
+	if (ret)
+		return dev_err_probe(rp->dev, ret, "firmware-cfg\n");
+
 	mem_np = of_parse_phandle(np, "memory-region", 0);
 	if (!mem_np)
 		return dev_err_probe(rp->dev, -EINVAL, "no memory-region\n");
@@ -187,6 +223,7 @@ static int rv32_rproc_of(struct rv32_rproc *rp, struct device_node *np)
 	rp->mem = devm_ioremap_wc(rp->dev, rmem->base, rmem->size);
 	if (!rp->mem)
 		return dev_err_probe(rp->dev, -ENOMEM, "map %pa size %pa\n", &rmem->base, &rmem->size);
+	rp->mem_pa = rmem->base;
 	rp->mem_size = rmem->size;
 	return 0;
 }

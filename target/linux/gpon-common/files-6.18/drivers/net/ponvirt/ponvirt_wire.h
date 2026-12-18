@@ -45,4 +45,13 @@ static inline bool pv_ds_los(uint32_t now, uint32_t *heard_ms, uint32_t *tick_ms
 	return now - *heard_ms > PV_LOS_MS;
 }
 
+/* The OLT's LOSi twin: a tick later than PV_LOSI_MS means the VM did not run, so the wire went unobserved, not dark. */
+static inline bool pv_tick_unobserved(uint32_t now, uint32_t *tick_ms)
+{
+	bool late = *tick_ms && now - *tick_ms > PV_LOSI_MS;
+
+	*tick_ms = now;
+	return late;
+}
+
 #endif

@@ -60,6 +60,8 @@ struct pvo {
 	struct { u8 mac[ETH_ALEN]; u8 slot; bool used; u32 seen_ms; } mac[PVO_MACS];
 	u32 lit_ms[GPON_OLT_PON_ONUS];	/* per slot, when its light was last seen; 0 = never (LOSi unarmed) */
 	u64 us_frames, ds_frames, wire_drop;
+	u32 tick_ms;			/* the last tick: a late one re-arms LOSi (pv_tick_unobserved) */
+	u64 tick_late;			/* ticks the host ran too late to observe the wire */
 	bool dark;			/* the downstream laser is off: nothing reaches the ODN */
 };
 
@@ -363,8 +365,17 @@ static void pvo_losi(u32 now)
 
 static void pvo_tick(struct timer_list *t)
 {
+	u32 now = pvo_now();
+	unsigned int i;
+
 	spin_lock_bh(&pvo->lock);
-	pvo_losi(pvo_now());
+	if (pv_tick_unobserved(now, &pvo->tick_ms)) {
+		pvo->tick_late++;
+		for (i = 0; i < GPON_OLT_PON_ONUS; i++)
+			if (pvo->lit_ms[i])
+				pvo->lit_ms[i] = now;
+	}
+	pvo_losi(now);
 	gpon_olt_port_tick(&pvo->port, pvo_now());
 	spin_unlock_bh(&pvo->lock);
 	pvo_flush();
@@ -379,8 +390,9 @@ static int pvo_show(struct seq_file *m, void *v)
 	unsigned int i;
 
 	spin_lock_bh(&pvo->lock);
-	seq_printf(m, "wire %s us %llu ds %llu drop %llu pon0 rx %lu tx %lu\n", wire, pvo->us_frames,
-		   pvo->ds_frames, pvo->wire_drop, pvo->pon->stats.rx_packets, pvo->pon->stats.tx_packets);
+	seq_printf(m, "wire %s us %llu ds %llu drop %llu pon0 rx %lu tx %lu tick_late %llu\n", wire, pvo->us_frames,
+		   pvo->ds_frames, pvo->wire_drop, pvo->pon->stats.rx_packets, pvo->pon->stats.tx_packets,
+		   pvo->tick_late);
 	if (gpon_olt_port_settings_show(&pvo->port, line, sizeof(line)))
 		seq_puts(m, line);
 	for (i = 0; i < pvo->port.n_eng; i++) {

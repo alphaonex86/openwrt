@@ -36,3 +36,13 @@ CONFIG_THERMAL_OF=y
 # The BOSA's I2C bus (the GPON driver programs the GN25L95 through it).
 CONFIG_I2C=y
 CONFIG_I2C_CORTINA_BIW=y
+# the packet engines' remoteproc (rproc-rv32), its firmware our own
+CONFIG_REMOTEPROC=y
+CONFIG_RV32_REMOTEPROC=y
+# CONFIG_REMOTEPROC_CDEV is not set
+CONFIG_VIRTIO=y
+CONFIG_VIRTIO_ANCHOR=y
+# CONFIG_VIRTIO_BLK is not set
+# CONFIG_VIRTIO_DEBUG is not set
+# CONFIG_VIRTIO_NET is not set
+# CONFIG_NSM is not set

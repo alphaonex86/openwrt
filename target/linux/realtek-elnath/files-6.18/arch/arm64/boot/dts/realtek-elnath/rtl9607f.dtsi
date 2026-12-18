@@ -63,6 +63,22 @@
 			no-map;
 			reg = <0x00 0x0ffc0000 0x00 0x40000>;
 		};
+
+		/* Each packet engine's RAM: its address 0 (where stock's boot loader put its image too). */
+		pe0_mem: pe0@3000000 {
+			no-map;
+			reg = <0x00 0x03000000 0x00 0x80000>;
+		};
+
+		pe1_mem: pe1@3100000 {
+			no-map;
+			reg = <0x00 0x03100000 0x00 0x80000>;
+		};
+
+		pe2_mem: pe2@3200000 {
+			no-map;
+			reg = <0x00 0x03200000 0x00 0x80000>;
+		};
 	};
 
 
@@ -209,13 +225,43 @@
 		reg = <0x00 0xf4320000 0x00 0x1000>;
 	};
 
+	/* Packet engine 0 (RV32), our firmware only. Reset: GLB 0xa0 bits 18 then 20; clock gate: GLB 0xc8 bit 28. */
+	remoteproc-pe0 {
+		compatible = "cortina,pe-rproc";
+		memory-region = <&pe0_mem>;
+		firmware-name = "cortina-pe.elf";
+		syscon = <&glb>;
+		reset-bits = <0xa0 18 20>;
+		clock-gate = <0xc8 28>;
+	};
+
+	/* Packet engine 1 (RV32), our firmware only. Reset: GLB 0xa0 bits 19 then 21; clock gate: GLB 0xc8 bit 29. */
+	remoteproc-pe1 {
+		compatible = "cortina,pe-rproc";
+		memory-region = <&pe1_mem>;
+		firmware-name = "cortina-pe.elf";
+		syscon = <&glb>;
+		reset-bits = <0xa0 19 21>;
+		clock-gate = <0xc8 29>;
+	};
+
+	/* Packet engine 2 (RV32), our firmware only. Reset: GLB 0xa0 bits 31 then 9; clock gate: GLB 0xc8 bit 1. */
+	remoteproc-pe2 {
+		compatible = "cortina,pe-rproc";
+		memory-region = <&pe2_mem>;
+		firmware-name = "cortina-pe.elf";
+		syscon = <&glb>;
+		reset-bits = <0xa0 31 9>;
+		clock-gate = <0xc8 1>;
+	};
+
 	/* the peripheral I2C master (stock /dev/i2c-0: the GN25L95 BOSA at 0x51); its pads are GLB 0x430 bit 16 */
 	i2c0: i2c@f4329170 {
 		compatible = "cortina,ca77xx-i2c";
 		reg = <0x00 0xf4329170 0x00 0x28>;
 		clocks = <&apb_clk>;
 		clock-frequency = <100000>;
-		cortina,glb = <&glb>;
+		syscon = <&glb>;
 		cortina,glb-pinmux = <0x430 0x00010000>;
 		#address-cells = <0x01>;
 		#size-cells = <0x00>;

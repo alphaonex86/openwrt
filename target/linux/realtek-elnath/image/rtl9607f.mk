@@ -109,6 +109,7 @@ define Device/realtek_rtl9607f_x400axf
 	hostapd-basic-mbedtls wifi-scripts wireless-regdb iw \
 	ppp ppp-mod-pppoe kmod-ppp kmod-pppox kmod-pppoe \
 	miniupnpd-nftables \
-	odhcpd-ipv6only
+	odhcpd-ipv6only \
+	cortina-pe-fw
 endef
 TARGET_DEVICES += realtek_rtl9607f_x400axf

@@ -1548,8 +1548,11 @@ static u32 cortina_ni_port_reg_rd(void *ctx, u32 at)
 /* a GE port's block, the words stock touches; ~0 for a word this SoC does not decode */
 static unsigned int cortina_ni_port_regs(void *owner, unsigned int port, bool xge, u32 *pairs)
 {
+	struct cortina_ni *ni = owner;
+	/* a fixed-link port: only the words stock programs (its TXMAC word 5 is untouched by stock, its decode unproven) */
+	bool fixed = eth_port_fixed_link(ni->ports.port[port]->np);
 	const struct eth_reg_range ge[] = {
-		{ CA_NI_PORT_STATIC_CFG(port), 3 }, { CA_NI_PORT_TXMAC_CFG(port), 6 },
+		{ CA_NI_PORT_STATIC_CFG(port), 3 }, { CA_NI_PORT_TXMAC_CFG(port), fixed ? 5 : 6 },
 		{ CA_NI_PORT_RX_CNTRL_CFG(port), 1 }, { 0, 0 },
 	};
 	const struct eth_reg_range *r = ge;
@@ -1561,13 +1564,40 @@ static unsigned int cortina_ni_port_regs(void *owner, unsigned int port, bool xg
 	return eth_regs_words(r, U32_MAX);
 }
 
+#ifdef CONFIG_CORTINA_NI_XFI
+/* A SerDes port: the XFI's (10GBASE-R, or 1000BASE-X by its SFP), or a GMAC port's fixed link to an on-board peer in
+ * 2500BASE-X (HSGMII: the G01's PON node on port 4). That one's SerDes and MAC words are stock's, written at probe by
+ * the SoC's generated cortina,io-stock / cortina,ne-stock DT state; phylink never polls a fixed link. */
+static void cortina_ni_serdes_interfaces(void *owner, unsigned int port, struct device_node *np, unsigned long *ifaces)
+{
+	if (eth_port_fixed_link(np))
+		__set_bit(PHY_INTERFACE_MODE_2500BASEX, ifaces);
+	else
+		cortina_ni_xfi_interfaces(owner, port, np, ifaces);
+}
+
+static int cortina_ni_serdes_config(void *owner, unsigned int port, struct device_node *np, phy_interface_t iface)
+{
+	struct cortina_ni *ni = owner;
+
+	if (!eth_port_fixed_link(np))
+		return cortina_ni_xfi_config(owner, port, np, iface);
+	if (iface != PHY_INTERFACE_MODE_2500BASEX) {
+		dev_err(ni->dev, "port %u: no GMAC SerDes mode for %s\n", port, phy_modes(iface));
+		return -EINVAL;
+	}
+	dev_info(ni->dev, "port %u: %s fixed link, SerDes and MAC in the SoC's stock state\n", port, phy_modes(iface));
+	return 0;
+}
+#endif
+
 static const struct eth_port_ops cortina_ni_port_ops = {
 	.xmit		= cortina_ni_port_xmit,
 	.link_up	= cortina_ni_port_link_up,
 #ifdef CONFIG_CORTINA_NI_XFI
-	.xge_interfaces	= cortina_ni_xfi_interfaces,
-	.xge_config	= cortina_ni_xfi_config,
-	.xge_link	= cortina_ni_xfi_link,
+	.xge_interfaces	= cortina_ni_serdes_interfaces,
+	.xge_config	= cortina_ni_serdes_config,
+	.xge_link	= cortina_ni_xfi_link,	/* polled on the XFI only: a fixed link is phylink's own */
 	.xge_stats	= &cortina_ni_xfi_stats,
 #endif
 	.ge_stats	= &cortina_ni_ge_stats,

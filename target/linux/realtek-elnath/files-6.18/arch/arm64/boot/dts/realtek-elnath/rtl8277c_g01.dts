@@ -207,3 +207,19 @@
 &ni_xge1 {
 	sfp = <&sfp_xge1>;
 };
+
+/* the PON node (the GPON MAC and its E21/E31 cores) on NI port 4's HSGMII: stock ca-ne.ko "Port 4 connect to HSGMII",
+ * its kmsg "ethernet port 4 interface type: 10"; the node's 0x88b6 tunnel and the ONUs' data are untagged on it (stock's
+ * eth0.6.4095 is its own smux view), so the netdev is the raw port, which gpon_olt_node takes by its name */
+&ni_ports {
+	port@4 {
+		reg = <4>;
+		label = "node";
+		phy-mode = "2500base-x";
+
+		fixed-link {
+			speed = <2500>;
+			full-duplex;
+		};
+	};
+};

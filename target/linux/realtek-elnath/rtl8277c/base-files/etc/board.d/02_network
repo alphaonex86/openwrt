@@ -9,6 +9,8 @@ board_config_update
 case "$(board_name)" in
 hsgq,g01)
 	ucidef_set_interface_lan "ge1 ge2 ge3 ge4 xge1"
+	# the PON node's port, unbridged: gpon_olt_node's 0x88b6 link needs it up and its frames for itself
+	ucidef_set_interface "node" device "node" protocol "none"
 	;;
 esac
 

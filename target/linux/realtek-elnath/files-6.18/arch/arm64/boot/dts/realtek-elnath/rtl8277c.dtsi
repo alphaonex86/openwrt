@@ -4161,7 +4161,7 @@
 
 		/* front-panel sockets by NI port; panel order from the stock eth0.N map
 		 * (NI 3..0 = eth0.2..5 = GE1..4, NI 6 = eth0.7 = the SFP+ XGE) */
-		ports {
+		ni_ports: ports {
 			#address-cells = <0x01>;
 			#size-cells = <0x00>;
 			port@0 { reg = <0>; label = "ge4"; phy-handle = <&ni_gphy1>; };

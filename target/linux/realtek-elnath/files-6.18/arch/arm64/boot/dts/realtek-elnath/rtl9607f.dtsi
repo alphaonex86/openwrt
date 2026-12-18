@@ -261,7 +261,7 @@
 		reg = <0x00 0xf4329170 0x00 0x28>;
 		clocks = <&apb_clk>;
 		clock-frequency = <100000>;
-		syscon = <&glb>;
+		cortina,glb = <&glb>;
 		cortina,glb-pinmux = <0x430 0x00010000>;
 		#address-cells = <0x01>;
 		#size-cells = <0x00>;

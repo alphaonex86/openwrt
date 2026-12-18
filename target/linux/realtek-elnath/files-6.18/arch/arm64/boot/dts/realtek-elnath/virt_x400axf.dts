@@ -17,4 +17,13 @@
 		stdout-path = "serial0:115200n8";
 		bootargs = "earlycon console=ttyAMA0,115200";
 	};
+
+	glb: syscon@f4320000 {
+		compatible = "cortina,glb", "syscon";
+		reg = <0x00 0xf4320000 0x00 0x1000>;
+	};
 };
+
+/* The packet engines as the X400AXF has them (virt/rtl9607f), their RAM at the same offsets inside virt RAM */
+#define RTL9607F_PE_RAM(n)	0x00 (0x43000000 + (n) * 0x100000) 0x00 0x80000
+#include "rtl9607f-pe.dtsi"

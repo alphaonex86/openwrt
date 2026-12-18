@@ -14,6 +14,6 @@ define Device/virt_x400axf
 	luci-base luci-mod-admin-full luci-theme-bootstrap \
 	uhttpd uhttpd-mod-ubus rpcd rpcd-mod-file \
 	ppp ppp-mod-pppoe kmod-ppp kmod-pppox kmod-pppoe \
-	odhcpd-ipv6only
+	odhcpd-ipv6only cortina-pe-fw
 endef
 TARGET_DEVICES += virt_x400axf

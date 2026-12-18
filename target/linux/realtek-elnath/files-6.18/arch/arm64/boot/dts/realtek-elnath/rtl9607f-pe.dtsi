@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/* The RTL9607F packet engines (RV32, our firmware only), started by rproc-rv32. The includer defines &glb (the GLB
+ * syscon) and RTL9607F_PE_RAM(n): the reg of engine n's 512 KiB RAM, its address 0. */
+
+/ {
+	reserved-memory {
+		#address-cells = <0x02>;
+		#size-cells = <0x02>;
+		ranges;
+
+		pe0_mem: pe0 {
+			no-map;
+			reg = <RTL9607F_PE_RAM(0)>;
+		};
+
+		pe1_mem: pe1 {
+			no-map;
+			reg = <RTL9607F_PE_RAM(1)>;
+		};
+
+		pe2_mem: pe2 {
+			no-map;
+			reg = <RTL9607F_PE_RAM(2)>;
+		};
+	};
+
+	/* Reset: GLB 0xa0 bits 18 then 20; clock gate: GLB 0xc8 bit 28. */
+	remoteproc-pe0 {
+		compatible = "cortina,pe-rproc";
+		memory-region = <&pe0_mem>;
+		firmware-name = "cortina-pe.elf";
+		syscon = <&glb>;
+		reset-bits = <0xa0 18 20>;
+		clock-gate = <0xc8 28>;
+	};
+
+	/* Reset: GLB 0xa0 bits 19 then 21; clock gate: GLB 0xc8 bit 29. */
+	remoteproc-pe1 {
+		compatible = "cortina,pe-rproc";
+		memory-region = <&pe1_mem>;
+		firmware-name = "cortina-pe.elf";
+		syscon = <&glb>;
+		reset-bits = <0xa0 19 21>;
+		clock-gate = <0xc8 29>;
+	};
+
+	/* Reset: GLB 0xa0 bits 31 then 9; clock gate: GLB 0xc8 bit 1. */
+	remoteproc-pe2 {
+		compatible = "cortina,pe-rproc";
+		memory-region = <&pe2_mem>;
+		firmware-name = "cortina-pe.elf";
+		syscon = <&glb>;
+		reset-bits = <0xa0 31 9>;
+		clock-gate = <0xc8 1>;
+	};
+};

@@ -22,6 +22,9 @@ onu_volume() {
 onu_rootfs_data_size() {
 	case "$(board_name)" in
 	hsgq,g01) echo 16MiB ;;
+	# stock's own UBI (/proc/mtd, dev results/stock_firmware/RTL9607F/HSGQ/X400AXF/dump.txt): 998 PEBs, its 7 volumes
+	# take 603 LEBs of 124 KiB, ~371 stay free after UBI's reserves; 16 MiB = 133 LEBs, the volume made on the unit
+	hsgq,x400axf) echo 16MiB ;;
 	esac
 }
 

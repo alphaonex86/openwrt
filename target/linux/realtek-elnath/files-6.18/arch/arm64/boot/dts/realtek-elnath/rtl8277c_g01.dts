@@ -173,18 +173,19 @@
 	};
 };
 
-/* the USB-A port: VBUS switched by bank3 pin4 (stock usb-vbus-gpio) */
+/* the USB-A port: VBUS switched by bank3 pin4 (stock usb-vbus-gpio). Disabled: on the real unit the DWC3 probe's
+ * first register read stalls the bus (2026-12-17, RAM boot); the stock GLB/reset/clock order is an OWED census row */
 &usb2phy {
-	status = "okay";
+	status = "disabled";
 };
 
 &usb3phy {
 	vbus-gpios = <&gpio3 4 0>;
-	status = "okay";
+	status = "disabled";
 };
 
 &usb_dwc3 {
-	status = "okay";
+	status = "disabled";
 };
 
 &i2c0 {

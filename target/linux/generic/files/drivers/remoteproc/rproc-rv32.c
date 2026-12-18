@@ -168,18 +168,9 @@ static int rv32_rproc_handle_rsc(struct rproc *rproc, u32 type, void *rsc, int o
 	return RSC_HANDLED;
 }
 
-/* remoteproc refuses a firmware vdev without .kick; no PE doorbell is wired yet, the firmware polls its vrings. */
-static void rv32_rproc_kick(struct rproc *rproc, int vqid)
-{
-	struct rv32_rproc *rp = rproc->priv;
-
-	dev_warn_once(rp->dev, "kick of vq %d rings no doorbell (not ported): the firmware polls\n", vqid);
-}
-
 static const struct rproc_ops rv32_rproc_ops = {
 	.start = rv32_rproc_start,
 	.stop = rv32_rproc_stop,
-	.kick = rv32_rproc_kick,
 	.da_to_va = rv32_rproc_da_to_va,
 	.handle_rsc = rv32_rproc_handle_rsc,
 	.parse_fw = rproc_elf_load_rsc_table,

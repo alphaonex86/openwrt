@@ -5574,6 +5574,7 @@ int rtw89_core_start(struct rtw89_dev *rtwdev)
 
 	return 0;
 }
+EXPORT_SYMBOL(rtw89_core_start);
 
 void rtw89_core_stop(struct rtw89_dev *rtwdev)
 {
@@ -5623,6 +5624,7 @@ void rtw89_core_stop(struct rtw89_dev *rtwdev)
 	rtw89_mac_pwr_off(rtwdev);
 	rtw89_hci_reset(rtwdev);
 }
+EXPORT_SYMBOL(rtw89_core_stop);
 
 u8 rtw89_acquire_mac_id(struct rtw89_dev *rtwdev)
 {
@@ -6638,6 +6640,8 @@ struct rtw89_dev *rtw89_alloc_ieee80211_hw(struct device *device,
 	rtwdev->fw.req.firmware = firmware;
 	rtwdev->fw.fw_format = fw_format;
 	rtwdev->support_mlo = support_mlo;
+	init_completion(&rtwdev->cal_done);
+	complete_all(&rtwdev->cal_done);
 
 	rtw89_debug(rtwdev, RTW89_DBG_CHAN, "probe driver %s chanctx\n",
 		    no_chanctx ? "without" : "with");
@@ -6655,6 +6659,7 @@ EXPORT_SYMBOL(rtw89_alloc_ieee80211_hw);
 
 void rtw89_free_ieee80211_hw(struct rtw89_dev *rtwdev)
 {
+	wait_for_completion(&rtwdev->cal_done);
 	kfree(rtwdev->ops);
 	kfree(rtwdev->rfe_data);
 	release_firmware(rtwdev->fw.req.firmware);

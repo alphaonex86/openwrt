@@ -122,6 +122,7 @@ void rtw89_led_set_gpio8(struct led_classdev *led,
 		rtw89_write8_clr(rtwdev, R_AX_GPIO_EXT_CTRL + 1,
 				 B_AX_GPIO_OUT_8 >> 8);
 }
+EXPORT_SYMBOL(rtw89_led_set_gpio8);
 
 /* The one place brightness changes enter the driver, whatever asked for them --
  * a trigger, sysfs, or our own deinit.

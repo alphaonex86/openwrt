@@ -287,8 +287,8 @@ CONFIG_WLAN_VENDOR_REALTEK=y
 # caused the ~half-boots SoC hang @26s on the 2.4G path. RTL_CARDS is default-y,
 # so keep it explicitly off.
 # CONFIG_RTL_CARDS is not set
-# 5 GHz RTW8852CE [10ec:c852] behind pcie0 -- mainline rtw89, built-in like the
-# rest of the WLAN stack.  Firmware embedded via EXTRA_FIRMWARE (the OpenWrt
+# 5 GHz RTW8852CE [10ec:c852] behind pcie0 -- mainline rtw89; rtl9607f/config-default
+# makes the drivers modules (kmod-rtw89-elnath) so procd hotplug serves their calibration.  Firmware embedded via EXTRA_FIRMWARE (the OpenWrt
 # rtl8852ce-firmware package needs the linux-firmware tarball, absent from dl/).
 CONFIG_RTW89=y
 CONFIG_RTW89_CORE=y

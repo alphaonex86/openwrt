@@ -73,11 +73,33 @@ factory_get() {
 	done
 }
 
+# Runs "$@" with the vendor config UBI volume mounted read-only at $CONFIG_DIR; returns its
+# status, 3 when the volume does not mount. The volume is never written.
+config_volume_with() {
+	local rc
+	CONFIG_DIR=$(mktemp -d "${TMPDIR:-/tmp}/.onu_config.XXXXXX") || return 3
+	if mount -t ubifs -o ro "$(unit_volume ubi_Config)" "$CONFIG_DIR" 2>/dev/null; then
+		"$@"
+		rc=$?
+		umount "$CONFIG_DIR" || rc=3
+	else
+		rc=3
+	fi
+	rmdir "$CONFIG_DIR"
+	return "$rc"
+}
+
+# CONFIG_VALUE = key $2 of $CONFIG_DIR/$1 (empty when absent); 3 when the file is unreadable.
+config_value() {
+	[ -r "$CONFIG_DIR/$1" ] || return 3
+	CONFIG_VALUE=$(sed -n "s/.*Name=\"$2\"[^V]*Value=\"\([^\"]*\)\".*/\1/p" "$CONFIG_DIR/$1" | head -n 1)
+}
+
 # One rtk_factory verb from the vendor config UBI volume (Cortina: its XML MIB in a UBIFS,
 # the hardware half in config_hs.xml); the stock AP is the 2.4 GHz radio's, MIB radio 1.
 # Prints the value; returns 1 when the unit has none, 3 when the volume does not mount.
 config_volume_get() {
-	local file=config_hs.xml key mnt v rc=0
+	local file=config_hs.xml key v
 	case "$1" in
 	mac) key=ELAN_MAC_ADDR ;;
 	sn) key=GPON_SN ;;
@@ -87,22 +109,25 @@ config_volume_get() {
 	customer_wlan_psk) file=config.xml key=WLAN1_WPA_PSK ;;
 	*) return 1 ;;
 	esac
-	mnt=$(mktemp -d "${TMPDIR:-/tmp}/.onu_config.XXXXXX") || return 3
-	if mount -t ubifs -o ro "$(unit_volume ubi_Config)" "$mnt" 2>/dev/null; then
-		[ -r "$mnt/$file" ] || rc=3
-		v=$(sed -n "s/.*Name=\"$key\"[^V]*Value=\"\([^\"]*\)\".*/\1/p" "$mnt/$file" 2>/dev/null | head -n 1)
-		umount "$mnt" || rc=3
-	else
-		rc=3
-	fi
-	rmdir "$mnt"
-	[ "$rc" = 0 ] || return "$rc"
+	config_volume_with config_value "$file" "$key" || return 3
+	v=$CONFIG_VALUE
 	[ -n "$v" ] || return 1
 	case "$1:$v" in
 	mac:[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F])
 		v=$(echo "$v" | sed 's/../&:/g; s/:$//') ;;
 	esac
 	printf '%s\n' "$v"
+}
+
+# This unit's WiFi calibration for vendor radio $1 (its PCIe controller) into file $2: an
+# rtw89 efuse overlay (rtk_factory wlan_cal). 1 when the unit has none, 3 when unreadable.
+unit_wifi_cal() {
+	unit_volume ubi_Config > /dev/null || return 1
+	config_volume_with wifi_cal_from_config "$1" "$2"
+}
+
+wifi_cal_from_config() {
+	${ONU_RTK_FACTORY:-/usr/sbin/rtk_factory} wlan_cal "$CONFIG_DIR/config_hs.xml" "$1" "$2"
 }
 
 # This unit's LABEL WiFi pair into WIFI_SSID/WIFI_PSK (operator 2026-10-16): the factory

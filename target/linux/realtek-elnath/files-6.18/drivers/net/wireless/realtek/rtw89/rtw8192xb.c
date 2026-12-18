@@ -1173,6 +1173,9 @@ static void rtw8192xb_efuse_parsing_tssi(struct rtw89_dev *rtwdev,
 				    "[TSSI][EFUSE] path=%d mcs[%d]=0x%x\n",
 				    i, j, tssi->tssi_mcs[i][j]);
 	}
+
+	rtwdev->efuse.cal_blank = !memchr_inv(tssi->tssi_mcs[RF_PATH_A], 0xff,
+					      sizeof(tssi->tssi_mcs[RF_PATH_A]));
 }
 
 static bool _decode_efuse_gain(u8 data, s8 *high, s8 *low)

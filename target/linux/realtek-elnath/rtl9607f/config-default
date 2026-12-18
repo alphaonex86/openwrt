@@ -46,3 +46,14 @@ CONFIG_VIRTIO_ANCHOR=y
 # CONFIG_VIRTIO_DEBUG is not set
 # CONFIG_VIRTIO_NET is not set
 # CONFIG_NSM is not set
+# rtw89 as modules over the built-in mac80211: loaded from /etc/modules.d once procd hotplug
+# runs, so the calibration request (hotplug.d/firmware/11-rtw89-caldata) is answered; the
+# firmware ships in kmod-rtw89-elnath, not EXTRA_FIRMWARE.
+CONFIG_RTW89=m
+CONFIG_RTW89_CORE=m
+CONFIG_RTW89_PCI=m
+CONFIG_RTW89_8852C=m
+CONFIG_RTW89_8852CE=m
+CONFIG_RTW89_8192XB=m
+CONFIG_RTW89_8192XBE=m
+CONFIG_EXTRA_FIRMWARE="regulatory.db regulatory.db.p7s"

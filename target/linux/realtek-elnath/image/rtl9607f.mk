@@ -37,9 +37,10 @@ define Device/realtek_rtl9607f_x400axf
   #                              uci access and file reads for the UI
   #     luci-base luci-mod-admin-full luci-theme-bootstrap - the UI core,
   #       the standard admin pages (status/system/network) and the theme
-  #   WiFi AP userspace (M3d). mac80211/cfg80211 + both drivers are BUILT-IN
-  #   kernel (config-6.18), NOT kmod-mac80211, so nothing pulls the userspace
-  #   wifi plumbing implicitly -- list it all here:
+  #   WiFi AP userspace (M3d). mac80211/cfg80211 are BUILT-IN kernel
+  #   (config-6.18), NOT kmod-mac80211; both drivers are kmod-rtw89-elnath
+  #   (modules.mk, so procd hotplug answers their calibration request), and
+  #   nothing pulls the userspace wifi plumbing implicitly -- list it all here:
   #     wpad-basic-mbedtls - hostapd+wpa_supplicant, WPA2-PSK(psk2)+SAE, the
   #                          same lean variant proven on realtek-luna/hsgq_x111w
   #     wifi-scripts       - /sbin/wifi + the netifd wireless handlers +
@@ -106,7 +107,7 @@ define Device/realtek_rtl9607f_x400axf
   DEVICE_PACKAGES := dnsmasq firewall4 \
 	luci-base luci-mod-admin-full luci-theme-bootstrap \
 	uhttpd uhttpd-mod-ubus rpcd rpcd-mod-file \
-	hostapd-basic-mbedtls wifi-scripts wireless-regdb iw \
+	kmod-rtw89-elnath hostapd-basic-mbedtls wifi-scripts wireless-regdb iw \
 	ppp ppp-mod-pppoe kmod-ppp kmod-pppox kmod-pppoe \
 	miniupnpd-nftables \
 	odhcpd-ipv6only \

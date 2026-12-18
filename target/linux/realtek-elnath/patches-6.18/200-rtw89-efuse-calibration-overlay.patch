@@ -1,0 +1,113 @@
+From: OpenWrt realtek-elnath
+Subject: rtw89: a blank chip's calibration from userspace, as an efuse overlay
+
+A board whose card ships with a blank efuse keeps its WiFi calibration in its
+own flash. Ask userspace for rtw89/cal-<bus>-<dev>.bin (the caldata hotplug
+path) when the chip reports no TSSI calibration, take only the bytes the efuse
+left 0xff, and re-parse. Asynchronous: the driver probes before the rootfs.
+Without an answer the driver says so once and the TX power stays low.
+
+--- a/drivers/net/wireless/realtek/rtw89/efuse.c
++++ b/drivers/net/wireless/realtek/rtw89/efuse.c
+@@ -7,6 +7,8 @@
+ #include "mac.h"
+ #include "reg.h"
+ 
++#include <linux/firmware.h>
++
+ #define EF_FV_OFSET 0x5ea
+ #define EF_CV_MASK GENMASK(7, 4)
+ #define EF_CV_INV 15
+@@ -263,6 +265,82 @@
+ 	return 0;
+ }
+ 
++static void rtw89_efuse_cal_name(struct rtw89_dev *rtwdev, char *name, size_t len)
++{
++	snprintf(name, len, "rtw89/cal-%s-%s.bin", dev_bus_name(rtwdev->dev),
++		 dev_name(rtwdev->dev));
++}
++
++/* A blank chip's calibration lives in the unit's flash, outside the driver's
++ * reach: userspace answers rtw89/cal-<bus>-<dev>.bin with a logical-map overlay
++ * and only bytes the efuse left 0xff are taken. Asynchronous, as the driver
++ * probes before the root filesystem exists; it applies from the next channel
++ * set. Without it the TSSI target stays at the blank efuse's: low power.
++ */
++static void rtw89_efuse_cal_done(const struct firmware *fw, void *context)
++{
++	struct rtw89_dev *rtwdev = context;
++	u8 *map = rtwdev->cal_map;
++	u32 i, taken = 0;
++	char name[64];
++	int ret;
++
++	rtw89_efuse_cal_name(rtwdev, name, sizeof(name));
++	if (fw && fw->size > rtwdev->cal_map_size)
++		rtw89_err(rtwdev, "%s is %zu bytes, the logical map %u: ignored\n",
++			  name, fw->size, rtwdev->cal_map_size);
++	else if (fw)
++		for (i = 0; i < fw->size; i++)
++			if (map[i] == 0xff && fw->data[i] != 0xff) {
++				map[i] = fw->data[i];
++				taken++;
++			}
++
++	if (taken) {
++		wiphy_lock(rtwdev->hw->wiphy);
++		ret = rtwdev->chip->ops->read_efuse(rtwdev, map,
++						    RTW89_EFUSE_BLOCK_IGNORE);
++		wiphy_unlock(rtwdev->hw->wiphy);
++		if (ret)
++			rtw89_err(rtwdev, "%s: efuse re-parse failed (%d)\n", name, ret);
++	}
++	if (rtwdev->efuse.cal_blank)
++		rtw89_err(rtwdev, "uncalibrated: blank efuse and no calibration from %s, TX power stays low\n",
++			  name);
++	else
++		rtw89_info(rtwdev, "efuse: %u calibration bytes from %s\n", taken, name);
++
++	release_firmware(fw);
++	kfree(rtwdev->cal_map);
++	rtwdev->cal_map = NULL;
++	complete_all(&rtwdev->cal_done);
++}
++
++static void rtw89_efuse_cal_request(struct rtw89_dev *rtwdev, const u8 *log_map,
++				    u32 size)
++{
++	char name[64];
++	int ret;
++
++	rtw89_efuse_cal_name(rtwdev, name, sizeof(name));
++	rtwdev->cal_map = kmemdup(log_map, size, GFP_KERNEL);
++	if (!rtwdev->cal_map) {
++		rtw89_err(rtwdev, "uncalibrated: no memory to ask %s\n", name);
++		return;
++	}
++	rtwdev->cal_map_size = size;
++	reinit_completion(&rtwdev->cal_done);
++	ret = request_firmware_nowait(THIS_MODULE, FW_ACTION_UEVENT, name,
++				      rtwdev->dev, GFP_KERNEL, rtwdev,
++				      rtw89_efuse_cal_done);
++	if (ret) {
++		rtw89_err(rtwdev, "uncalibrated: cannot ask %s (%d)\n", name, ret);
++		kfree(rtwdev->cal_map);
++		rtwdev->cal_map = NULL;
++		complete_all(&rtwdev->cal_done);
++	}
++}
++
+ int rtw89_parse_efuse_map_ax(struct rtw89_dev *rtwdev)
+ {
+ 	u32 phy_size = rtwdev->chip->physical_efuse_size;
+@@ -324,6 +402,9 @@
+ 		goto out_free;
+ 	}
+ 
++	if (rtwdev->efuse.cal_blank)
++		rtw89_efuse_cal_request(rtwdev, log_map, log_size);
++
+ out_free:
+ 	kfree(dav_phy_map);
+ 	kfree(log_map);

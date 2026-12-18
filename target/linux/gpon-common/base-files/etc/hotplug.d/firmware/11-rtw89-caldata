@@ -1,0 +1,19 @@
+#!/bin/sh
+# rtw89 asks for rtw89/cal-pci-<domain>:<bus>:<dev>.<fn>.bin when its efuse carries no
+# calibration: this unit's own, read-only from the vendor config. The vendor numbers its
+# radios by PCIe controller, the PCI domain. The values are never logged.
+[ "$ACTION" = add ] || exit 0
+case "$FIRMWARE" in rtw89/cal-pci-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]:*.bin) ;; *) exit 0 ;; esac
+
+. /lib/functions/caldata.sh
+. /lib/functions/onu-identity.sh
+
+dev=${FIRMWARE#rtw89/cal-pci-}
+radio=$((0x${dev%%:*}))
+umask 077
+cal=$(mktemp) || caldata_die "rtw89 radio $radio: no temporary file"
+trap 'rm -f "$cal"' EXIT
+unit_wifi_cal "$radio" "$cal"
+rc=$?
+[ "$rc" = 0 ] || caldata_die "rtw89 radio $radio: no calibration in the vendor config (rc $rc)"
+caldata_sysfsload_from_file "$cal" 0 "$(wc -c < "$cal")"

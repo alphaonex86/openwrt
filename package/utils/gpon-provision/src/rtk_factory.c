@@ -397,7 +397,9 @@ static const char *xml_value(const uint8_t *buf, long len, const char *key)
 	for (i = 0; i + pl <= len; i++) {
 		if (memcmp(buf + i, pat, pl))
 			continue;
-		const uint8_t *v = (const uint8_t *)memmem(buf + i, len - i, "Value=\"", 7);
+		/* the Value of THIS element: a Name without one is absent, never its neighbour's */
+		const uint8_t *gt = (const uint8_t *)memchr(buf + i, '>', len - i);
+		const uint8_t *v = (const uint8_t *)memmem(buf + i, (gt ? gt - buf : len) - i, "Value=\"", 7);
 		if (!v)
 			return NULL;
 		v += 7;
@@ -907,6 +909,144 @@ static int do_all(const char *part)
 	return 0;
 }
 
+/*
+ * wlan_cal: one radio's calibration from the vendor config (config_hs.xml, read-only) as an
+ * rtw89 logical-efuse overlay: 0xff = not given, the driver takes only bytes its own efuse
+ * left blank. Paths A/B only (C/D are reserved on these 2-path chips); "%d" in a key is the
+ * vendor's radio index (its PCIe controller). An all-zero field is the vendor's "not
+ * calibrated" and stays 0xff. Values never reach stdout or stderr: keys only.
+ */
+#define WCAL_LEN	0x300
+#define WCAL_SCALAR	0	/* one decimal byte; arrays are n two-hex-digit bytes */
+
+static const struct wcal_field {
+	uint16_t off;
+	uint8_t n;
+	const char *key;
+} WCAL[] = {
+	{ 0x210,  6, "HW_2G_CCK_TSSI_A" },
+	{ 0x216,  5, "HW_2G_BW40_1S_TSSI_A" },
+	{ 0x222, 14, "HW_5G_BW40_1S_TSSI_A" },
+	{ 0x23a,  6, "HW_2G_CCK_TSSI_B" },
+	{ 0x240,  5, "HW_2G_BW40_1S_TSSI_B" },
+	{ 0x24c, 14, "HW_5G_BW40_1S_TSSI_B" },
+	{ 0x2b9, WCAL_SCALAR, "HW_XCAP_WLAN%d_AX" },
+	{ 0x2d0, WCAL_SCALAR, "HW_THERMAL_A_WLAN%d" },
+	{ 0x2d1, WCAL_SCALAR, "HW_THERMAL_B_WLAN%d" },
+	{ 0x2d4, WCAL_SCALAR, "HW_RX_GAINGAP_2G_OFDM_AB" },
+	{ 0x2d6, WCAL_SCALAR, "HW_RX_GAINGAP_2G_CCK_AB" },
+	{ 0x2d8, WCAL_SCALAR, "HW_RX_GAINGAP_5GL_AB" },
+	{ 0x2da, WCAL_SCALAR, "HW_RX_GAINGAP_5GM_AB" },
+	{ 0x2dc, WCAL_SCALAR, "HW_RX_GAINGAP_5GH_AB" },
+};
+
+static int hex_nibble(char c)
+{
+	if (c >= '0' && c <= '9') return c - '0';
+	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+	return -1;
+}
+
+static int any_nonzero(const uint8_t *p, unsigned n)
+{
+	while (n--)
+		if (*p++)
+			return 1;
+	return 0;
+}
+
+/* -> 0 with out[0..n) filled, -1 when v is not exactly that shape. */
+static int wcal_decode(const char *v, uint8_t n, uint8_t *out)
+{
+	char *end;
+	unsigned long x;
+	uint8_t i;
+
+	if (n == WCAL_SCALAR) {
+		if (*v < '0' || *v > '9')
+			return -1;
+		errno = 0;
+		x = strtoul(v, &end, v[0] == '0' && (v[1] == 'x' || v[1] == 'X') ? 16 : 10);
+		if (errno || *end || x > 0xff)
+			return -1;
+		out[0] = (uint8_t)x;
+		return 0;
+	}
+	for (i = 0; i < n; i++) {
+		int hi = hex_nibble(v[0]), lo = hi < 0 ? -1 : hex_nibble(v[1]);
+
+		if (hi < 0 || lo < 0)
+			return -1;
+		out[i] = (uint8_t)(hi << 4 | lo);
+		v += 2;
+		if (*v != (i + 1 < n ? ',' : '\0'))
+			return -1;
+		v += i + 1 < n;
+	}
+	return 0;
+}
+
+/* -> 0 written, 1 the config carries none of these keys, 3 unreadable or malformed. */
+static int do_wlan_cal(const char *xml, const char *radio, const char *out)
+{
+	uint8_t map[WCAL_LEN], val[16];
+	unsigned given = 0, i;
+	ssize_t got = 0, r;
+	char key[64], *end;
+	long idx;
+	int fd;
+
+	idx = strtol(radio, &end, 10);
+	if (*radio < '0' || *radio > '9' || *end || idx > 7) {
+		fprintf(stderr, "rtk_factory: wlan_cal radio index '%s' is not 0..7\n", radio);
+		return 2;
+	}
+	fd = open(xml, O_RDONLY);
+	if (fd < 0) { perror(xml); return 3; }
+	while (got < FILE_MAX && (r = read(fd, filebuf + got, FILE_MAX - got)) != 0) {
+		if (r < 0) {
+			if (errno == EINTR)
+				continue;
+			perror(xml);
+			close(fd);
+			return 3;
+		}
+		got += r;
+	}
+	if (close(fd)) { perror(xml); return 3; }
+	if (got >= FILE_MAX) {
+		fprintf(stderr, "rtk_factory: %s is %d bytes or more - refusing it\n", xml, FILE_MAX);
+		return 3;
+	}
+
+	memset(map, 0xff, sizeof map);
+	for (i = 0; i < sizeof WCAL / sizeof WCAL[0]; i++) {
+		const struct wcal_field *f = &WCAL[i];
+		uint8_t n = f->n ? f->n : 1;
+		const char *v;
+
+		snprintf(key, sizeof key, f->key, (int)idx);
+		v = xml_value(filebuf, (long)got, key);
+		if (!v)
+			continue;
+		if (wcal_decode(v, f->n, val)) {
+			fprintf(stderr, "rtk_factory: %s in %s is malformed - no calibration taken\n",
+				key, xml);
+			return 3;
+		}
+		if (any_nonzero(val, n)) {
+			memcpy(map + f->off, val, n);
+			given++;
+		}
+	}
+	if (!given) {
+		fprintf(stderr, "rtk_factory: %s carries no WiFi calibration for radio %ld\n", xml, idx);
+		return 1;
+	}
+	return emit_file(out, map, sizeof map);
+}
+
 int main(int argc, char **argv)
 {
 	const char *part = "config", *verb;
@@ -926,7 +1066,8 @@ int main(int argc, char **argv)
 			"wlan_xcap|wlan_reg_domain|"
 			"olt_mode|sw_ver1|sw_ver2|product_code|wlan_ssid|wlan_psk|"
 			"customer_wlan_ssid|customer_wlan_psk|all|"
-			"optical_cal|laser_cal|bosa_cal <outfile>>\n");
+			"optical_cal|laser_cal|bosa_cal <outfile>>\n"
+			"       rtk_factory wlan_cal <config_hs.xml> <radio> <outfile>\n");
 		return 2;
 	}
 	verb = argv[a];
@@ -937,6 +1078,14 @@ int main(int argc, char **argv)
 		return do_optical_cal(part);
 	if (!strcmp(verb, "laser_cal"))
 		return do_laser_cal(part);
+
+	if (!strcmp(verb, "wlan_cal")) {
+		if (a + 3 >= argc) {
+			fprintf(stderr, "usage: rtk_factory wlan_cal <config_hs.xml> <radio> <outfile>\n");
+			return 2;
+		}
+		return do_wlan_cal(argv[a + 1], argv[a + 2], argv[a + 3]);
+	}
 
 	if (!strcmp(verb, "bosa_cal")) {
 		if (a + 1 >= argc) {

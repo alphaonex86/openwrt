@@ -41,8 +41,6 @@ struct rv32_rproc {
 	struct regmap *syscon;
 	u32 rst_reg, rst_first, rst_second;	/* deassert order: first, 1 ms, second */
 	u32 gate_reg, gate_bit;			/* set = clock gated */
-	u32 db_reg, db_val;			/* DT "doorbell": the syscon word .kick writes */
-	bool db;				/* false when DT has no doorbell: .kick only logs */
 	void __iomem *atu;			/* NULL: the core's address 0 already is mem_pa (virt) */
 	void __iomem *mem;
 	phys_addr_t mem_pa;			/* the bus address of the core's address 0 */
@@ -242,7 +240,8 @@ static int rv32_carveout_map(struct rproc *rproc, struct rproc_mem_entry *mem)
 
 static int rv32_carveout_release(struct rproc *rproc, struct rproc_mem_entry *mem)
 {
-	iounmap(mem->va);
+	if (mem->va)	/* never mapped: the boot failed before the allocation */
+		iounmap(mem->va);
 	return 0;
 }
 
@@ -263,13 +262,19 @@ static int rv32_rsc_scan_cb(u32 type, void *rsc, int offset, int avail, void *da
 
 	if (type == RFW_RSC_CARVEOUT) {
 		const struct fw_rsc_carveout *c = rsc;
-		int vdev;
+		int vdev, end = 0;
 
 		if (avail < (int)sizeof(*c)) {
 			dev_err(rp->dev, "carveout rsc at 0x%x truncated: %d bytes\n", offset, avail);
 			return -EINVAL;
 		}
-		if (sscanf((const char *)c->name, "vdev%dbuffer", &vdev) == 1) {
+		/* exactly "vdev<N>buffer": %n is reached only past "buffer", then the name must end */
+		if (strnlen((const char *)c->name, sizeof(c->name)) == sizeof(c->name)) {
+			dev_err(rp->dev, "carveout rsc at 0x%x: name not terminated\n", offset);
+			return -EINVAL;
+		}
+		if (sscanf((const char *)c->name, "vdev%dbuffer%n", &vdev, &end) == 1 && end &&
+		    !c->name[end]) {
 			/* The core looks the buffer up by this name (remoteproc_virtio.c:385) and, with
 			 * mem->va set, takes pa = rproc_va_to_pa(va) (:400-403) — wrong for an ioremap
 			 * address. Register it without alloc callbacks and va NULL, dma carrying the PE
@@ -336,24 +341,23 @@ static int rv32_rproc_parse_fw(struct rproc *rproc, const struct firmware *fw)
 		return ret;
 	ret = rsc_table_for_each_entry(rproc->table_ptr, rproc->table_sz,
 				       &rproc->dev, rv32_rsc_scan_cb, &scan);
-	if (ret)
+	if (ret) {
+		/* the core skips its own cleanup on a parse_fw error: drop what this scan registered */
 		dev_err(&rproc->dev, "vdev carve-out registration failed: %d\n", ret);
+		rproc_resource_cleanup(rproc);
+		kfree(rproc->cached_table);
+		rproc->cached_table = NULL;
+		rproc->table_ptr = NULL;
+	}
 	return ret;
 }
 
-/* The doorbell register is not known yet: DT "doorbell" = <syscon reg value> carries it once found.
- * Without it there is nothing to ring (the firmware polls its rings), so .kick only says so once. */
+/* No doorbell register is known yet: the firmware polls its rings, so .kick only says so once. */
 static void rv32_rproc_kick(struct rproc *rproc, int vq_id)
 {
 	struct rv32_rproc *rp = rproc->priv;
 
-	if (!rp->db) {
-		dev_warn_once(rp->dev, "no doorbell = <reg value> in DT: vq %d kick dropped\n", vq_id);
-		return;
-	}
-	if (rv32_rproc_bits(rp, rp->db_reg, ~0u, rp->db_val))
-		dev_warn_once(rp->dev, "doorbell 0x%08x <- 0x%08x failed, vq %d kick lost\n",
-			rp->db_reg, rp->db_val, vq_id);
+	dev_warn_once(rp->dev, "no doorbell known: vq %d kick dropped, the firmware polls\n", vq_id);
 }
 
 static const struct rproc_ops rv32_rproc_ops = {
@@ -373,7 +377,7 @@ static int rv32_rproc_of(struct rv32_rproc *rp, struct device_node *np)
 {
 	struct reserved_mem *rmem;
 	struct device_node *mem_np;
-	u32 rst[3], gate[2], db[2];
+	u32 rst[3], gate[2];
 	int ret;
 
 	rp->syscon = syscon_regmap_lookup_by_phandle(np, "syscon");
@@ -390,13 +394,6 @@ static int rv32_rproc_of(struct rv32_rproc *rp, struct device_node *np)
 	rp->rst_second = rst[2];
 	rp->gate_reg = gate[0];
 	rp->gate_bit = gate[1];
-
-	ret = of_property_read_u32_array(np, "doorbell", db, ARRAY_SIZE(db));
-	if (ret && ret != -EINVAL)	/* -EINVAL: no doorbell in DT, .kick logs once and drops the kick */
-		return dev_err_probe(rp->dev, ret, "doorbell = <syscon reg value>\n");
-	rp->db = !ret;
-	rp->db_reg = db[0];
-	rp->db_val = db[1];
 
 	ret = of_property_count_u32_elems(np, "firmware-cfg");
 	if (ret == -EINVAL)

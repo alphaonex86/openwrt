@@ -256,19 +256,19 @@ static inline void ni_rmw(struct cortina_ni *ni, u32 off, u32 clr, u32 set)
 
 /* ⚠ cortina_ni_rx_pool_eqid() WAS HERE AND IS DELETED ...
  * dev/MEASURED-cortina-ni-rx.c.md sec 17. */
-static int cortina_ni_rx_push_buf(struct cortina_ni *ni, u32 eqid, u32 pa,
-				  unsigned int timeout_us)
+static int cortina_ni_rx_push_buf(struct cortina_ni *ni, u32 port, u32 eqid,
+				  u32 pa, unsigned int timeout_us)
 {
-	void __iomem *rdy = ni_base(ni) +
-			    CA_NI_QM_CPU_PUSH_READY(CA_NI_RX_CPU_PORT);
+	void __iomem *rdy = ni_base(ni) + CA_NI_QM_CPU_PUSH_READY(port);
 	unsigned int i;
 
+	if (port >= CA_NI_RX_PUSH_PORTS)	/* an EQ id no pool of ours owns */
+		return -EINVAL;
 	for (i = 0; i < timeout_us; i++) {
 		if (readl(rdy) & CA_NI_QM_PUSH_READY) {
 			writel((pa & CA_NI_QM_PUSH_ADDR) |
 			       FIELD_PREP(CA_NI_QM_PUSH_EQID, eqid),
-			       ni_base(ni) +
-			       CA_NI_QM_CPU_PUSH_PADDR(CA_NI_RX_CPU_PORT));
+			       ni_base(ni) + CA_NI_QM_CPU_PUSH_PADDR(port));
 			return 0;
 		}
 		udelay(1);
@@ -1263,6 +1263,7 @@ static int cortina_ni_rx_poll_voq(struct cortina_ni *ni, unsigned int voq,
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 45. */
 	for (i = 0; i < nrecycle; i++) {
 		if (unlikely(cortina_ni_rx_push_buf(ni,
+				CA_NI_RX_PUSH_PORT(recycle[i] & CA_NI_QM_PUSH_EQID),
 				recycle[i] & CA_NI_QM_PUSH_EQID,
 				recycle[i],
 				CA_NI_RX_PUSH_TIMEOUT_NAPI_US))) {
@@ -3177,7 +3178,9 @@ static int cortina_ni_rx_push_seed(struct cortina_ni *ni)
 			u32 pa = CA_NI_RX_CPU_POOL_PHYS + pools[p].base_off +
 				 i * pools[p].bufsz;
 
-			ret = cortina_ni_rx_push_buf(ni, pools[p].eqid, pa,
+			ret = cortina_ni_rx_push_buf(ni,
+						     CA_NI_RX_PUSH_PORT(pools[p].eqid),
+						     pools[p].eqid, pa,
 						     CA_NI_RX_PUSH_TIMEOUT_US);
 			if (ret)
 				break;

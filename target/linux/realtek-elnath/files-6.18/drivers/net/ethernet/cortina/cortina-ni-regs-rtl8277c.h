@@ -367,6 +367,11 @@
 #define CA_NI_RX_EQ_ID		4
 #undef CA_NI_RX_EQ_ID2
 #define CA_NI_RX_EQ_ID2		5
+/* one push port per pool, as stock: EQ4 -> 0x636c, EQ5 -> 0x6374 (its regs.log) */
+#undef CA_NI_RX_PUSH_PORT
+#define CA_NI_RX_PUSH_PORT(eqid)	((u32)(eqid) - CA_NI_RX_EQ_ID)
+#undef CA_NI_RX_PUSH_PORTS
+#define CA_NI_RX_PUSH_PORTS	2
 #undef CA_NI_RX_EQ12_ID
 #define CA_NI_RX_EQ12_ID	0
 #undef CA_NI_RX_EQ12_TOTAL_BUF

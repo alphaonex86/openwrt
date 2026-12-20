@@ -2720,6 +2720,9 @@ static_assert(CA_NI_L3FE_STG0_CTRL_VAL & CA_NI_NI_FLOWCTRL_EN_BIT,
 
 /* driver-side RX geometry */
 #define CA_NI_RX_CPU_PORT		0	/* CPU port 0, voq 0 */
+/* CPU push port of an RX pool's buffers: every pool through port 0 here */
+#define CA_NI_RX_PUSH_PORT(eqid)	CA_NI_RX_CPU_PORT
+#define CA_NI_RX_PUSH_PORTS		1
 #define CA_NI_RX_VOQ			0
 #define CA_NI_RX_PORT			0	/* ingress LAN port */
 /* total CPU-PUSH pool = EQ13 primary + EQ14 overflow + EQ8 RMU-alloc.  EQ12 is

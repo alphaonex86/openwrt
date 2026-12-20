@@ -1497,6 +1497,8 @@ enum cortina_ni_win {
  * at ~4 and the ready bit stays low - so the poll must be bounded. */
 #define CA_NI_QM_CPU_PUSH_READY(p)	(0x63c8 + (p) * 8)	/* build87: OLD offset RESTORED - live-stock: 0x63c8=0x80000000 (valid ready-bit); 0x7324 reads blank/abort */
 #define  CA_NI_QM_PUSH_READY		BIT(31)
+/* 1 = every CPU_PUSH_PADDR write waits for its CPU_PUSH_READY bit (this chip, above) */
+#define CA_NI_QM_PUSH_READY_GATED	1
 /* generous per-push ready timeout (us); bounds the seed loop, can't hang */
 #define CA_NI_RX_PUSH_TIMEOUT_US	1000
 /* Per-pool empty-buffer status = the REAL inactive_bid_cntr at 0x6388+eqid*4

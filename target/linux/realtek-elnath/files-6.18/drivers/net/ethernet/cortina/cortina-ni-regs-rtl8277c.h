@@ -99,7 +99,10 @@
 #undef CA_NI_QM_CPU_PUSH_PADDR
 #define CA_NI_QM_CPU_PUSH_PADDR(p)	(0x636c + (p) * 8)
 #undef CA_NI_QM_CPU_PUSH_READY
-#define CA_NI_QM_CPU_PUSH_READY(p)	(0x6368 + (p) * 8)
+#define CA_NI_QM_CPU_PUSH_READY(p)	(0x6368 + (p) * 8)	/* port 0 only: 0x6370+ is not decoded (abort) */
+/* stock writes its push words back to back and never reads a ready word (G01 stock regs.log) */
+#undef CA_NI_QM_PUSH_READY_GATED
+#define CA_NI_QM_PUSH_READY_GATED	0
 #undef CA_NI_QM_EQM_PA_REQ
 #define CA_NI_QM_EQM_PA_REQ(eqid)	(0x6328 + (eqid) * 4)
 #undef CA_NI_QM_EQM_INACTIVE_BID

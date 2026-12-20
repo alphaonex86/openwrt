@@ -265,7 +265,7 @@ static int cortina_ni_rx_push_buf(struct cortina_ni *ni, u32 port, u32 eqid,
 	if (port >= CA_NI_RX_PUSH_PORTS)	/* an EQ id no pool of ours owns */
 		return -EINVAL;
 	for (i = 0; i < timeout_us; i++) {
-		if (readl(rdy) & CA_NI_QM_PUSH_READY) {
+		if (!CA_NI_QM_PUSH_READY_GATED || (readl(rdy) & CA_NI_QM_PUSH_READY)) {
 			writel((pa & CA_NI_QM_PUSH_ADDR) |
 			       FIELD_PREP(CA_NI_QM_PUSH_EQID, eqid),
 			       ni_base(ni) + CA_NI_QM_CPU_PUSH_PADDR(port));

@@ -3771,6 +3771,40 @@ static void cortina_ni_rx_axi_reo_init(struct cortina_ni *ni)
 /* L3QM CPU-EPP ring init (stock aal_l3qm_init_cpu_epp, port0/voq0)    */
 /* ------------------------------------------------------------------ */
 
+/* Stock QM drain-ring bases of the PE ports (X400AXF read 2026-12-20, sitting
+ * 20261220-p2q-paddr-eqcfg0): port 2 q0..3 in PE0 DLM, q4..7 in PE1 DLM, port 3
+ * in DDR.  QM side only: the PE1 DLM ring words are NOT written, they fall inside
+ * our PE1 .text; our PE1 consumer of P2Q4..7 is owed (pending.py). */
+static const struct cortina_ni_reg_run cortina_ni_stock_pe_epp_paddr[] = {
+	{ CA_NI_QM_EPP64_PADDR_START(2, 0), 1, 0x9021de00 },
+	{ CA_NI_QM_EPP64_PADDR_START(2, 1), 1, 0x9021ea80 },
+	{ CA_NI_QM_EPP64_PADDR_START(2, 2), 1, 0x9021f100 },
+	{ CA_NI_QM_EPP64_PADDR_START(2, 3), 1, 0x9021f780 },
+	{ CA_NI_QM_EPP64_PADDR_START(2, 4), 1, 0x9081de00 },
+	{ CA_NI_QM_EPP64_PADDR_START(2, 5), 1, 0x9081ea80 },
+	{ CA_NI_QM_EPP64_PADDR_START(2, 6), 1, 0x9081f100 },
+	{ CA_NI_QM_EPP64_PADDR_START(2, 7), 1, 0x9081f780 },
+	{ CA_NI_QM_EPP64_PADDR_START(3, 0), 1, 0x0da00000 },
+	{ CA_NI_QM_EPP64_PADDR_START(3, 1), 1, 0x0da08000 },
+	{ CA_NI_QM_EPP64_PADDR_START(3, 2), 1, 0x0da10000 },
+	{ CA_NI_QM_EPP64_PADDR_START(3, 3), 1, 0x0da18000 },
+	{ CA_NI_QM_EPP64_PADDR_START(3, 4), 1, 0x0da20000 },
+	{ CA_NI_QM_EPP64_PADDR_START(3, 5), 1, 0x0da28000 },
+	{ CA_NI_QM_EPP64_PADDR_START(3, 6), 1, 0x0da30000 },
+	{ CA_NI_QM_EPP64_PADDR_START(3, 7), 1, 0x0da38000 },
+};
+
+static void cortina_ni_rx_pe_ring_init(struct cortina_ni *ni)
+{
+	int wrote = cortina_ni_rx_stock_runs(ni, cortina_ni_stock_pe_epp_paddr,
+					     ARRAY_SIZE(cortina_ni_stock_pe_epp_paddr), "cortina,pe-epp-stock");
+
+	if (wrote < 0)
+		dev_info(ni->dev, "pe-ring: no stock PE drain-ring table for this SoC (%d), nothing written\n", wrote);
+	else
+		dev_info(ni->dev, "pe-ring: wrote %d EPP64_PADDR_START(2/3,q) = stock\n", wrote);
+}
+
 static void cortina_ni_rx_epp_init(struct cortina_ni *ni)
 {
 	struct cortina_ni_rx *rx = ni->rx;
@@ -3817,6 +3851,8 @@ static void cortina_ni_rx_epp_init(struct cortina_ni *ni)
 		writel(wptr, ni_base(ni) +
 		       CA_NI_QM_EPP64_RDPTR(CA_NI_RX_CPU_PORT, i));
 	}
+
+	cortina_ni_rx_pe_ring_init(ni);
 
 	/* ★★ THE FIX: set 0x6a3c bit2 (cmd_mode/GO = the EPP ...
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 186. */

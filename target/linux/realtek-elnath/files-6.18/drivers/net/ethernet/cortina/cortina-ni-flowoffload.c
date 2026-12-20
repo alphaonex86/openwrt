@@ -109,8 +109,17 @@
 #define CN_TE_PM_BYTE_FIELD		0	/* total bytes, measured */
 #define CN_TE_POL_FLOW_GRP_CTRL(g)	(0x9118 + 4 * (g))	/* 32 policers each */
 #define  CN_TE_POL_GRP_NO_POLICING	0x500	/* type 0, ipg 20: the reset value */
+/* Stock's default-action policer (pol 192) group: flow_default_action_init's
+ * policer_mode_set(192, 1) sets the group type to 2 (stock reads 0x502). */
+#define CN_TE_POL_DEFAULT_ACTION_ID	192
+#define CN_TE_POL_DEFAULT_ACTION_GRP	(CN_TE_POL_DEFAULT_ACTION_ID / 32)
+#define  CN_TE_POL_GRP_DEFAULT_ACTION	0x502
+/* Group 7: stock's type-3 shared-meter pool base (pol 0xe2..0xff); stock
+ * reads it 0x502 too (2026-12-19 capture, meta.words[105]). */
+#define CN_TE_POL_TYPE3_POOL_GRP	7
 #define CN_FLOW_MIB_FIRST		32	/* pol_id 0..31 stay the meter band */
-#define CN_FLOW_MIBS			(256 - CN_FLOW_MIB_FIRST)
+/* stock never gives a flow pol >= 192: groups 6/7 are not the counter band */
+#define CN_FLOW_MIBS			(CN_TE_POL_DEFAULT_ACTION_ID - CN_FLOW_MIB_FIRST)
 
 /*
  * Action FIB, "normal" mode = action groups 18 + 20 (a_mask 0x140000),
@@ -2666,15 +2675,24 @@ static int cn_l3e_verify_profile_invariants(struct cn_l3e *l3e)
 }
 
 /* The per-flow counters as stock runs them: TE_PM enabled, free-running, and
- * every flow policer group passing traffic unmetered. */
+ * every flow policer group passing traffic unmetered, but groups 6 and 7 in
+ * stock's type. */
 static void cn_te_pm_enable(struct cn_l3e *l3e)
 {
 	u32 v = readl(l3e->ne_base + CN_TE_PM_CTRL);
+	u32 grp, want;
 	int g;
 
-	for (g = 0; g < 8; g++)
-		writel(CN_TE_POL_GRP_NO_POLICING,
-		       l3e->ne_base + CN_TE_POL_FLOW_GRP_CTRL(g));
+	for (g = 0; g < 8; g++) {
+		want = (g == CN_TE_POL_DEFAULT_ACTION_GRP ||
+			g == CN_TE_POL_TYPE3_POOL_GRP) ?
+		       CN_TE_POL_GRP_DEFAULT_ACTION : CN_TE_POL_GRP_NO_POLICING;
+		writel(want, l3e->ne_base + CN_TE_POL_FLOW_GRP_CTRL(g));
+		grp = readl(l3e->ne_base + CN_TE_POL_FLOW_GRP_CTRL(g));
+		if (grp != want)
+			dev_warn(l3e->dev, "l3fe: TE_POL_FLOW_GRP_CTRL%d reads %#x, wrote %#x\n",
+				 g, grp, want);
+	}
 	writel(v & ~(CN_TE_PM_DISABLE | CN_TE_PM_READ_CLEAR),
 	       l3e->ne_base + CN_TE_PM_CTRL);
 	v = readl(l3e->ne_base + CN_TE_PM_CTRL);

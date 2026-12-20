@@ -2382,6 +2382,7 @@ enum cortina_ni_win {
 #define  CA_NI_L2FE_PDPID_IDX_DBUF	BIT(6)
 #define  CA_NI_L2FE_PDPID_IDX_MYMAC	BIT(7)
 #define CA_NI_RX_CPU_PDPID		0x09	/* AAL_PPORT_CPU physical dest (no ES port) */
+#define CA_NI_RX_CPU_LDPID_HI		0x17	/* stock maps ldpid 0x10..0x17 (all 4 idx) -> CPU_PDPID */
 /* ★ L2FE ARB deep-buffer (dbuf) table = the L3FE-free source of BM-header deep_q.
  * ARB_CTRL.dbuf_sel picks flow-table(1) vs PORT_DBUF-table(0); we use PORT_DBUF,
  * whose entry matches the resolved dest-ldpid and outputs dbuf_flg. */

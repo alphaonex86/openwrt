@@ -1562,6 +1562,29 @@ static void cortina_ni_rx_flow_dbuf_init(struct cortina_ni *ni)
 		 a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
 }
 
+/* The CPU ldpid rows past CPU_0 (the table writes 0x10): stock maps 0x11..
+ * CA_NI_RX_CPU_LDPID_HI, all four {my_mac, dbuf} rows, to the CPU pdpid. */
+static int cortina_ni_rx_cpu_ldpid_map(struct cortina_ni *ni)
+{
+	u32 ldpid, i, idx;
+	int ret;
+
+	if (!ca_soc_has(CA_NI_RX_CPU_LDPID_HI))
+		return 0;
+	for (ldpid = CA_NI_RX_CPU_LDPID + 1; ldpid <= CA_NI_RX_CPU_LDPID_HI; ldpid++) {
+		for (i = 0; i < 4; i++) {
+			idx = ldpid | ((i & 1) ? CA_NI_L2FE_PDPID_IDX_DBUF : 0) |
+			      ((i & 2) ? CA_NI_L2FE_PDPID_IDX_MYMAC : 0);
+			writel(FIELD_PREP(CA_NI_L2FE_PDPID_MAP_PDPID, CA_NI_RX_CPU_PDPID),
+			       ni_base(ni) + CA_NI_L2FE_PDPID_MAP_DATA);
+			ret = cortina_ni_rx_ind_store(ni, CA_NI_L2FE_PDPID_MAP_ACCESS, idx);
+			if (ret)
+				return ret;
+		}
+	}
+	return 0;
+}
+
 static void cortina_ni_rx_arb_deepq_init(struct cortina_ni *ni)
 {
 	u32 d0, d1, i, e;
@@ -1600,6 +1623,9 @@ static void cortina_ni_rx_arb_deepq_init(struct cortina_ni *ni)
 	}
 	dev_info(ni->dev, "pdpid: map written ([0x19]=0x%02x (build101 override, stock=0x0d), [0x32]=0x08 QM); L3_LAN routed to pdpid 0x%02x\n",
 		 pdpid_l3lan, pdpid_l3lan);
+	if (cortina_ni_rx_cpu_ldpid_map(ni))
+		dev_err(ni->dev, "pdpid: CPU ldpid rows 0x%02x..0x%02x NOT written - frames to them miss the CPU\n",
+			CA_NI_RX_CPU_LDPID + 1, CA_NI_RX_CPU_LDPID_HI);
 
 	/* ★★ REMOVED the LDPID->CPU redirect (was ... -- dev/MEASURED-cortina-ni-rx.c.md sec 55. */
 	dev_info(ni->dev,

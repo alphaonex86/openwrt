@@ -314,6 +314,11 @@
 #undef CA_NI_STOCK_TABLES_ELNATH
 #define CA_NI_STOCK_TABLES_ELNATH	0
 
+/* stock G01 writes these five EQM words after the EQ CFG, before the commit (its trace, names unknown) */
+#undef CA_NI_QM_EQM_TAIL_WORDS
+#define CA_NI_QM_EQM_TAIL_WORDS	{ 0x6300, 0x09240001 }, { 0x6304, 0x295d16a3 }, { 0x6308, 0x00000005 }, \
+	{ 0x630c, 0x00000010 }, { 0x6310, 0x00000000 }
+
 /* NI port 6 XFI: the QX window (reg 14), GLB 0x98 bit31, the MAC (ca-ne aal_sds_mode_set: XFI 10G, fiber 1G) */
 #define CA_XFI_GLB_RESET_P6	BIT(31)		/* in CA_NI_GLB_BLOCK_RESET, pulsed */
 #define CA_XFI_LSPID		6		/* the port's PLE source port */

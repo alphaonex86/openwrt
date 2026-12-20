@@ -3376,6 +3376,23 @@ static void __maybe_unused cortina_ni_rx_match_stock_qm(struct cortina_ni *ni)
 		dev_info(ni->dev, "match-stock-qm: wrote %d QM cfg regs (EQ8/12 pools, DWRR, per-queue, misc)\n", wrote);
 }
 
+static const struct eth_reg_val cortina_ni_eqm_tail[] = { CA_NI_QM_EQM_TAIL_WORDS };
+
+/* write each word, read it back: a mismatch is logged, the init goes on */
+static void cortina_ni_rx_eqm_tail(struct cortina_ni *ni, const struct eth_reg_val *words, unsigned int n)
+{
+	unsigned int i;
+	u32 got;
+
+	for (i = 0; i < n; i++) {
+		writel(words[i].val, ni_base(ni) + words[i].off);
+		got = readl(ni_base(ni) + words[i].off);
+		if (got != words[i].val)
+			dev_warn(ni->dev, "RX: EQM word 0x%04x reads 0x%08x, wrote 0x%08x\n",
+				 words[i].off, got, words[i].val);
+	}
+}
+
 static int cortina_ni_rx_eq_init(struct cortina_ni *ni)
 {
 	struct cortina_ni_rx *rx = ni->rx;
@@ -3544,6 +3561,8 @@ static int cortina_ni_rx_eq_init(struct cortina_ni *ni)
 	 * excluded from the table (see cortina_ni_stock_qm_cfg) - bisecting the hang.
 	 * DWRR weights + per-queue profile-sel only. */
 	cortina_ni_rx_match_stock_qm(ni);
+
+	cortina_ni_rx_eqm_tail(ni, cortina_ni_eqm_tail, ARRAY_SIZE(cortina_ni_eqm_tail));
 
 	/* (4) COMMIT: latch both bid ranges into the empty-buffer manager
 	 * (stock aal_l3qm_load_eq_config).  Until this fires the pushed PAs

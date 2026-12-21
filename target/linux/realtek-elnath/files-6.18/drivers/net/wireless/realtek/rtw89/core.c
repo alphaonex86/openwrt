@@ -1133,6 +1133,9 @@ rtw89_core_tx_update_desc_info(struct rtw89_dev *rtwdev,
 		pkt_type = rtw89_core_tx_btc_spec_pkt_notify(rtwdev, tx_req);
 		rtw89_core_tx_update_he_qos_htc(rtwdev, tx_req, pkt_type);
 		rtw89_core_tx_update_ampdu_info(rtwdev, tx_req, pkt_type);
+		/* stock PE1 writes body3 BK = !AGG_EN on every data frame;
+		 * the EAPOL/a_ctrl bk=true above must survive, so OR it in */
+		desc_info->bk |= !desc_info->agg_en;
 		rtw89_core_tx_update_llc_hdr(rtwdev, desc_info, skb);
 		break;
 	case RTW89_CORE_TX_TYPE_FWCMD:

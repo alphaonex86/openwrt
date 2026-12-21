@@ -1407,6 +1407,9 @@ static atomic_t cn_flow_refused_full = ATOMIC_INIT(0);
 static atomic_t cn_flow_refused_dup = ATOMIC_INIT(0);
 static atomic_t cn_flow_refused_err = ATOMIC_INIT(0);
 static atomic_t cn_flow_refused_last = ATOMIC_INIT(0);
+/* The __LINE__ of the last -EOPNOTSUPP refusal's return (which branch
+ * refused); written and read under cn_flow_offload_mutex like the ledger. */
+static int cn_flow_refused_last_line;
 
 static void cn_flow_refused_account(int err)
 {
@@ -2087,8 +2090,10 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 	u8 gw_dmac[6];			/* next-hop MAC; may be REPLACED below */
 	bool got_dmac_lo = a->dmac_valid, got_dmac_hi = a->dmac_valid;
 
-	if (!cn_l3e || !cn_l3e_install_ok)
+	if (!cn_l3e || !cn_l3e_install_ok) {
+		cn_flow_refused_last_line = __LINE__;
 		return -EOPNOTSUPP;
+	}
 
 	/* ★ THE 5-TUPLE AND THE ACTION COME DECIDED ...
 	 * dev/MEASURED-cortina-ni-flowoffload.c.md sec 79. */
@@ -2123,8 +2128,10 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 						     ctx->idev, k->ip_da,
 						     &vlan_pppoe, &vlan_wan_sid);
 	}
-	if (vlan_wan)
+	if (vlan_wan) {
+		cn_flow_refused_last_line = __LINE__;
 		return -EOPNOTSUPP;
+	}
 	if (ds_leg) {
 		/* The DS egress is an NI port picked by its FDB ldpid; a WiFi
 		 * station's MAC can sit in that FDB too, and the flow then leaves
@@ -2133,10 +2140,12 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 		    odev->netdev_ops->ndo_setup_tc != cortina_ni_setup_tc) {
 			cn_rep_dbg("refuse: DS leg egress %s is not an NI port (keeps SW path)\n",
 				   odev ? netdev_name(odev) : "none");
+			cn_flow_refused_last_line = __LINE__;
 			return -EOPNOTSUPP;
 		}
 		if (!hw_ds_offload) {
 			cn_rep_dbg("refuse: DS/reply leg, hw_ds_offload=0 (keeps the CPU punt path)\n");
+			cn_flow_refused_last_line = __LINE__;
 			return -EOPNOTSUPP;
 		}
 		/* lazy one-time arm, so flipping the param at runtime cannot
@@ -2144,6 +2153,7 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 		if (cn_l3e_arm_ds(cn_l3e)) {
 			hw_ds_offload = false;
 			pr_warn("cortina-l3fe: DS leg arm FAILED - hw_ds_offload forced OFF (US offload unaffected)\n");
+			cn_flow_refused_last_line = __LINE__;
 			return -EOPNOTSUPP;
 		}
 	}
@@ -2189,6 +2199,7 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 			cn_rep_dbg("refuse: %s leg - the rule says sid=%#x, the WAN chain says sid=%#x (vid %u)\n",
 				   ds_leg ? "DS" : "US", pppoe_sid,
 				   vlan_wan_sid, vlan_wan_vid);
+			cn_flow_refused_last_line = __LINE__;
 			return -EOPNOTSUPP;
 		}
 		/* The US leg's encap is driven by pppoe_sid a few lines below ...
@@ -2217,15 +2228,18 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 		atomic_inc(ds_leg ? &cn_pppoe_ds_refused : &cn_pppoe_us_refused);
 		cn_rep_dbg("refuse: PPPoE-WAN flow on the %s leg (hw_pppoe=0; stays on the SW fastpath; sid=%#x)\n",
 			   ds_leg ? "DS" : "US", pppoe_sid);
+		cn_flow_refused_last_line = __LINE__;
 		return -EOPNOTSUPP;
 	case CN_PPPOE_LEG_NO_PUSH:
 		atomic_inc(&cn_pppoe_us_refused);
 		cn_rep_dbg("refuse: session %#x armed but this US rule has no PPPOE_PUSH - cannot express it\n",
 			   READ_ONCE(cn_l3e->data_pppoe_session));
+		cn_flow_refused_last_line = __LINE__;
 		return -EOPNOTSUPP;
 	case CN_PPPOE_LEG_UNEXPECTED_PUSH:
 		cn_rep_dbg("refuse: unexpected PPPoE push on the DS leg (sid=%#x)\n",
 			   pppoe_sid);
+		cn_flow_refused_last_line = __LINE__;
 		return -EOPNOTSUPP;
 	}
 
@@ -2236,6 +2250,7 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 		if (err) {
 			cn_rep_dbg("refuse: no PON data path armed (set_us_egress %d)\n",
 				   err);
+			cn_flow_refused_last_line = __LINE__;
 			return -EOPNOTSUPP;
 		}
 		/* ★ The WAN's 802.1Q tag goes ON THIS ACTION - see ...
@@ -2244,6 +2259,7 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 		if (err) {
 			cn_rep_dbg("refuse: WAN VLAN %u not programmable into the action (%d)\n",
 				   vlan_wan_vid, err);
+			cn_flow_refused_last_line = __LINE__;
 			return -EOPNOTSUPP;
 		}
 	}
@@ -2258,6 +2274,7 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 	 * dev/MEASURED-cortina-ni-flowoffload.c.md sec 90. */
 	if (!got_dmac_lo || !got_dmac_hi) {
 		cn_rep_dbg("refuse: no ETH-mangle next-hop DMAC (keeps SW path)\n");
+		cn_flow_refused_last_line = __LINE__;
 		return -EOPNOTSUPP;
 	}
 	/* ★ SUSPECTED (kernel source read, ONE tier - so it is GATED, ...
@@ -2280,6 +2297,7 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 	if (!is_valid_ether_addr(gw_dmac)) {
 		cn_rep_dbg("refuse: %s leg next-hop DMAC %pM is not unicast (keeps SW path)\n",
 			   ds_leg ? "DS" : "US", gw_dmac);
+		cn_flow_refused_last_line = __LINE__;
 		return -EOPNOTSUPP;
 	}
 	if (!ds_leg) {
@@ -2289,6 +2307,7 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 
 		if (lut < 0) {
 			cn_rep_dbg("refuse: L2-FDB next-hop add failed (keeps SW path)\n");
+			cn_flow_refused_last_line = __LINE__;
 			return -EOPNOTSUPP;
 		}
 		act.mac_da_idx = lut;		/* egr_lutidx = the FDB entry index */
@@ -2306,6 +2325,7 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 		if (lut < 0) {
 			cn_rep_dbg("refuse: DS next-hop %pM not in the L2-FDB (keeps SW path)\n",
 				   gw_dmac);
+			cn_flow_refused_last_line = __LINE__;
 			return -EOPNOTSUPP;
 		}
 		if (hw_ds_lan_ldpid >= 0)
@@ -2315,6 +2335,7 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 			cn_rep_dbg("refuse: DS next-hop %pM FDB ldpid=0x%02x not a LAN NI port 0..%u (keeps SW path; force with hw_ds_lan_ldpid=)\n",
 				   gw_dmac, lan_ldpid,
 				   CN_L3E_LAN_PORT_LDPID_MAX);
+			cn_flow_refused_last_line = __LINE__;
 			return -EOPNOTSUPP;
 		}
 		cn_l3e_set_ds_egress(&act, lan_ldpid);
@@ -2382,6 +2403,7 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 		    rb_vid != (u64)(ds_leg ? 0 : vlan_wan_vid) ||
 		    rb_cnt != (u64)(ds_leg ? 0 : 1) ||
 		    (!ds_leg && rb_tpid == 0)) {
+			cn_flow_refused_last_line = __LINE__;
 			atomic_inc(&cn_vlan_pppoe_readback);
 			pr_err_ratelimited("cortina-l3fe: %s idx=%u VLAN READBACK MISMATCH: asked vid=%u, entry holds vid=%llu cnt=%llu vld=%llu tpid_enc=%llu - entry REMOVED, flow stays on the SW fastpath\n",
 					   ds_leg ? "DS" : "US", entry->hash_idx,
@@ -2403,6 +2425,7 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 			/* every arm already logged loudly and bumped its own
 			 * counter; keep the refusal ledger consistent so
 			 * /proc still reports this flow as VLAN-refused */
+			cn_flow_refused_last_line = __LINE__;
 			cn_vlan_wan_account(ds_leg, vlan_wan_vid,
 					    CN_VLAN_WAN_DIRECT);
 			cn_l3e_flow_del(cn_l3e, entry->hash_idx, entry->crc16);
@@ -3118,13 +3141,14 @@ int cortina_ni_l3fe_debug_show(struct seq_file *m, void *v)
 	 * boot; read twice and difference for a rate.  unsupp/full/dup are NORMAL
 	 * refusals (the flow rides the SW fastpath); err is a real failure. */
 	seq_printf(m,
-		   "refused: total=%d unsupp=%d full=%d dup=%d err=%d last_errno=%d [refused != never-offered; unsupp/full/dup are normal, err is not]\n",
+		   "refused: total=%d unsupp=%d full=%d dup=%d err=%d last_errno=%d last_refuse_line=%d [refused != never-offered; unsupp/full/dup are normal, err is not]\n",
 		   atomic_read(&cn_flow_refused),
 		   atomic_read(&cn_flow_refused_unsupp),
 		   atomic_read(&cn_flow_refused_full),
 		   atomic_read(&cn_flow_refused_dup),
 		   atomic_read(&cn_flow_refused_err),
-		   atomic_read(&cn_flow_refused_last));
+		   atomic_read(&cn_flow_refused_last),
+		   cn_flow_refused_last_line);
 	/* ★ the VLAN-WAN breakdown of `unsupp`, so THIS branch is one ...
 	 * dev/MEASURED-cortina-ni-flowoffload.c.md sec 110. */
 	seq_printf(m,

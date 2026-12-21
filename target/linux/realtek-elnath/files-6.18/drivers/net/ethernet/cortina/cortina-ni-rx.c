@@ -3537,8 +3537,9 @@ static int cortina_ni_rx_eq_init(struct cortina_ni *ni)
 	}
 
 	/* 0x6ab0 = 0x300 (stock-matching; this is NOT the real ES_CTRL2 - kept as a
-	 * harmless match). */
-	writel(CA_NI_QM_ES_CTRL2_STOCK_VAL, ni_base(ni) + CA_NI_QM_ES_CTRL2);
+	 * harmless match). With ne_stock it IS the real one, which stock leaves at reset (0x300 zeroes a FIFO threshold). */
+	if (!ni->ne_stock)
+		writel(CA_NI_QM_ES_CTRL2_STOCK_VAL, ni_base(ni) + CA_NI_QM_ES_CTRL2);
 
 	/* ★ REMOVED the 0x6a30 (ni_qm_hol bit1) write: a full ...
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 111. */

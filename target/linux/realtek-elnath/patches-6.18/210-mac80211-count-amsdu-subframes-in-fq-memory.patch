@@ -1,0 +1,22 @@
+From: OpenWrt realtek-elnath
+Subject: mac80211: count A-MSDU subframes in the fq memory limit
+
+ieee80211_amsdu_aggregate() chains each subframe on the queued head without
+raising head->truesize, so fq->memory_usage never sees it and the 16 MB limit
+does not act: 60 B downstream traffic queued 220 MB while fq counted 4.5 MB,
+and the unit ran out of memory. Charge the subframe to the head; the line at
+out_recalc adds it and every fq removal subtracts the same head->truesize.
+A head owned by a socket is left alone: its destructor would release more than
+was charged, and the socket's own send buffer already bounds it.
+
+--- a/net/mac80211/tx.c
++++ b/net/mac80211/tx.c
+@@ -3588,6 +3588,8 @@ static bool ieee80211_amsdu_aggregate(st
+ 	head->len += skb->len;
+ 	head->data_len += skb->len;
+ 	*frag_tail = skb;
++	if (!head->sk)
++		head->truesize += skb->truesize;
+ 
+ out_recalc:
+ 	fq->memory_usage += head->truesize - orig_truesize;

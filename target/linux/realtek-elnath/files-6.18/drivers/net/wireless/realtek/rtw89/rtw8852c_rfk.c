@@ -3006,6 +3006,7 @@ static void _tssi_set_tmeter_tbl(struct rtw89_dev *rtwdev, enum rtw89_phy_idx ph
 	struct rtw89_tssi_info *tssi_info = &rtwdev->tssi;
 	u8 ch = chan->channel;
 	u8 subband = chan->subband_type;
+	static const s8 flat[DELTA_SWINGIDX_SIZE];
 	const s8 *thm_up_a = NULL;
 	const s8 *thm_down_a = NULL;
 	const s8 *thm_up_b = NULL;
@@ -3102,6 +3103,10 @@ static void _tssi_set_tmeter_tbl(struct rtw89_dev *rtwdev, enum rtw89_phy_idx ph
 				   rtw89_8852c_trk_cfg.delta_swingidx_6gb_n[3];
 		break;
 	}
+
+	/* The vendor's TXPWR_TrackTSSI table of every rfe-53 front end is flat. */
+	if (rtwdev->efuse.rfe_type == 53)
+		thm_up_a = thm_down_a = thm_up_b = thm_down_b = flat;
 
 	if (path == RF_PATH_A) {
 		thermal = tssi_info->thermal[RF_PATH_A];
@@ -3228,6 +3233,18 @@ static void _tssi_set_aligk_default(struct rtw89_dev *rtwdev, enum rtw89_phy_idx
 {
 	enum rtw89_band band = chan->band_type;
 	const struct rtw89_rfk_tbl *tbl;
+
+	/* eFEM: the detector is external, the vendor's base has no offset. */
+	if (rtwdev->efuse.rfe_type == 53) {
+		u32 base = path == RF_PATH_A ? 0x5600 : 0x7600;
+		u32 ofst;
+
+		rtw89_phy_write32(rtwdev, base, 0);
+		rtw89_phy_write32(rtwdev, base + 0x04, 0x80210000);
+		for (ofst = 0x30; ofst <= 0x44; ofst += 4)
+			rtw89_phy_write32(rtwdev, base + ofst, 0);
+		return;
+	}
 
 	if (path == RF_PATH_A) {
 		if (band == RTW89_BAND_2G)
@@ -4340,13 +4357,9 @@ void rtw8852c_dpk_track(struct rtw89_dev *rtwdev)
  *     from this board's stock flash "MP" calibration (captured live off the
  *     running device at full TX power, 2026-07-16) because mainline cannot
  *     read that flash partition and the WiFi efuse is blank.  Applied AFTER
- *     upstream's TSSI setup so it wins over the iFEM defaults.
- *  2. a higher TSSI power-servo target (DE): with the RFE pads routed the FEM
- *     PA has full headroom, but this board's TSSI detector reads high, so with
- *     the stock DE the closed loop settles ~30 dB low; DE = 0x2a0 makes the
- *     loop servo to full power and HOLD (live-verified stable -13 dBm at the
- *     reference antenna, vs stock -10; without the RFE-pad pinmux it collapses
- *     to -63, proving the pinmux is the load-bearing enable).
+ *     upstream's TSSI setup so it wins over the iFEM defaults, and before the DE.
+ *  2. the TSSI power-servo offset (DE) of the unit's own factory calibration, as
+ *     stock: a forced DE overdrives the PA and the high MCS are lost.
  *
  * RF-side eTSSI params + the FEM TX-gain tracking LUT come from the stock
  * RFE53/KCT8539HE parameter set.
@@ -4386,9 +4399,9 @@ static const u32 rtw8852c_rfe53_efem_rf[][2] = {
 	{0x10030, 0x7bccd}, {0x10030, 0x7c0cd}, {0x10030, 0x00000}, {0x000fd, 0x15372},
 };
 
-/* eFEM TSSI/RFE BB config captured live from stock at full TX power, with the
- * TSSI DE fields ([21:12] of 0x5828..0x5860 / 0x7828..0x7860) raised to 0x2a0
- * (see comment above).  0x5804/0x5808 (pwr-ref codeword) left to set_txpwr().
+/* eFEM TSSI/RFE BB config captured live from stock at full TX power.  The TSSI DE
+ * fields ([21:12] of 0x5828..0x5860 / 0x7828..0x7860) are 0 here:
+ * _tssi_set_efuse_to_de() fills them from the calibration.  0x5804/0x5808 (pwr-ref codeword) left to set_txpwr().
  *
  * ★★★ THESE VALUES ARE THE SHIPPED BASELINE AND THEY CARRY A KNOWN, MEASURED
  * DEFECT (investigated 2026-08-14, NOT yet fixed -- read this before changing them).
@@ -4614,79 +4627,23 @@ static const struct rtw89_reg2_def rtw8852c_rfe53_efem_bb[] = {
 	{0x033c, 0x1f000054}, {0x0340, 0x00000000},
 	{0x580c, 0xa0004040}, {0x5810, 0x59008000}, {0x5814, 0x2012f000},
 	{0x581c, 0x3dc80280}, {0x5820, 0xc0000080}, {0x5824, 0x0000011d},
-	{0x5828, 0x100130df}, {0x582c, 0x0000011d}, {0x5830, 0x100130df},
-	{0x5834, 0x0000011d}, {0x5838, 0x100130df}, {0x583c, 0x00000136},
-	{0x5840, 0x100130dc}, {0x5844, 0x0000012b}, {0x5848, 0x100130df},
-	{0x584c, 0x0000012f}, {0x5850, 0x100130e2}, {0x5858, 0x02130121},
-	{0x5860, 0x02130121}, {0x5864, 0x1a0801ff}, {0x5868, 0xa9a90002},
+	{0x5828, 0x100000df}, {0x582c, 0x0000011d}, {0x5830, 0x100000df},
+	{0x5834, 0x0000011d}, {0x5838, 0x100000df}, {0x583c, 0x00000136},
+	{0x5840, 0x100000dc}, {0x5844, 0x0000012b}, {0x5848, 0x100000df},
+	{0x584c, 0x0000012f}, {0x5850, 0x100000e2}, {0x5858, 0x02000121},
+	{0x5860, 0x02000121}, {0x5864, 0x1a0801ff}, {0x5868, 0xa9a90002},
 	{0x5880, 0x30777777}, {0x5884, 0x77777477}, {0x5890, 0x00000c80},
 	{0x5894, 0x010a0604}, {0x58d8, 0x800801ff}, {0x58e8, 0x18000004},
 	{0x780c, 0xa0004040}, {0x7810, 0x59007c00}, {0x7814, 0x2012f000},
 	{0x781c, 0x3dc80280}, {0x7820, 0xc0000080}, {0x7824, 0x0000010f},
-	{0x7828, 0x100130df}, {0x782c, 0x0000010f}, {0x7830, 0x100130df},
-	{0x7834, 0x0000010f}, {0x7838, 0x100130df}, {0x783c, 0x00000127},
-	{0x7840, 0x100130dc}, {0x7844, 0x00000119}, {0x7848, 0x100130df},
-	{0x784c, 0x00000120}, {0x7850, 0x100130e2}, {0x7858, 0x02130121},
-	{0x7860, 0x02130121}, {0x7864, 0x19f801ff}, {0x7868, 0xa9a90002},
+	{0x7828, 0x100000df}, {0x782c, 0x0000010f}, {0x7830, 0x100000df},
+	{0x7834, 0x0000010f}, {0x7838, 0x100000df}, {0x783c, 0x00000127},
+	{0x7840, 0x100000dc}, {0x7844, 0x00000119}, {0x7848, 0x100000df},
+	{0x784c, 0x00000120}, {0x7850, 0x100000e2}, {0x7858, 0x02000121},
+	{0x7860, 0x02000121}, {0x7864, 0x19f801ff}, {0x7868, 0xa9a90002},
 	{0x7880, 0x77770347}, {0x7884, 0x77777777}, {0x7890, 0x00000006},
 	{0x7894, 0x010a0604}, {0x78d8, 0x800801ff}, {0x78e8, 0x18000004},
 };
-
-static const u32 rtw8852c_rfe53_de_regs[] = {
-	0x5828, 0x5830, 0x5838, 0x5840, 0x5848, 0x5850, 0x5858, 0x5860,
-	0x7828, 0x7830, 0x7838, 0x7840, 0x7848, 0x7850, 0x7858, 0x7860,
-};
-
-/* eFEM TSSI power-servo kick.  _rfe53_efem_apply() bakes the servo target
- * DE = 0x130 at channel-set; the closed loop then settles ~30 dB LOW.  Driving
- * DE from 0x130 up to 0x2a0 as a STEP while the loop is already up and
- * TRANSMITTING (the AP beaconing) makes it servo to full power and hold
- * (live-verified: static 0x2a0 -> -36 dBm; the 0x130->0x2a0 step on a settled
- * loop -> -7 dBm, stable).  The step must therefore run a few seconds AFTER the
- * cal, which the RFK path can't do inline, so it is issued from a one-shot
- * wiphy delayed work armed 10 s after each channel-set.  wiphy_work runs under
- * the wiphy lock, so the register access is serialised like the rest of the
- * driver.  It no-ops unless DE is still the baked 0x130, so re-runs (channel
- * change re-arms it) and any double fire are safe.
- */
-static struct rtw89_dev *rtw8852c_rfe53_kick_dev;
-static int rtw8852c_rfe53_kick_stage;
-static void rtw8852c_rfe53_kick_fn(struct work_struct *work);
-static DECLARE_DELAYED_WORK(rtw8852c_rfe53_kick_dwork, rtw8852c_rfe53_kick_fn);
-
-static void rtw8852c_rfe53_de_write(struct rtw89_dev *rtwdev, u32 de)
-{
-	u32 i;
-
-	for (i = 0; i < ARRAY_SIZE(rtw8852c_rfe53_de_regs); i++)
-		rtw89_phy_write32_mask(rtwdev, rtw8852c_rfe53_de_regs[i],
-				       GENMASK(21, 12), de);
-}
-
-/* Two-stage worker: stage 0 re-establishes the low servo target DE = 0x130
- * (defensive: rtw8852c_tssi_scan()'s _tssi_set_efuse_to_de may have moved it),
- * lets the running loop settle at it for ~6 s, then stage 1 STEPS it to 0x2a0.
- * The step from a settled loop is what converges 5 GHz to full power; a static
- * high DE settles ~30 dB low (see _rfe53_efem_apply()).
- */
-static void rtw8852c_rfe53_kick_fn(struct work_struct *work)
-{
-	struct rtw89_dev *rtwdev = rtw8852c_rfe53_kick_dev;
-
-	if (!rtwdev || rtwdev->efuse.rfe_type != 53)
-		return;
-
-	wiphy_lock(rtwdev->hw->wiphy);
-	if (rtw8852c_rfe53_kick_stage == 0) {
-		rtw8852c_rfe53_de_write(rtwdev, 0x130);
-		rtw8852c_rfe53_kick_stage = 1;
-		mod_delayed_work(system_wq, &rtw8852c_rfe53_kick_dwork,
-				 msecs_to_jiffies(6000));
-	} else {
-		rtw8852c_rfe53_de_write(rtwdev, 0x2a0);
-	}
-	wiphy_unlock(rtwdev->hw->wiphy);
-}
 
 static void _rfe53_efem_apply(struct rtw89_dev *rtwdev)
 {
@@ -4705,12 +4662,6 @@ static void _rfe53_efem_apply(struct rtw89_dev *rtwdev)
 	for (i = 0; i < ARRAY_SIZE(rtw8852c_rfe53_efem_bb); i++)
 		rtw89_phy_write32(rtwdev, rtw8852c_rfe53_efem_bb[i].addr,
 				  rtw8852c_rfe53_efem_bb[i].data);
-
-	/* Arm the settle-then-step worker ~10 s out (once the AP is beaconing). */
-	rtw8852c_rfe53_kick_dev = rtwdev;
-	rtw8852c_rfe53_kick_stage = 0;
-	mod_delayed_work(system_wq, &rtw8852c_rfe53_kick_dwork,
-			 msecs_to_jiffies(10000));
 }
 
 void rtw8852c_tssi(struct rtw89_dev *rtwdev, enum rtw89_phy_idx phy,
@@ -4746,13 +4697,10 @@ void rtw8852c_tssi(struct rtw89_dev *rtwdev, enum rtw89_phy_idx phy,
 		_tssi_run_slope(rtwdev, phy, i);
 	}
 
+	_rfe53_efem_apply(rtwdev);
+
 	_tssi_enable(rtwdev, phy);
 	_tssi_set_efuse_to_de(rtwdev, phy, chan);
-
-	/* eFEM: override the iFEM detector/slope/DE the sequence above left in
-	 * place with this board's flash-MP calibration (captured from stock).
-	 */
-	_rfe53_efem_apply(rtwdev);
 }
 
 void rtw8852c_tssi_scan(struct rtw89_dev *rtwdev, enum rtw89_phy_idx phy,
@@ -4787,6 +4735,8 @@ void rtw8852c_tssi_scan(struct rtw89_dev *rtwdev, enum rtw89_phy_idx phy,
 		_tssi_slope_cal_org(rtwdev, phy, i, chan);
 		_tssi_set_aligk_default(rtwdev, phy, i, chan);
 	}
+
+	_rfe53_efem_apply(rtwdev);
 
 	_tssi_enable(rtwdev, phy);
 	_tssi_set_efuse_to_de(rtwdev, phy, chan);

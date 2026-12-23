@@ -382,6 +382,9 @@
 #define CA_NI_RX_PUSH_PORT(eqid)	((u32)(eqid) - CA_NI_RX_EQ_ID)
 #undef CA_NI_RX_PUSH_PORTS
 #define CA_NI_RX_PUSH_PORTS	2
+/* right after pool 0: the Elnath 0x17dc lies inside this SoC's EQ14 (0x16a3 + 0x295d, CA_NI_QM_EQM_TAIL_WORDS) */
+#undef CA_NI_RX_EQ2_BID_START
+#define CA_NI_RX_EQ2_BID_START	0x1400
 #undef CA_NI_RX_EQ12_ID
 #define CA_NI_RX_EQ12_ID	0
 #undef CA_NI_RX_EQ12_TOTAL_BUF

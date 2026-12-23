@@ -29,7 +29,6 @@ CONFIG_PON_VIRT=y
 # CONFIG_SPI_CORTINA_QSPI is not set
 # CONFIG_CORTINA_WDT is not set
 # CONFIG_NSM is not set
-# CONFIG_VIRTIO_BLK is not set
 # CONFIG_VIRTIO_DEBUG is not set
 # the packet engines' remoteproc on the rtl9607f machine's GLB (virt/rtl9607f)
 CONFIG_MFD_SYSCON=y
@@ -37,3 +36,7 @@ CONFIG_REMOTEPROC=y
 CONFIG_RV32_REMOTEPROC=y
 # CONFIG_REMOTEPROC_CDEV is not set
 CONFIG_VIRTIO_ANCHOR=y
+# the unit's flash: a virtio disk as MTD ubi_device (arm64 maps phram as Device memory, UBIFS reads fault there)
+CONFIG_VIRTIO_BLK=y
+CONFIG_SG_POOL=y
+CONFIG_MTD_BLOCK2MTD=y

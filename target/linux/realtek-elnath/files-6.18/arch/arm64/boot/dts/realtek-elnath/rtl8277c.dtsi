@@ -4332,7 +4332,7 @@
 			11 0xe9068 0x1 0x4007>;
 		/* END GENERATED ne_stock_state.py */
 		/* 0x658c CPU_EPP_FIFO_PROF(4): the real stock unit reads 0xE00040F5 (nas2 G01, g01-faultB-stock-qm-epp/run1.txt) */
-		cortina,qm-stock = <0x655c 7 0x00000000  0x658c 1 0xe00040f5  0x65c4 56 0x00000004>;
+		cortina,qm-stock = <0x6000 1 0x000002ff  0x655c 7 0x00000000  0x658c 1 0xe00040f5  0x65c4 56 0x00000004>;
 		/* EQ profiles {pool0, pool1}: 0-1 deep queue {EQ0|EQ1, EQ14 never enabled}, 4-7 CPU {EQ4..7, none};
 		 * dest port -> profile: CPU 0-7 -> 4-7, 8-15 -> 0, 16-31 -> 1; CPU pkt-buf head/tail room;
 		 * EQ1 = 128 x 2048B hardware-filled after EQ0 in ne_noncache_buffer (0x09640000, bid 0x530) */

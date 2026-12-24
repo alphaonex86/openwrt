@@ -22,6 +22,14 @@
 		compatible = "cortina,glb", "syscon";
 		reg = <0x00 0xf4320000 0x00 0x1000>;
 	};
+
+	apb_clk: g3-apb-pclk {
+		compatible = "fixed-clock";
+		#clock-cells = <0x00>;
+		clock-frequency = <125000000>;
+	};
+
+#include "rtl9607f-wdt.dtsi"
 };
 
 /* The packet engines as the X400AXF has them (virt/rtl9607f), their RAM at the same offsets inside virt RAM */

@@ -197,29 +197,6 @@
 	};
 
 
-	/*
-	 * Hardware watchdog (PER_WDT). Three register windows, all taken from
-	 * this board's own live device tree:
-	 *
-	 *   0  0xf432902c  the 12-register PER_WDT block
-	 *   1  0xf43200c8  GLOBAL_GLOBAL_CONFIG -- the SoC reset enables that
-	 *                  turn an expired counter into an actual reset. Kept
-	 *                  for the binding; the driver updates the word through
-	 *                  the GLB syscon, whose lock it shares with the PCIe glue.
-	 *   2  0xf43203c8  GLOBAL_DDR_RESET_MODE. Declared to keep the binding
-	 *                  faithful to the vendor's; NOT consumed -- this part
-	 *                  resets DDR cold and the register reads 0 on a working
-	 *                  device, so there is nothing for us to set.
-	 *
-	 * delay-reset is in 16 kHz cycles: 134 -> 8.4 ms between the expiry
-	 * event and the reset, matching what the vendor firmware programs.
-	 *
-	 * The expiry INTERRUPT is deliberately not described. It is routed
-	 * through a peripheral interrupt controller this port has no driver
-	 * for, and it is optional in the binding: it only carries a
-	 * notification for boards that want the timeout WITHOUT a reset. With
-	 * reset-on-timeout the hardware restarts the SoC by itself.
-	 */
 	glb: syscon@f4320000 {
 		compatible = "cortina,glb", "syscon";
 		reg = <0x00 0xf4320000 0x00 0x1000>;
@@ -271,16 +248,7 @@
 		status = "disabled";
 	};
 
-	watchdog@f432902c {
-		compatible = "cortina,wdt";
-		reg = <0x00 0xf432902c 0x00 0x30>,
-		      <0x00 0xf43200c8 0x00 0x04>,
-		      <0x00 0xf43203c8 0x00 0x04>;
-		clocks = <&apb_clk>;
-		reset-on-timeout;
-		delay-reset = <0x86>;	/* 134 */
-		status = "okay";
-	};
+#include "rtl9607f-wdt.dtsi"
 
 	/* The SoC temperature sensor; a board sets its calibration `deviation` (millidegrees). */
 	soc_thermal: thermal-sensor@f4320294 {

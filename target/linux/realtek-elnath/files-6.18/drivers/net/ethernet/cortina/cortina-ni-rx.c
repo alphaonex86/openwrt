@@ -1945,6 +1945,7 @@ static void cortina_ni_rx_mymac_trap(struct cortina_ni *ni)
 {
 	bool l2_trap = !cortina_ni_hw_l3_fwd_active();
 	u32 det, ctrl, hi_p0;
+	unsigned int p;
 	const u8 *mac;
 
 	/* see the note above cortina_ni_rx_fdb_add_cpu(): no netdev, no key. */
@@ -1964,15 +1965,13 @@ static void cortina_ni_rx_mymac_trap(struct cortina_ni *ni)
 		       ni_base(ni) + CA_NI_L3FE_NI_MAC_CFG0);
 		ni_rmw(ni, CA_NI_L3FE_NI_MAC_CFG1, CA_NI_L3FE_NI_MAC_BYTE4,
 		       mac[4]);
-		ni_rmw(ni, CA_NI_L3FE_PT_PORT_STATIC_CFG,
-		       CA_NI_L3FE_PT_MAC_BYTE5,
-		       FIELD_PREP(CA_NI_L3FE_PT_MAC_BYTE5, mac[5]));
 	} else {
 		writel(0, ni_base(ni) + CA_NI_L3FE_NI_MAC_CFG0);
 		ni_rmw(ni, CA_NI_L3FE_NI_MAC_CFG1, CA_NI_L3FE_NI_MAC_BYTE4, 0);
-		ni_rmw(ni, CA_NI_L3FE_PT_PORT_STATIC_CFG,
-		       CA_NI_L3FE_PT_MAC_BYTE5, 0);
 	}
+	for (p = 0; p < CA_NI_MY_MAC_PORTS; p++)
+		ni_rmw(ni, CA_NI_PORT_STATIC_CFG(p), CA_NI_L3FE_PT_MAC_BYTE5,
+		       FIELD_PREP(CA_NI_L3FE_PT_MAC_BYTE5, l2_trap ? mac[5] : 0));
 
 	/* enable my-MAC detection (0x3400 b21 chk_mymac_for_lan left 0 = stock).
 	 * Unconditional - kept SET under hw_l3_fwd too (stock keeps it set;

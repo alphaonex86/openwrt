@@ -833,8 +833,8 @@ enum cortina_ni_win {
  * uplink), never the internal GPHY ports - so wiring it on port 0 is a clean-
  * room design extension, not stock behaviour. */
 /* full stock-measured value (all ports read 0xCB000200 live on stock): low word
- * int_cfg=0/phy_mode=0/lpbk=0 + bit9, and the UPPER byte 0xCB000000 = the per-port
- * MAC<->GPHY datapath enable U-Boot leaves clear.  Write the whole word to match. */
+ * int_cfg=0/phy_mode=0/lpbk=0 + bit9, and [31:24] = mac_addr6, the last byte of the
+ * unit's MAC (CA_NI_L3FE_PT_MAC_BYTE5), not a datapath enable. */
 #define CA_NI_PORT_GLB_CFG(p)		(0xa5c4 + (p) * CA_NI_PORT_STRIDE)
 #define  CA_NI_PORT_GLB_SPEED_10M	BIT(0)	/* 1 = 10M, 0 = 100M/1G */
 #define  CA_NI_PORT_GLB_HALF_DUPLEX	BIT(1)
@@ -2319,6 +2319,7 @@ enum cortina_ni_win {
 #define  CA_NI_L3FE_NI_MAC_BYTE4	GENMASK(7, 0)
 #define CA_NI_L3FE_PT_PORT_STATIC_CFG	0xa5c0		/* [31:24] = MAC byte5 (port 0) */
 #define  CA_NI_L3FE_PT_MAC_BYTE5	GENMASK(31, 24)
+#define CA_NI_MY_MAC_PORTS		1		/* port MACs from 0 holding that byte */
 /* enable (0x3400 bit21 chk_mymac_for_lan deliberately NOT set - stock has it 0) */
 #define CA_NI_L3FE_SPCL_PKT_DET_CFG	0x3218
 #define  CA_NI_L3FE_MY_MAC_EN		BIT(2)

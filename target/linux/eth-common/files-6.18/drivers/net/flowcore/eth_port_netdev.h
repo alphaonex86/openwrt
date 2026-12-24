@@ -2,15 +2,17 @@
 /* TIER: CORE */
 /* eth_port_netdev.h -- one netdev per front-panel socket behind a CPU port, declared in DT: a "ports" child of the
  * MAC node holds port@<hardware port> { label; phy-handle | phy-mode = "10gbase-r"; managed = "in-band-status";
- * [sfp]; | phy-mode; fixed-link }: an XFI socket is phylink's, its cage (sff,sfp) choosing 10GBASE-R or 1000BASE-X; a
- * fixed-link port (a SerDes wired to an on-board peer) is phylink's too, in its DT phy-mode. The driver gives how a frame
- * leaves through one port and what a GE link-up writes; its RX hands a frame to eth_port_rx_dev(<source port>).
- * A socket rides the CPU port's rings: opening it opens the CPU port. */
+ * [sfp]; | phy-mode; fixed-link; [reset-gpios; reset-assert-us] }: an XFI socket is phylink's, its cage (sff,sfp)
+ * choosing 10GBASE-R or 1000BASE-X; a fixed-link port (a SerDes wired to an on-board peer) is phylink's too, in its DT
+ * phy-mode. The driver gives how a frame leaves through one port and what a GE link-up writes; its RX hands a frame to
+ * eth_port_rx_dev(<source port>). A socket rides the CPU port's rings: opening it opens the CPU port. */
 #ifndef _ETH_PORT_NETDEV_H
 #define _ETH_PORT_NETDEV_H
 
 #include <linux/etherdevice.h>
+#include <linux/delay.h>
 #include <linux/ethtool.h>
+#include <linux/gpio/consumer.h>
 #include <linux/of.h>
 #include <linux/of_mdio.h>
 #include <linux/of_net.h>
@@ -492,6 +494,24 @@ static inline void eth_ports_release(void *set)
 	eth_ports_withdraw(set);
 }
 
+/* The port's on-board peer through its reset once, at probe (none declared: nothing, 0). The pulse is needed even after a
+ * warm restart: the line may stay released across it, and the peer would keep its old session. */
+static inline int eth_port_peer_reset(struct device *dev, struct device_node *np)
+{
+	struct gpio_desc *rst = devm_fwnode_gpiod_get(dev, of_fwnode_handle(np), "reset", GPIOD_OUT_HIGH, "port-peer-reset");
+	u32 us;
+
+	if (PTR_ERR_OR_ZERO(rst) == -ENOENT)
+		return 0;
+	if (IS_ERR(rst))
+		return dev_err_probe(dev, PTR_ERR(rst), "%pOF: reset-gpios\n", np);
+	if (of_property_read_u32(np, "reset-assert-us", &us))
+		return dev_err_probe(dev, -EINVAL, "%pOF: reset-gpios without reset-assert-us\n", np);
+	fsleep(us);
+	gpiod_set_value_cansleep(rst, 0);
+	return 0;
+}
+
 /* Allocate the sockets the DT declares under @dev's "ports" (none: nothing, 0). Freed with @dev (devm). */
 static inline int eth_ports_probe(struct device *dev, struct eth_port_set *set, void *owner, struct net_device *cpu,
 				  const struct eth_port_ops *ops)
@@ -517,6 +537,9 @@ static inline int eth_ports_probe(struct device *dev, struct eth_port_set *set, 
 			ret = dev_err_probe(dev, -EINVAL, "%pOF: bad reg or label\n", np);
 			break;
 		}
+		ret = eth_port_peer_reset(dev, np);
+		if (ret)
+			break;
 		ndev = devm_alloc_etherdev_mqs(dev, sizeof(*p), 1, ops->rx_queues);
 		if (!ndev) {
 			ret = -ENOMEM;

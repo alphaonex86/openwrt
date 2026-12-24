@@ -1587,6 +1587,9 @@ static int cortina_ni_serdes_config(void *owner, unsigned int port, struct devic
 		dev_err(ni->dev, "port %u: no GMAC SerDes mode for %s\n", port, phy_modes(iface));
 		return -EINVAL;
 	}
+	/* the MAC resets to interface 3, on which the port receives nothing; stock's HSGMII is 0 */
+	ni_rmw(ni, CA_NI_PORT_STATIC_CFG(port),
+	       CA_NI_PORT_STATIC_INT_CFG | CA_NI_PORT_STATIC_PHY_MODE | CA_NI_PORT_STATIC_LPBK_MODE, 0);
 	dev_info(ni->dev, "port %u: %s fixed link, SerDes and MAC in the SoC's stock state\n", port, phy_modes(iface));
 	return 0;
 }

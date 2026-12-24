@@ -209,13 +209,17 @@
 };
 
 /* the PON node (the GPON MAC and its E21/E31 cores) on NI port 4's HSGMII: stock ca-ne.ko "Port 4 connect to HSGMII",
- * its kmsg "ethernet port 4 interface type: 10"; the node's 0x88b6 tunnel and the ONUs' data are untagged on it (stock's
- * eth0.6.4095 is its own smux view), so the netdev is the raw port, which gpon_olt_node takes by its name */
+ * its kmsg "ethernet port 4 interface type: 10"; the node's 0x88b6 tunnel and the ONUs' data are untagged on it (the
+ * node answers in the form it was asked: untagged, or VID 4095 as stock's eth0.6.4095 sends), so the netdev is the raw
+ * port, which gpon_olt_node takes by its name */
 &ni_ports {
 	port@4 {
 		reg = <4>;
 		label = "node";
 		phy-mode = "2500base-x";
+		/* stock's gpio-reset "pcie0_device": while it is held the node's end of the SerDes stays dead */
+		reset-gpios = <&gpio3 5 1>;
+		reset-assert-us = <150000>;
 
 		fixed-link {
 			speed = <2500>;

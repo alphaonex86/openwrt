@@ -1505,7 +1505,7 @@ static void cortina_ni_ge_stats_read(void *owner, unsigned int port, u64 *data)
 	unsigned int i;
 
 	for (i = 0; i < ARRAY_SIZE(cortina_ni_ge_stat_names); i++)
-		data[i] = cortina_ni_rx_mib_read(owner, port, CA_NI_MIB_RX_UC_PKT + i);
+		data[i] = cortina_ni_mib_read(owner, CA_NI_HV_RXMIB_ACCESS, port, CA_NI_MIB_RX_UC_PKT + i);
 }
 
 static const struct eth_port_stats cortina_ni_ge_stats = {

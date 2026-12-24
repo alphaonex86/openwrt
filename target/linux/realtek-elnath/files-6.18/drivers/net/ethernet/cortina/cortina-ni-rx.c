@@ -4334,11 +4334,11 @@ void cortina_ni_rx_stop(struct cortina_ni *ni)
 
 /* spy/dump hook: /proc/net/cortina_ni_rx (project rule: ...
  * dev/MEASURED-cortina-ni-rx.c.md sec 135. */
-u32 cortina_ni_rx_mib_read(struct cortina_ni *ni, u32 port, u32 cnt_id)
+u32 cortina_ni_mib_read(struct cortina_ni *ni, u32 access, u32 port, u32 cnt_id)
 {
 	u32 val;
 
-	if (ca_ni_access_go_paced(ni_base(ni) + CA_NI_HV_RXMIB_ACCESS,
+	if (ca_ni_access_go_paced(ni_base(ni) + access,
 				  CA_NI_MIB_ACCESS_GO |
 				  FIELD_PREP(CA_NI_MIB_ACCESS_OPCODE,
 					     CA_NI_MIB_OP_READ_ONLY) |
@@ -4347,7 +4347,7 @@ u32 cortina_ni_rx_mib_read(struct cortina_ni *ni, u32 port, u32 cnt_id)
 				  &val, CA_NI_MIB_POLL_US,
 				  CA_NI_MIB_POLL_TIMEOUT_US))
 		return ~0u;
-	return readl(ni_base(ni) + CA_NI_HV_RXMIB_DATA0);
+	return readl(ni_base(ni) + access + CA_NI_MIB_DATA0);
 }
 
 /* values `ethtool -d` structurally cannot carry, published to ...
@@ -5055,9 +5055,9 @@ int cortina_ni_rx_debug_show(struct seq_file *m, void *v)
 		int p;
 		for (p = 0; p < 4; p++)
 			seq_printf(m, "mac_rx_p%d: uc=%u mc=%u bc=%u\n", p,
-				   cortina_ni_rx_mib_read(ni, p, CA_NI_MIB_RX_UC_PKT),
-				   cortina_ni_rx_mib_read(ni, p, CA_NI_MIB_RX_MC_PKT),
-				   cortina_ni_rx_mib_read(ni, p, CA_NI_MIB_RX_BC_PKT));
+				   cortina_ni_mib_read(ni, CA_NI_HV_RXMIB_ACCESS, p, CA_NI_MIB_RX_UC_PKT),
+				   cortina_ni_mib_read(ni, CA_NI_HV_RXMIB_ACCESS, p, CA_NI_MIB_RX_MC_PKT),
+				   cortina_ni_mib_read(ni, CA_NI_HV_RXMIB_ACCESS, p, CA_NI_MIB_RX_BC_PKT));
 	}
 	/* ★ DATAPATH BISECT (real counters, unlike the phantom MAC MIB): the FIRST stage
 	 * that stays 0 after a ping while the prior increments = the death point.  L2FE

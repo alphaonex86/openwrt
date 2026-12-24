@@ -771,9 +771,10 @@ enum cortina_ni_win {
  * ⚠ STILL NOT A WITNESS YET: the counter IDs below (UC/MC/BC = 0/1/2) are
  * derived, never measured - fixing the word order is necessary and NOT
  * sufficient before mac_rx_pN is quoted in any verdict. */
-#define CA_NI_HV_RXMIB_DATA0		0xa170		/* counter value [31:0]   */
+#define  CA_NI_MIB_DATA0		8		/* counter value [31:0], from the ACCESS word */
+#define CA_NI_MIB_PORT_COUNT		CA_NI_LAN_PORT_COUNT	/* ports of the ethtool -S MIB rows */
 #define  CA_NI_MIB_OP_READ_ONLY		0		/* read, do not clear    */
-/* RX counter ids (subset the spy reads) */
+/* counter ids, the same in the RX and the TX MIB (subset the spy reads) */
 #define  CA_NI_MIB_RX_UC_PKT		0
 #define  CA_NI_MIB_RX_MC_PKT		1
 #define  CA_NI_MIB_RX_BC_PKT		2
@@ -2660,6 +2661,7 @@ enum cortina_ni_win {
  * CPU-push EQ8 differs from stock's DDR empty-buffer pool). */
 #define CA_NI_L2TM_BM_RX_PCNT		0x213c	/* frames into L2TM BM (enqueue)  */
 #define CA_NI_L2TM_BM_TX_PCNT		0x2140	/* frames out of L2TM BM->QM (egress) */
+#define CA_NI_L2TM_BM_PCNT_CLEARS	0	/* 1: the two words above clear on read */
 #define CA_NI_L2TM_BM_SB_DPCNT		0x2144	/* ★ shared-buffer-full drop (RE a053902d) */
 #define CA_NI_L2TM_BM_HDR_DPCNT		0x2148	/* header drop */
 #define CA_NI_L2TM_BM_TE_DPCNT		0x214c	/* ★ threshold-engine (deep-queue/VOQ/port thr) drop */

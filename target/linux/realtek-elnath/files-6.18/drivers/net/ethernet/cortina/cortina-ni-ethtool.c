@@ -59,6 +59,8 @@ static const u32 cortina_ni_nihv_off[CA_NI_NIHV_CNT_COUNT] = {
 	[CA_NI_NIHV_L3QM_TX]	= CA_NI_NI_L3QM_TX_PKT_CNT,
 	[CA_NI_NIHV_MCE_RX]	= CA_NI_NI_MCE_RX_PKT_CNT,
 	[CA_NI_NIHV_DMA_RX]	= CA_NI_NI_DMA_RX_PKT_CNT,
+	[CA_NI_NIHV_L2TM_RX]	= CA_NI_L2TM_BM_RX_PCNT,
+	[CA_NI_NIHV_L2TM_TX]	= CA_NI_L2TM_BM_TX_PCNT,
 };
 
 static const u32 ca_ni_undecoded[] = { CA_NI_UNDECODED_WORDS };
@@ -85,8 +87,9 @@ void cortina_ni_nihv_sample(struct cortina_ni *ni,
 	spin_lock_irqsave(&ni->nihv_lock, flags);
 	for (i = 0; i < CA_NI_NIHV_CNT_COUNT; i++) {
 		u32 off = cortina_ni_nihv_off[i];
+		u64 before = i < CA_NI_NIHV_L2TM_RX || CA_NI_L2TM_BM_PCNT_CLEARS ? ni->nihv_total[i] : 0;
 
-		ni->nihv_total[i] = cortina_ni_decoded(off) ? ni->nihv_total[i] + readl(base + off) : ~0ULL;
+		ni->nihv_total[i] = cortina_ni_decoded(off) ? before + readl(base + off) : ~0ULL;
 		out[i] = ni->nihv_total[i];
 	}
 	spin_unlock_irqrestore(&ni->nihv_lock, flags);
@@ -101,7 +104,7 @@ enum ca_ni_stat_src {
 	CA_ST_TX_U64,		/* u64 at @arg bytes into struct cortina_ni_tx */
 	CA_ST_NI_REG,		/* plain cumulative register at NI + @arg      */
 	CA_ST_NIHV,		/* index @arg into the read-and-clear totals   */
-	CA_ST_PORT_MIB,		/* per-port RX MIB, @arg = counter id, i = port*/
+	CA_ST_PORT_MIB,		/* @arg = counter id, @step = access word, i = port */
 	CA_ST_DRV_FLAG,		/* a driver state bit, @arg selects which      */
 	CA_ST_L3FE,		/* index @arg into the offload snapshot        */
 	CA_ST_EPP_WRPTR,	/* EPP write pointer, masked to a ring offset  */
@@ -131,6 +134,8 @@ struct ca_ni_stat_grp {
 
 #define S_RX(f)		((u32)offsetof(struct cortina_ni_rx, f))
 #define S_TX(f)		((u32)offsetof(struct cortina_ni_tx, f))
+
+#define PORT_MIB(name, id, access)	{ "port%u_mac_" name, CA_NI_MIB_PORT_COUNT, CA_ST_PORT_MIB, id, access }
 
 static const struct ca_ni_stat_grp cortina_ni_stat_grps[] = {
 	/* ---- receive, the driver's own software counters ---------------- */
@@ -199,13 +204,15 @@ static const struct ca_ni_stat_grp cortina_ni_stat_grps[] = {
 	{ "tx_vp%u_reclaimed",	CA_NI_TX_NUM_VPS, CA_ST_TX_U64,
 	  S_TX(txq[0].reclaimed), sizeof(struct cortina_ni_txq) },
 
-	/* per-port MAC RX MIB -- dev/MEASURED-cortina-ni-ethtool.c.md sec 5. */
-	{ "port%u_mac_rx_unicast",	CA_NI_LAN_PORT_COUNT, CA_ST_PORT_MIB,
-	  CA_NI_MIB_RX_UC_PKT },
-	{ "port%u_mac_rx_multicast",	CA_NI_LAN_PORT_COUNT, CA_ST_PORT_MIB,
-	  CA_NI_MIB_RX_MC_PKT },
-	{ "port%u_mac_rx_broadcast",	CA_NI_LAN_PORT_COUNT, CA_ST_PORT_MIB,
-	  CA_NI_MIB_RX_BC_PKT },
+	/* per-port MAC MIB, TX where the SoC table names it -- dev/MEASURED-cortina-ni-ethtool.c.md sec 5. */
+	PORT_MIB("rx_unicast", CA_NI_MIB_RX_UC_PKT, CA_NI_HV_RXMIB_ACCESS),
+	PORT_MIB("rx_multicast", CA_NI_MIB_RX_MC_PKT, CA_NI_HV_RXMIB_ACCESS),
+	PORT_MIB("rx_broadcast", CA_NI_MIB_RX_BC_PKT, CA_NI_HV_RXMIB_ACCESS),
+#ifdef CA_NI_HV_TXMIB_ACCESS
+	PORT_MIB("tx_unicast", CA_NI_MIB_RX_UC_PKT, CA_NI_HV_TXMIB_ACCESS),
+	PORT_MIB("tx_multicast", CA_NI_MIB_RX_MC_PKT, CA_NI_HV_TXMIB_ACCESS),
+	PORT_MIB("tx_broadcast", CA_NI_MIB_RX_BC_PKT, CA_NI_HV_TXMIB_ACCESS),
+#endif
 
 	/* ---- engine, read-and-clear (accumulated; see the header) -------- */
 	{ "l3fe_rx_packets",	1, CA_ST_NIHV, CA_NI_NIHV_L3FE_RX },
@@ -253,8 +260,8 @@ static const struct ca_ni_stat_grp cortina_ni_stat_grps[] = {
 	{ "l2fe_drop_reason_30", 1, CA_ST_L2_DROP, 30 },
 	{ "l2fe_drop_reason_31", 1, CA_ST_L2_DROP, 31 },
 #endif
-	{ "l2tm_bm_rx_packets",		1, CA_ST_NI_REG, CA_NI_L2TM_BM_RX_PCNT },
-	{ "l2tm_bm_tx_packets",		1, CA_ST_NI_REG, CA_NI_L2TM_BM_TX_PCNT },
+	{ "l2tm_bm_rx_packets",		1, CA_ST_NIHV, CA_NI_NIHV_L2TM_RX },
+	{ "l2tm_bm_tx_packets",		1, CA_ST_NIHV, CA_NI_NIHV_L2TM_TX },
 	{ "l2tm_bm_drop_shared_buffer",	1, CA_ST_NI_REG, CA_NI_L2TM_BM_SB_DPCNT },
 	{ "l2tm_bm_drop_header",	1, CA_ST_NI_REG, CA_NI_L2TM_BM_HDR_DPCNT },
 	{ "l2tm_bm_drop_threshold",	1, CA_ST_NI_REG, CA_NI_L2TM_BM_TE_DPCNT },
@@ -373,7 +380,7 @@ static u64 ca_ni_stat_value(struct cortina_ni *ni,
 			return 0;
 		/* ~0u on a stuck indirect access, so a broken instrument is
 		 * visible instead of reading as a silent zero */
-		return cortina_ni_rx_mib_read(ni, i, g->arg);
+		return cortina_ni_mib_read(ni, g->step, i, g->arg);
 	case CA_ST_DRV_FLAG:
 		switch (g->arg) {
 		case CA_ST_FLAG_RX_UP:
@@ -452,7 +459,7 @@ static void cortina_ni_get_ethtool_stats(struct net_device *dev,
 	unsigned int g, i, n = 0;
 
 	if (!CA_NI_STATS_ELNATH_MAP) {
-		dev_warn_once(ni->dev, "ne-counters: NOT PORTED on this SoC: its own counter offsets (the undecoded read ~0) and ethtool -d QM/L2TM sweep\n");
+		dev_warn_once(ni->dev, "ne-counters: NOT PORTED on this SoC: the ethtool -d QM/L2TM sweep\n");
 	}
 	/* ONE sample of every shared source, before the walk */
 	cortina_ni_nihv_sample(ni, ctx.nihv);

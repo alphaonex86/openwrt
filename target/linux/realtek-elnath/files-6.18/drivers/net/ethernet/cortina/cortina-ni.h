@@ -51,6 +51,8 @@ enum cortina_ni_nihv_cnt {
 	CA_NI_NIHV_L3QM_TX,		/* 0xaa10 NI_HV L3QM TX_PKT_CNT       */
 	CA_NI_NIHV_MCE_RX,		/* 0xaa3c NI_HV iface +0x80 RX_PKT_CNT */
 	CA_NI_NIHV_DMA_RX,		/* 0xaa7c NI_HV iface +0xc0 RX_PKT_CNT */
+	CA_NI_NIHV_L2TM_RX,		/* L2TM BM: added up only where CA_NI_L2TM_BM_PCNT_CLEARS */
+	CA_NI_NIHV_L2TM_TX,
 	CA_NI_NIHV_CNT_COUNT,
 };
 
@@ -72,7 +74,7 @@ void cortina_ni_regdump_entry(unsigned int i, const char **name, u32 *off);
 
 /* Read one per-port NI RX MIB counter through the indirect ...
  * dev/MEASURED-cortina-ni.h.md sec 3. */
-u32 cortina_ni_rx_mib_read(struct cortina_ni *ni, u32 port, u32 cnt_id);
+u32 cortina_ni_mib_read(struct cortina_ni *ni, u32 access, u32 port, u32 cnt_id);
 
 /* The values `ethtool -d` structurally cannot carry, so they ...
  * dev/MEASURED-cortina-ni.h.md sec 30. */

@@ -3392,6 +3392,7 @@ struct rtw89_ra_info {
 
 #define RTW89_MAX_RX_AGG_NUM 64
 #define RTW89_MAX_TX_AGG_NUM 128
+#define RTW89_MAX_TX_AMSDU_FRAGS 16
 
 struct rtw89_ampdu_params {
 	u16 agg_num;

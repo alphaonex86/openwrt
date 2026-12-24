@@ -6325,7 +6325,8 @@ static int rtw89_core_register_hw(struct rtw89_dev *rtwdev)
 	ieee80211_hw_set(hw, REPORTS_TX_ACK_STATUS);
 	ieee80211_hw_set(hw, AMPDU_AGGREGATION);
 	ieee80211_hw_set(hw, RX_INCLUDES_FCS);
-	ieee80211_hw_set(hw, TX_AMSDU);
+	ieee80211_hw_set(hw, TX_AMSDU);	/* capped below: unbounded, a 60 B flow collapses under overload */
+	hw->max_tx_fragments = RTW89_MAX_TX_AMSDU_FRAGS;
 	ieee80211_hw_set(hw, SUPPORT_FAST_XMIT);
 	ieee80211_hw_set(hw, SUPPORTS_AMSDU_IN_AMPDU);
 	ieee80211_hw_set(hw, SUPPORTS_PS);

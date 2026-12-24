@@ -14,7 +14,7 @@ config globals 'globals'
 # stock br0 topology. The bring-up-era direct-eth0 config (used during M2
 # while RX was still dead, to dodge a br-lan-route-shadows-eth0 artifact of
 # the then-half-working datapath) is superseded now the NI datapath is solid.
-# br-lan inherits eth0's (factory) MAC, so the LAN identity matches stock br0.
+# 05_factory_mac gives br-lan the factory base MAC, so the LAN identity matches stock br0.
 config device
 	option name 'br-lan'
 	option type 'bridge'

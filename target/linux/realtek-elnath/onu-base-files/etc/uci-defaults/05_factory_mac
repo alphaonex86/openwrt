@@ -13,15 +13,18 @@
 # Stock per-interface assignment (live stock `ip link`):
 #   LAN bridge br0     = base MAC
 #   GPON WAN nas0_0    = base MAC + 1
-# We mirror that: eth0 = base, gpon0 = base + 1 (the WAN DHCP identity /
-# MAC-keyed reservations ride on gpon0's MAC).
+#   Ethernet eth0      = base MAC + 11
+# We mirror that: br-lan = base (set explicitly, or it would inherit eth0's),
+# gpon0 = base + 1 (the WAN DHCP identity / MAC-keyed reservations ride on it),
+# eth0 = base + 11.
 #
-# netifd applies these `device` macaddrs while the netdevs are down, before
-# bringing them up; the cortina-ni driver re-programs its my-MAC comparator +
-# FDB CPU entry from dev_addr on every link-up, so the hardware follows.
+# netifd applies these `device` macaddrs while the netdevs are down. The
+# cortina-ni driver keys its FDB + router CAM on eth0's MAC and MAC + 1; frames
+# to br-lan's and gpon0's MACs miss them and still reach the L3FE (LAN ping,
+# LAN<->WAN flows and offload measured on the board, 2026-12-24).
 #
 # On any failure the drivers' random locally-administered addresses stay, so the
-# eth0/gpon0 +1 relation is THIS SCRIPT's and holds only when it succeeds.
+# MAC relations above are THIS SCRIPT's and hold only when it succeeds.
 
 . /lib/functions/system.sh
 
@@ -51,13 +54,21 @@ fi
 
 lan_mac=$(echo "$mac" | sed 's/../&:/g;s/:$//' | tr 'A-F' 'a-f')
 wan_mac=$(macaddr_add "$lan_mac" 1)
+eth_mac=$(macaddr_add "$lan_mac" 11)
 
-logger -t factory-mac "factory MAC: eth0(LAN)=$lan_mac gpon0(WAN)=$wan_mac"
+bridge=$(uci -q show network | sed -n "s/^network\.\(.*\)\.name='br-lan'$/\1/p" | head -n1)
+if [ -z "$bridge" ]; then
+	logger -t factory-mac "no br-lan device in /etc/config/network - keeping driver LAA MACs"
+	exit 1
+fi
+
+logger -t factory-mac "factory MAC: br-lan=$lan_mac eth0=$eth_mac gpon0(WAN)=$wan_mac"
 
 uci -q batch <<EOF
+set network.$bridge.macaddr='$lan_mac'
 set network.lan_dev=device
 set network.lan_dev.name='eth0'
-set network.lan_dev.macaddr='$lan_mac'
+set network.lan_dev.macaddr='$eth_mac'
 set network.wan_dev=device
 set network.wan_dev.name='gpon0'
 set network.wan_dev.macaddr='$wan_mac'

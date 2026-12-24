@@ -32,7 +32,7 @@
 # on the fibre. It activates the moment a defined serial arrives.
 #
 # FALLBACK, when the volume has no GPON_SN: derive one from the factory base MAC
-# (itself per-board, from ELAN_MAC_ADDR / eth0) as vendor-id "XPON" + the MAC's
+# (itself per-board, from ELAN_MAC_ADDR / br-lan) as vendor-id "XPON" + the MAC's
 # low 4 bytes. That keeps every unit UNIQUE, but it is NOT the factory serial
 # number, so the OLT will not have it provisioned - hence the loud logger/echo.
 # It is deliberately NOT the "5C || MAC[3..5]" shape this unit happens to have:
@@ -227,7 +227,7 @@ try_set() {
 			return 1
 		}
 		[ "${#mac}" = "12" ] || \
-			mac=$(tr -d : < /sys/class/net/eth0/address 2>/dev/null)
+			mac=$(tr -d : < /sys/class/net/br-lan/address 2>/dev/null)
 		if [ "${#mac}" = "12" ]; then
 			sn="XPON$(echo "${mac#????}" | tr 'a-f' 'A-F')"
 			src="MAC-derived FALLBACK - unique but NOT the factory serial number"

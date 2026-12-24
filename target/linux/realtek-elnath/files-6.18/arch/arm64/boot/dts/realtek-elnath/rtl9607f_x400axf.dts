@@ -249,40 +249,4 @@
 	};
 };
 
-&qspi {
-	nand@0 {
-		compatible = "spi-nand";
-		reg = <0x00>;
-
-		partitions {
-			compatible = "fixed-partitions";
-			#address-cells = <0x01>;
-			#size-cells = <0x01>;
-
-			partition@0 {
-				label = "boot";
-				reg = <0x0 0x200000>;
-				read-only;
-			};
-			partition@280000 {
-				label = "env";
-				reg = <0x280000 0x40000>;
-				read-only;
-			};
-			partition@2c0000 {
-				label = "env2";
-				reg = <0x2c0000 0x40000>;
-				read-only;
-			};
-			partition@300000 {
-				label = "static_conf";
-				reg = <0x300000 0x40000>;
-				read-only;
-			};
-			partition@340000 {
-				label = "ubi_device";
-				reg = <0x340000 0x7cc0000>;
-			};
-		};
-	};
-};
+#include "rtl9607f_x400axf-nand.dtsi"

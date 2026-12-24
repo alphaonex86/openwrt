@@ -1,4 +1,5 @@
-# The QEMU virt machine replaces the SoC: its UART, PCIe host, RTC and virtio NICs on, the Cortina drivers off.
+# The QEMU virt machine replaces the SoC: its UART, PCIe host, RTC and virtio NICs on, the Cortina drivers off
+# except those of the blocks virt/rtl9607f models (at the end).
 CONFIG_CMDLINE="earlycon console=ttyAMA0,115200"
 CONFIG_CMDLINE_FROM_BOOTLOADER=y
 # CONFIG_CMDLINE_FORCE is not set
@@ -26,8 +27,8 @@ CONFIG_PON_VIRT=y
 # CONFIG_GPIO_CORTINA_CA77XX is not set
 # CONFIG_SERIAL_CORTINA is not set
 # CONFIG_SERIAL_CORTINA_CONSOLE is not set
-# CONFIG_SPI_CORTINA_QSPI is not set
 # CONFIG_NSM is not set
+# CONFIG_VIRTIO_BLK is not set
 # CONFIG_VIRTIO_DEBUG is not set
 # the watchdog and the packet engines' remoteproc on the rtl9607f machine's GLB (virt/rtl9607f)
 CONFIG_MFD_SYSCON=y
@@ -36,7 +37,5 @@ CONFIG_REMOTEPROC=y
 CONFIG_RV32_REMOTEPROC=y
 # CONFIG_REMOTEPROC_CDEV is not set
 CONFIG_VIRTIO_ANCHOR=y
-# the unit's flash: a virtio disk as MTD ubi_device (arm64 maps phram as Device memory, UBIFS reads fault there)
-CONFIG_VIRTIO_BLK=y
-CONFIG_SG_POOL=y
-CONFIG_MTD_BLOCK2MTD=y
+# the unit's flash: the board's own driver on the rtl9607f machine's QSPI and SPI-NAND
+CONFIG_SPI_CORTINA_QSPI=y

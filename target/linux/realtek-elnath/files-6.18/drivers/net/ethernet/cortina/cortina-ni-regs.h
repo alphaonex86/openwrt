@@ -2771,6 +2771,7 @@ static_assert(CA_NI_L3FE_STG0_CTRL_VAL & CA_NI_NI_FLOWCTRL_EN_BIT,
 
 #ifdef CONFIG_CORTINA_NI_RTL8277C
 #include "cortina-ni-regs-rtl8277c.h"
+#include "cortina-ni-regs-rtl8277c-inherited.h"
 #endif
 
 #endif /* _CORTINA_NI_REGS_H */

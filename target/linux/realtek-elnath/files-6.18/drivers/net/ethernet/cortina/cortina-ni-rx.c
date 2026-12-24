@@ -3838,8 +3838,10 @@ static void cortina_ni_rx_pe_ring_init(struct cortina_ni *ni)
 
 	if (wrote < 0)
 		dev_info(ni->dev, "pe-ring: no stock PE drain-ring table for this SoC (%d), nothing written\n", wrote);
-	else
+	else if (CA_NI_STOCK_TABLES_ELNATH)
 		dev_info(ni->dev, "pe-ring: wrote %d EPP64_PADDR_START(2/3,q) = stock\n", wrote);
+	else
+		dev_info(ni->dev, "pe-ring: wrote %d EPP64_PADDR_START words from the DT\n", wrote);
 }
 
 static void cortina_ni_rx_epp_init(struct cortina_ni *ni)

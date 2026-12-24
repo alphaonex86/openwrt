@@ -232,7 +232,8 @@ struct cortina_ni_rx {
 	/* CPU-pool DRAM region (EQ5+EQ6, cpu_eq=0, HW self-populating): the RMU0
 	 * admits a CPU-dest frame into a buffer here; NAPI reads it via the phys
 	 * offset (bufPA - cpu_dram_dma) and the HW recycles the bid on the EPP
-	 * read-pointer advance.  Mapped WC, so no per-frame map/sync. */
+	 * read-pointer advance.  Mapped WB (cached) on the RTL9607F, WC on the
+	 * RTL8277C; the cached map is invalidated per frame by dcache_inval_poc(). */
 	void			*cpu_dram;
 	dma_addr_t		cpu_dram_dma;
 	/* legacy CPU-push bookkeeping, from before the CPU pools ...

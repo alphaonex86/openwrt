@@ -29,6 +29,8 @@
 #include <linux/unaligned.h>
 #include <net/net_namespace.h>
 
+#include <asm/cacheflush.h>
+
 #include <linux/onu_rx_control.h>
 
 #include "cortina-access.h"	/* the ONE indirect transaction */
@@ -70,7 +72,7 @@ static const int rx_frag_tap, rx_frag_tap_us;
 #endif
 
 static void cortina_ni_rx_frag_tap(struct net_device *ndev, const u8 *buf,
-				   u32 off, int len, u64 desc, u32 pa,
+				   u32 off, int len, u32 buf_max, u64 desc, u32 pa,
 				   u32 hdra_lo, const u8 *copied);
 
 /* ★ TEMPORARY DIAGNOSTIC (rx_ds_tap, 2026-07-28 - REVERT with ...
@@ -633,6 +635,18 @@ static const struct eth_rx_layout ca_ni_rx_layout[] = {
 	[CA_NI_RX_FMT_DESC]	= { .prefix = CA_NI_RX_HDRA_OFF, .fcs = ETH_RX_FCS_NOT_IN_LEN },
 };
 
+/* A cached pool: drop the CPU's lines over what the chip wrote, before each read of it.
+ * A chain segment's descriptor length is unmeasured: its whole window goes. */
+static inline void cortina_ni_rx_buf_inval(const u8 *buf, u64 desc, u32 buf_max)
+{
+	const u32 whole = CA_NI_RX_DESC_SOP | CA_NI_RX_DESC_EOP;
+	u32 end = (lower_32_bits(desc) & whole) != whole ? buf_max :
+		  eth_rx_dlen_end(&ca_ni_rx_layout[CA_NI_RX_FMT_DESC], eth_rx_dlen(desc, CA_NI_RX_DESC_LEN));
+
+	if (CA_NI_RX_CPU_POOL_MEMREMAP == MEMREMAP_WB)
+		dcache_inval_poc((unsigned long)buf, (unsigned long)buf + min(end, buf_max));
+}
+
 /* A buffer's layout by its format, ending at its pool's usable window. */
 static inline struct eth_rx_layout ca_ni_rx_layout_of(u64 desc, u32 hdra_hi, u32 buf_max)
 {
@@ -913,6 +927,7 @@ static u32 cortina_ni_rx_frame(struct cortina_ni *ni, unsigned int voq, u64 desc
 	buf = (const u8 *)rx->cpu_dram + bufloc.off_in_region;
 	buf_max = bufloc.buf_max;
 	rpa = bufloc.rpa;
+	cortina_ni_rx_buf_inval(buf, desc, buf_max);
 	if (unlikely(pool == CA_NI_RX_POOL_DQ))
 		rx->dq_frames++;
 
@@ -953,6 +968,7 @@ static u32 cortina_ni_rx_frame(struct cortina_ni *ni, unsigned int voq, u64 desc
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 33. */
 	if (unlikely(stale)) {
 		rx->stale_buf++;
+		cortina_ni_rx_buf_inval(buf, 0, buf_max);	/* HEADER_A may reach past the descriptor's end */
 		cortina_ni_rx_stale_warn(ndev, desc, hdra_lo, pa);
 	}
 
@@ -1102,7 +1118,7 @@ static u32 cortina_ni_rx_frame(struct cortina_ni *ni, unsigned int voq, u64 desc
 	 * Must run before eth_type_trans(), which pulls the Ethernet header off
 	 * the skb; skb->data still points at the copied frame here. */
 	if (unlikely(rx_frag_tap > 0))
-		cortina_ni_rx_frag_tap(ndev, buf, off, len, desc, pa,
+		cortina_ni_rx_frag_tap(ndev, buf, off, len, buf_max, desc, pa,
 				       hdra_lo, skb->data);
 	ndev = eth_port_rx_dev(&ni->ports, FIELD_GET(CA_NI_HDRA_W1_LSPID, hdra_lo), ndev);
 	cortina_ni_rx_deliver(rx, skb, ndev, false);
@@ -1120,7 +1136,7 @@ static u32 cortina_ni_rx_frame(struct cortina_ni *ni, unsigned int voq, u64 desc
  * bytes are read with explicit byte math, never a struct cast. */
 static noinline void cortina_ni_rx_frag_tap(struct net_device *ndev,
 					    const u8 *buf, u32 off, int len,
-					    u64 desc, u32 pa,
+					    u32 buf_max, u64 desc, u32 pa,
 					    u32 hdra_lo, const u8 *copied)
 {
 	static atomic_t seen = ATOMIC_INIT(0);
@@ -1154,6 +1170,7 @@ static noinline void cortina_ni_rx_frag_tap(struct net_device *ndev,
 	crc_skb = crc32(0, copied, len);
 	if (rx_frag_tap_us > 0)
 		udelay(rx_frag_tap_us);
+	cortina_ni_rx_buf_inval(buf, desc, buf_max);
 	crc_reread = crc32(0, buf + off, len);
 	hdra_lo2 = get_unaligned_be32(buf + CA_NI_RX_HDRA_OFF + 4);
 
@@ -5711,7 +5728,7 @@ int cortina_ni_rx_probe(struct cortina_ni *ni)
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 157. */
 	rx->cpu_dram_dma = CA_NI_RX_CPU_POOL_PHYS;
 	rx->cpu_dram = devm_memremap(ni->dev, CA_NI_RX_CPU_POOL_PHYS,
-				     CA_NI_RX_MAP_SIZE, MEMREMAP_WC);
+				     CA_NI_RX_MAP_SIZE, CA_NI_RX_CPU_POOL_MEMREMAP);
 	if (IS_ERR_OR_NULL(rx->cpu_dram)) {
 		dev_err(ni->dev, "RX: CPU-pool memremap(%pa) failed\n",
 			&rx->cpu_dram_dma);

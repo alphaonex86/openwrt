@@ -21,9 +21,10 @@ config GEMINI_ETHERNET
 	  This driver supports StorLink SL351x (Gemini) dual Gigabit Ethernet.
 
 config CORTINA_NI
-	tristate "Cortina-Access RTL9607F NI (network engine) Ethernet"
+	bool "Cortina-Access RTL9607F NI (network engine) Ethernet"
 	depends on OF
 	depends on HAS_IOMEM
+	depends on ARM64
 	select PHYLIB
 	select MFD_SYSCON	# GLB +0xa0 is shared with other reset owners through the GLB syscon
 	select GPON_CORE	# its MAC source comes from the common gpon_hwaddr

@@ -388,8 +388,9 @@
 		 * attr 0x12008060 raised QM_INT_SRC bit30 (axim_cpuepp_resp_error) per frame
 		 * and never reached DRAM, and the DMA-LSO ACE descriptor fetch (usr_pat
 		 * ace_cmd) never completed (TXQ rptr pinned 0).  Every DMA path is therefore
-		 * explicitly non-coherent now: RX ring + RX pool are memremap-WC with the
-		 * non-coherent QM AXI attrs, and the TX rings/buffers rely on the DMA API's
+		 * explicitly non-coherent now: the RX ring is memremap-WC and the RX pool
+		 * is memremap-WB (cached, invalidated per frame) with the non-coherent QM
+		 * AXI attrs, and the TX rings/buffers rely on the DMA API's
 		 * cache maintenance - which dma-coherent would silently DISABLE (it makes
 		 * dma_alloc_coherent return cached memory and dma_map_single skip the cache
 		 * clean).  (The old build51 note claimed dma-coherent made the coherent

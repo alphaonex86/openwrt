@@ -565,6 +565,10 @@ enum cortina_ni_win {
  * 2MB so [0x09400000, 0x09600000) stays well within the 22MB reserve. */
 #define CA_NI_RX_CPU_POOL_PHYS		0x09400000u
 
+/* How the RX CPU pool is mapped: WB (cached) on the RTL9607F, invalidated per
+ * frame by dcache_inval_poc(); the RTL8277C overrides it to WC. */
+#define CA_NI_RX_CPU_POOL_MEMREMAP	MEMREMAP_WB
+
 /* ★ FBM EXSTACK (pointer-spill) region: the FBM DMAs buffer-pointer spills HERE
  * (aal_fbm_init __ca_malloc(depth*4), phys -> POOL+0x04 as (pbase>>12)<<4).  It is
  * SEPARATE from the packet buffers.  Leaving POOL+0x04=0 spilled at phys 0 = kernel

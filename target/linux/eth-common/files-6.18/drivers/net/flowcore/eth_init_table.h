@@ -372,13 +372,21 @@ static inline int eth_reg_rmw_dt(struct device *dev, void __iomem *base, size_t 
 	return ret ?: n / 3;
 }
 
+/* -> the index of @off among the @n words of @list, @n when it is not there */
+static inline size_t eth_word_index(const u32 *list, size_t n, u32 off)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++)
+		if (list[i] == off)
+			break;
+	return i;
+}
+
 /* -> @off is one of the @n words of @list */
 static inline bool eth_word_listed(const u32 *list, size_t n, u32 off)
 {
-	while (n--)
-		if (list[n] == off)
-			return true;
-	return false;
+	return eth_word_index(list, n, off) < n;
 }
 
 #endif /* _ETH_INIT_TABLE_H */

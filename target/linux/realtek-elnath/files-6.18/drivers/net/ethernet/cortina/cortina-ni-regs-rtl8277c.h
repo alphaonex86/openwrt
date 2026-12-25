@@ -120,7 +120,7 @@
 #undef CA_NI_QM_CPU_PUSH_PADDR
 #define CA_NI_QM_CPU_PUSH_PADDR(p)	(0x636c + (p) * 8)
 #undef CA_NI_QM_CPU_PUSH_READY
-#define CA_NI_QM_CPU_PUSH_READY(p)	(0x6368 + (p) * 8)	/* port 0 only: 0x6370+ is not decoded (abort) */
+#define CA_NI_QM_CPU_PUSH_READY(p)	(0x6368 + (p) * 8)	/* 0x80000000 at all four, 0x6368..0x6380 (real unit, 2026-12-24) */
 /* stock writes its push words back to back and never reads a ready word (G01 stock regs.log) */
 #undef CA_NI_QM_PUSH_READY_GATED
 #define CA_NI_QM_PUSH_READY_GATED	0
@@ -151,6 +151,9 @@
 #define CA_NI_QM_RMU0_RX_HDR_INFO0	0x67e0
 #undef CA_NI_QM_TX_CNTR
 #define CA_NI_QM_TX_CNTR	0x67e4
+/* both 0x2c then 0 back to back (real unit, 2026-12-24) */
+#undef CA_NI_QM_PCNT_CLEARS
+#define CA_NI_QM_PCNT_CLEARS	1
 #undef CA_NI_QM_RMU_FE_DROP
 #define CA_NI_QM_RMU_FE_DROP	0x681c
 #undef CA_NI_QM_RMU_NO_BUF_DROP
@@ -335,8 +338,9 @@
 /* its stock deep-queue enable (0x2d0c, its write log) */
 #undef CA_NI_L2TM_CB_CTRL_STOCK
 #define CA_NI_L2TM_CB_CTRL_STOCK	0x80000000u
-#undef CA_NI_STATS_ELNATH_MAP
-#define CA_NI_STATS_ELNATH_MAP	0
+/* ..0x6974: each word of 0x6978..0x6ac8 aborts (real unit, 2026-12-24) */
+#undef CA_NI_QM_BLOCK_WORDS
+#define CA_NI_QM_BLOCK_WORDS	542
 
 #undef CA_NI_STOCK_TABLES_ELNATH
 #define CA_NI_STOCK_TABLES_ELNATH	0

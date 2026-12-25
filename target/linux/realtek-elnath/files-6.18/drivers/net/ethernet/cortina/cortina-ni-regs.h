@@ -1644,6 +1644,7 @@ enum cortina_ni_win {
 #define  CA_NI_QM_RMU0_RX_DEST_LDPID	GENMASK(7, 0)
 #define  CA_NI_QM_RMU0_RX_DEEP_Q	BIT(30)
 #define CA_NI_QM_TX_CNTR		0x690c	/* ELNATH TX_PKT_CNTR (dequeue) */
+#define CA_NI_QM_PCNT_CLEARS		0	/* 1: QM_RX_CNTR and QM_TX_CNTR clear on read */
 /* RMU front-end drop counter (stock aal_l3qm_dump_rmu_fe_drop_counter @0x65a4):
  * increments when a frame reaches RMU0 but its size-selected target pool has no
  * free buffer to admit into.  THE witness that partitions "frame never reached
@@ -2770,11 +2771,12 @@ static_assert(CA_NI_L3FE_STG0_CTRL_VAL & CA_NI_NI_FLOWCTRL_EN_BIT,
 /* the stock-value tables (QM config, deep-queue scheduler) are the Elnath's register map */
 #define CA_NI_STOCK_TABLES_ELNATH	1
 /* the NE words a SoC does not decode (a read aborts): ethtool reports them ~0, COULD NOT ASK;
- * the ethtool -d QM/L2TM sweep is the Elnath's map */
+ * CA_NI_STATS_ELNATH_MAP: the ethtool -d QM/L2TM sweep and rx_state read this map */
 #define CA_NI_UNDECODED_WORDS
 /* { offset, value } EQM words a SoC's stock writes after its EQ CFG, before the commit latch; none here */
 #define CA_NI_QM_EQM_TAIL_WORDS
 #define CA_NI_STATS_ELNATH_MAP		1
+#define CA_NI_QM_BLOCK_WORDS		627	/* the QM block from 0x6100, ..0x6ac8 */
 
 #ifdef CONFIG_CORTINA_NI_RTL8277C
 #include "cortina-ni-regs-rtl8277c.h"

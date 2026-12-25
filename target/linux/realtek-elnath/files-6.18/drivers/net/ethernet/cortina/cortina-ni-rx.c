@@ -3364,8 +3364,11 @@ static const struct cortina_ni_reg_run cortina_ni_stock_qm_cfg[] = {
  * advances.  (0x69xx read-back dropped: RE-confirmed READ-ONLY RMU0 status.) */
 static void cortina_ni_rx_eqm_readback(struct cortina_ni *ni, const char *label)
 {
+	u64 nihv[CA_NI_NIHV_CNT_COUNT];
+
+	cortina_ni_nihv_sample(ni, nihv);
 	dev_info(ni->dev,
-		 "eqm-readback(%s): pa_req eq13=0x%08x eq14=0x%08x | eq_prof13(0x615c)=0x%08x | fifo_prof4(0x66b4)=0x%08x (want 0xE00040F1) | int_en0(0x6110)=0x%08x en1(0x6114)=0x%08x refill_en(0x611c)=0x%08x REAL_int_src(0x6120)=0x%08x [b22=eqm_cfg_err b21=buf_size b20=cpuepp_fifo] | no_buf(0x6940)=%u rmu_rx(0x6900)=%u tx_cntr(0x690c)=%u epp_wptr(0x7000)=0x%06x\n",
+		 "eqm-readback(%s): pa_req eq13=0x%08x eq14=0x%08x | eq_prof13(0x615c)=0x%08x | fifo_prof4(0x66b4)=0x%08x (want 0xE00040F1) | int_en0(0x6110)=0x%08x en1(0x6114)=0x%08x refill_en(0x611c)=0x%08x REAL_int_src(0x6120)=0x%08x [b22=eqm_cfg_err b21=buf_size b20=cpuepp_fifo] | no_buf(0x6940)=%u rmu_rx(0x6900)=%llu tx_cntr(0x690c)=%llu epp_wptr(0x7000)=0x%06x\n",
 		 label,
 		 readl(ni_base(ni) + CA_NI_QM_EQM_PA_REQ(13)),
 		 readl(ni_base(ni) + CA_NI_QM_EQM_PA_REQ(14)),
@@ -3376,8 +3379,7 @@ static void cortina_ni_rx_eqm_readback(struct cortina_ni *ni, const char *label)
 		 readl(ni_base(ni) + CA_NI_QM_INT_SRC),
 		 readl(ni_base(ni) + CA_NI_QM_INT_SRCE),
 		 readl(ni_base(ni) + CA_NI_QM_RMU_NO_BUF_DROP),
-		 readl(ni_base(ni) + CA_NI_QM_RX_CNTR),
-		 readl(ni_base(ni) + CA_NI_QM_TX_CNTR),
+		 nihv[CA_NI_NIHV_QM_RX], nihv[CA_NI_NIHV_QM_TX],
 		 cortina_ni_rx_wptr(ni));
 }
 
@@ -4504,7 +4506,7 @@ static const struct {
 							   CA_NI_RX_VOQ) },
 };
 
-static void cortina_ni_rx_dump_regs(struct seq_file *m, struct cortina_ni *ni)
+static void cortina_ni_rx_dump_regs(struct seq_file *m, struct cortina_ni *ni, const u64 *nihv)
 {
 	int i;
 
@@ -4513,7 +4515,7 @@ static void cortina_ni_rx_dump_regs(struct seq_file *m, struct cortina_ni *ni)
 		seq_printf(m, "  %-20s ni+0x%04x = 0x%08x\n",
 			   cortina_ni_rx_regs[i].name,
 			   cortina_ni_rx_regs[i].off,
-			   readl(ni_base(ni) + cortina_ni_rx_regs[i].off));
+			   cortina_ni_sampled_readl(ni, nihv, cortina_ni_rx_regs[i].off));
 
 	/* Per-port-0 MAC block (0xa5c4..0xa630): the GMAC-level mac_rx=0 gate is a
 	 * per-port config we set only 4 of - dump the mapped ones so a good-vs-bad diff
@@ -4577,7 +4579,7 @@ static const struct cortina_ni_reg_range {
 	{ 0x2200,  43 },	/* ..0x22a8  L2TM QM EQ/buffer cfg */
 	{ 0x2300,  64 },	/* ..0x23fc  L2TM ES + the deepq direct cfg */
 	{ 0x6000,   4 },	/* ..0x600c  QM AXIM cfg */
-	{ 0x6100, 627 },	/* ..0x6ac8  the whole QM block */
+	{ 0x6100, CA_NI_QM_BLOCK_WORDS },	/* the whole QM block */
 	/* ★ CPU-EPP ring pointer block (wptr 0x7000 = THE drain-alive
 	 * discriminator: stock advances, ours stuck 0) + per-voq ring config, so
 	 * the qmblock dump shows the EPP delivery stage next to the QM
@@ -4600,18 +4602,20 @@ unsigned int cortina_ni_regdump_len(void)
 
 void cortina_ni_regdump_fill(struct cortina_ni *ni, u32 *buf)
 {
+	u64 nihv[CA_NI_NIHV_CNT_COUNT];
 	unsigned int i, k, n = 0;
 
 	if (!ni_base(ni)) {
 		memset(buf, 0, cortina_ni_regdump_len() * sizeof(*buf));
 		return;
 	}
+	cortina_ni_nihv_sample(ni, nihv);
 	for (i = 0; i < ARRAY_SIZE(cortina_ni_rx_regs); i++)
-		buf[n++] = cortina_ni_stat_readl(ni, cortina_ni_rx_regs[i].off);
+		buf[n++] = cortina_ni_sampled_readl(ni, nihv, cortina_ni_rx_regs[i].off);
 	for (i = 0; i < CA_QMDUMP_NRANGES; i++)
 		for (k = 0; k < cortina_ni_qmdump_ranges[i].count; k++)
-			buf[n++] = readl(ni_base(ni) +
-					 cortina_ni_qmdump_ranges[i].base + 4 * k);
+			buf[n++] = cortina_ni_sampled_readl(ni, nihv,
+							    cortina_ni_qmdump_ranges[i].base + 4 * k);
 }
 
 /* Decode key for word @i of the dump above: its name and its NI-window offset.
@@ -4656,7 +4660,7 @@ void cortina_ni_cpu_fwd_show(struct seq_file *m, struct cortina_ni *ni)
 /* The RX-side narrative dump. ★ IT IS DEBUGFS NOW, NOT /proc ...
  * dev/MEASURED-cortina-ni-rx.c.md sec 144. */
 static void rx_dump_fwd_chain(struct seq_file *m, struct cortina_ni *ni,
-			      u64 l3fe_rx, u64 l3qm_rx)
+			      const u64 *nihv)
 {
 	u32 addr = CA_NI_RX_PORT << 2;	/* port-0, DLF type 0 */
 	u32 dft = 0, pdpid = 0, p19 = 0;
@@ -4694,16 +4698,15 @@ static void rx_dump_fwd_chain(struct seq_file *m, struct cortina_ni *ni,
 	/* ★ pdpid[0x19]=0x0d (L3_LAN) is STOCK-CORRECT (vendor ...
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 145. */
 	seq_printf(m,
-		   "fwd-chain: dft_fwd[p0]=0x%08x (redir_en=%u mcgid=0x%lx) pdpid[0x10]=0x%x pdpid[0x19]=0x%x(stock 0x0d L3_LAN; NOT 0x8=QM->wire) qm_rx=%u qm_tx=%u l3fe_rx(0xa9bc)=%llu l3qm_rx(0xa9fc)=%llu [totals since boot]\n",
+		   "fwd-chain: dft_fwd[p0]=0x%08x (redir_en=%u mcgid=0x%lx) pdpid[0x10]=0x%x pdpid[0x19]=0x%x(stock 0x0d L3_LAN; NOT 0x8=QM->wire) qm_rx=%llu qm_tx=%llu l3fe_rx(0xa9bc)=%llu l3qm_rx(0xa9fc)=%llu [totals since boot]\n",
 		   dft, !!(dft & CA_NI_PLE_DFT_REDIR_EN),
 		   FIELD_GET(CA_NI_PLE_DFT_MC_GROUP_ID, dft), pdpid, p19,
-		   readl(ni_base(ni) + CA_NI_QM_RX_CNTR),
-		   readl(ni_base(ni) + CA_NI_QM_TX_CNTR),
-		   l3fe_rx, l3qm_rx);	/* the sampled TOTAL; see the note at the top */
+		   nihv[CA_NI_NIHV_QM_RX], nihv[CA_NI_NIHV_QM_TX],
+		   nihv[CA_NI_NIHV_L3FE_RX], nihv[CA_NI_NIHV_L3QM_RX]);	/* the sampled TOTAL; see the note at the top */
 }
 
 /* the default-forward table and the RMU0 RX header. */
-static void rx_dump_dft_fwd_and_rmu(struct seq_file *m, struct cortina_ni *ni)
+static void rx_dump_dft_fwd_and_rmu(struct seq_file *m, struct cortina_ni *ni, const u64 *nihv)
 {
 	unsigned int i;
 	u32 v;
@@ -4759,10 +4762,10 @@ static void rx_dump_dft_fwd_and_rmu(struct seq_file *m, struct cortina_ni *ni)
 	 * deep_q -> wrong CPU-EPP256 ring). */
 	v = readl(ni_base(ni) + CA_NI_QM_RMU0_RX_HDR_INFO0);
 	seq_printf(m,
-		   "build69 rmu0_rx_hdr(0x6904)=0x%08x dest_ldpid=0x%lx deep_q=%u (want 0x80000010 dest 0x10 deep_q 0); rmu_rx(0x6900)=%u epp_wptr(0x7000)=0x%08x\n",
+		   "build69 rmu0_rx_hdr(0x6904)=0x%08x dest_ldpid=0x%lx deep_q=%u (want 0x80000010 dest 0x10 deep_q 0); rmu_rx(0x6900)=%llu epp_wptr(0x7000)=0x%08x\n",
 		   v, FIELD_GET(CA_NI_QM_RMU0_RX_DEST_LDPID, v),
 		   !!(v & CA_NI_QM_RMU0_RX_DEEP_Q),
-		   readl(ni_base(ni) + CA_NI_QM_RX_CNTR),
+		   nihv[CA_NI_NIHV_QM_RX],
 		   readl(ni_base(ni) + CA_NI_QM_EPP64_WRPTR(0, 0)));
 }
 
@@ -5087,8 +5090,8 @@ int cortina_ni_rx_debug_show(struct seq_file *m, void *v)
 	 * the drain to CPU-EPP is the break; no VoQ bit = dest routing is the break. */
 	seq_printf(m,
 		   "tm: rx=%u tx=%u drop{nobuf=%u rx=%u te=%u err=%u hdr=%u}\n",
-		   cortina_ni_stat_readl(ni, CA_NI_L2TM_BM_RX_PCNT),
-		   cortina_ni_stat_readl(ni, CA_NI_L2TM_BM_TX_PCNT),
+		   cortina_ni_sampled_readl(ni, nihv, CA_NI_L2TM_BM_RX_PCNT),
+		   cortina_ni_sampled_readl(ni, nihv, CA_NI_L2TM_BM_TX_PCNT),
 		   cortina_ni_stat_readl(ni, CA_NI_L2TM_BM_NOBUF_DPCNT),
 		   cortina_ni_stat_readl(ni, CA_NI_L2TM_BM_RX_DPCNT),
 		   cortina_ni_stat_readl(ni, CA_NI_L2TM_BM_TE_DPCNT),
@@ -5123,11 +5126,11 @@ int cortina_ni_rx_debug_show(struct seq_file *m, void *v)
 	 * PDPID_MAP[CPU_0] resolution.  Expect dft_fwd = 0x1820 (redir_en=1,
 	 * mc_group_id=0x10=CPU_0) and pdpid=0x9 (CPU).  If the frame reaches TM but
 	 * qm_rx_cntr stays 0, the death is between the redir resolution and the QM. */
-	rx_dump_fwd_chain(m, ni, l3fe_rx, l3qm_rx);
+	rx_dump_fwd_chain(m, ni, nihv);
 	/* full DFT_FWD[0..15] + MC_FIB[0x10..0x1b] dump so the routing tables can be
 	 * VERIFIED without devmem.  DFT_FWD read = addr(lspid<<2|type=0); MC_FIB read =
 	 * indirect ACCESS[idx] then DATA0..2. */
-	rx_dump_dft_fwd_and_rmu(m, ni);
+	rx_dump_dft_fwd_and_rmu(m, ni, nihv);
 	/* ★ build71: L3-CLS KEY[0..15] + FIB[0..15] readback (the ARP-trap tables) so the
 	 * coordinator can diff our install vs the stock golden.  Read-only indirect. */
 	rx_dump_cls_keys_and_fib(m, ni);
@@ -5230,14 +5233,14 @@ int cortina_ni_rx_debug_show(struct seq_file *m, void *v)
 		   CA_NI_RX_EQ_ID,
 		   (unsigned long)FIELD_GET(CA_NI_QM_PA_REQ_READY, pa_req),
 		   (unsigned long)FIELD_GET(CA_NI_QM_PA_INACTIVE_CNT, pa_req));
-	seq_printf(m, "eq%d cfg0/1/2=0x%08x/0x%08x/0x%08x rmu0=0x%08x rmu_fe_drop(0x6944)=0x%08x rx_cntr(0x6900)=0x%08x\n",
+	seq_printf(m, "eq%d cfg0/1/2=0x%08x/0x%08x/0x%08x rmu0=0x%08x rmu_fe_drop(0x6944)=0x%08x rx_cntr(0x6900)=0x%08llx\n",
 		   CA_NI_RX_EQ_ID,
 		   readl(ni_base(ni) + CA_NI_QM_CFG0_EQ(CA_NI_RX_EQ_ID)),
 		   readl(ni_base(ni) + CA_NI_QM_CFG1_EQ(CA_NI_RX_EQ_ID)),
 		   readl(ni_base(ni) + CA_NI_QM_CFG2_EQ(CA_NI_RX_EQ_ID)),
 		   readl(ni_base(ni) + CA_NI_QM_RMU0_CTRL),
 		   readl(ni_base(ni) + CA_NI_QM_RMU_FE_DROP),
-		   readl(ni_base(ni) + CA_NI_QM_RX_CNTR));
+		   nihv[CA_NI_NIHV_QM_RX]);
 	/* ★ EQ-profile routing. prof_sel is a 4-bit DIRECT index (see ...
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 190. */
 	seq_printf(m, "dq-chain: destp8(0x6188)=0x%08x destp15=0x%08x prof13(0x615c)=0x%08x(want 0xed) prof12=0x%08x eq12 cfg0/1/2=0x%08x/0x%08x/0x%08x\n",
@@ -5348,15 +5351,14 @@ int cortina_ni_rx_debug_show(struct seq_file *m, void *v)
 	}
 	/* ★★ THE CLEAR-ON-READ NI_HV COUNTERS ARE NOT READ HERE ANY ...
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 152. */
-	seq_printf(m, "datapath: bm_rx(0x213c)=%u bm_tx(0x2140)=%u | ni2qm_rx(0xa9fc)=%llu miss_sop_eop(0xa9f4)=0x%08x short_err(0xa9f8)=0x%08x ni2qm_tx(0xaa10)=%llu | rmu_rx(0x6900)=%u rmu_sched(0x690c)=%u | epp_wptr(0x7000)=0x%06x | drop no_buf(0x6940)=%u fe(0x6944)=%u\n",
-		   cortina_ni_stat_readl(ni, CA_NI_L2TM_BM_RX_PCNT),
-		   cortina_ni_stat_readl(ni, CA_NI_L2TM_BM_TX_PCNT),
+	seq_printf(m, "datapath: bm_rx(0x213c)=%u bm_tx(0x2140)=%u | ni2qm_rx(0xa9fc)=%llu miss_sop_eop(0xa9f4)=0x%08x short_err(0xa9f8)=0x%08x ni2qm_tx(0xaa10)=%llu | rmu_rx(0x6900)=%llu rmu_sched(0x690c)=%llu | epp_wptr(0x7000)=0x%06x | drop no_buf(0x6940)=%u fe(0x6944)=%u\n",
+		   cortina_ni_sampled_readl(ni, nihv, CA_NI_L2TM_BM_RX_PCNT),
+		   cortina_ni_sampled_readl(ni, nihv, CA_NI_L2TM_BM_TX_PCNT),
 		   l3qm_rx,
 		   cortina_ni_stat_readl(ni, CA_NI_NI_L3QM_RX_MISS_SOP_EOP),
 		   cortina_ni_stat_readl(ni, CA_NI_NI_L3QM_RX_SHORT_ERR),
 		   nihv[CA_NI_NIHV_L3QM_TX],
-		   readl(ni_base(ni) + CA_NI_QM_RX_CNTR),
-		   readl(ni_base(ni) + CA_NI_QM_TX_CNTR),
+		   nihv[CA_NI_NIHV_QM_RX], nihv[CA_NI_NIHV_QM_TX],
 		   cortina_ni_rx_wptr(ni),
 		   readl(ni_base(ni) + CA_NI_QM_RMU_NO_BUF_DROP),
 		   readl(ni_base(ni) + CA_NI_QM_RMU_FE_DROP));
@@ -5383,9 +5385,9 @@ int cortina_ni_rx_debug_show(struct seq_file *m, void *v)
 	/* ★★ The QM/RMU0-side bisect: no_buf climbing while rmu_rx=0 = the frame reached
 	 * RMU0 but EQ13 was empty = seed EQ13.  RE offsets are shown next to our Elnath
 	 * offsets (0x6900/0x6940) to see which are live. */
-	seq_printf(m, "qm-rmu: rmu_rx[RE0x67d8]=%u [ours0x6900]=%u | no_buf[RE0x6818]=%u [ours0x6940]=%u | eq13_usg(0x695c)=0x%08x cpu_push_rdy(0x6368)=0x%08x eq_unfill(0x63c0)=0x%08x\n",
-		   readl(ni_base(ni) + CA_NI_QM_RMU0_RX_PKT_CNTR_RE),
-		   readl(ni_base(ni) + CA_NI_QM_RX_CNTR),
+	seq_printf(m, "qm-rmu: rmu_rx[RE0x67d8]=%u [ours0x6900]=%llu | no_buf[RE0x6818]=%u [ours0x6940]=%u | eq13_usg(0x695c)=0x%08x cpu_push_rdy(0x6368)=0x%08x eq_unfill(0x63c0)=0x%08x\n",
+		   cortina_ni_sampled_readl(ni, nihv, CA_NI_QM_RMU0_RX_PKT_CNTR_RE),
+		   nihv[CA_NI_NIHV_QM_RX],
 		   readl(ni_base(ni) + CA_NI_QM_RMU0_NO_BUF_DROP_RE),
 		   readl(ni_base(ni) + CA_NI_QM_RMU_NO_BUF_DROP),
 		   readl(ni_base(ni) + CA_NI_QM_EQ13_BUF_USG),
@@ -5424,8 +5426,8 @@ int cortina_ni_rx_debug_show(struct seq_file *m, void *v)
 		for (q = 0; q < CA_NI_RX_VOQ_COUNT; q++)
 			seq_printf(m, " q%u=0x%03x", q,
 				   cortina_ni_rx_wptr_voq(ni, q));
-		seq_printf(m, " | rmu0_rx=%u no_buf_drop(0x6940)=%u fe_drop(0x6944)=%u\n",
-			   readl(ni_base(ni) + CA_NI_QM_RX_CNTR),
+		seq_printf(m, " | rmu0_rx=%llu no_buf_drop(0x6940)=%u fe_drop(0x6944)=%u\n",
+			   nihv[CA_NI_NIHV_QM_RX],
 			   readl(ni_base(ni) + CA_NI_QM_RMU0_NO_BUF_DROP),
 			   readl(ni_base(ni) + CA_NI_QM_RMU0_FE_DROP));
 	}
@@ -5542,7 +5544,7 @@ int cortina_ni_rx_debug_show(struct seq_file *m, void *v)
 						    dq_req));
 	}
 
-	cortina_ni_rx_dump_regs(m, ni);
+	cortina_ni_rx_dump_regs(m, ni, nihv);
 
 	/* ★ QM+L2TM full-block sweep (grep/diff-friendly, one per line) - the
 	 * ours-vs-stock hunt for the L2TM->QM admit gate (qm_rx_cntr=0). */
@@ -5556,7 +5558,7 @@ int cortina_ni_rx_debug_show(struct seq_file *m, void *v)
 					cortina_ni_qmdump_ranges[r].base + 4 * k;
 
 				seq_printf(m, "  0x%04x=0x%08x\n", off,
-					   readl(ni_base(ni) + off));
+					   cortina_ni_sampled_readl(ni, nihv, off));
 			}
 	}
 

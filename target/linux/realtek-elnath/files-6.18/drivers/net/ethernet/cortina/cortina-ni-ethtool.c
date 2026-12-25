@@ -61,6 +61,8 @@ static const u32 cortina_ni_nihv_off[CA_NI_NIHV_CNT_COUNT] = {
 	[CA_NI_NIHV_DMA_RX]	= CA_NI_NI_DMA_RX_PKT_CNT,
 	[CA_NI_NIHV_L2TM_RX]	= CA_NI_L2TM_BM_RX_PCNT,
 	[CA_NI_NIHV_L2TM_TX]	= CA_NI_L2TM_BM_TX_PCNT,
+	[CA_NI_NIHV_QM_RX]	= CA_NI_QM_RX_CNTR,
+	[CA_NI_NIHV_QM_TX]	= CA_NI_QM_TX_CNTR,
 };
 
 static const u32 ca_ni_undecoded[] = { CA_NI_UNDECODED_WORDS };
@@ -87,12 +89,20 @@ void cortina_ni_nihv_sample(struct cortina_ni *ni,
 	spin_lock_irqsave(&ni->nihv_lock, flags);
 	for (i = 0; i < CA_NI_NIHV_CNT_COUNT; i++) {
 		u32 off = cortina_ni_nihv_off[i];
-		u64 before = i < CA_NI_NIHV_L2TM_RX || CA_NI_L2TM_BM_PCNT_CLEARS ? ni->nihv_total[i] : 0;
+		bool clears = i < CA_NI_NIHV_L2TM_RX || (i < CA_NI_NIHV_QM_RX ? CA_NI_L2TM_BM_PCNT_CLEARS : CA_NI_QM_PCNT_CLEARS);
+		u64 before = clears ? ni->nihv_total[i] : 0;
 
 		ni->nihv_total[i] = cortina_ni_decoded(off) ? before + readl(base + off) : ~0ULL;
 		out[i] = ni->nihv_total[i];
 	}
 	spin_unlock_irqrestore(&ni->nihv_lock, flags);
+}
+
+u32 cortina_ni_sampled_readl(struct cortina_ni *ni, const u64 *sample, u32 off)
+{
+	size_t i = eth_word_index(cortina_ni_nihv_off, CA_NI_NIHV_CNT_COUNT, off);
+
+	return i < CA_NI_NIHV_CNT_COUNT ? (u32)sample[i] : cortina_ni_stat_readl(ni, off);
 }
 
 /* ------------------------------------------------------------------ */
@@ -268,8 +278,8 @@ static const struct ca_ni_stat_grp cortina_ni_stat_grps[] = {
 	{ "l2tm_bm_drop_error",		1, CA_ST_NI_REG, CA_NI_L2TM_BM_ERR_DPCNT },
 	{ "l2tm_bm_drop_enqueue",	1, CA_ST_NI_REG, CA_NI_L2TM_BM_RX_DPCNT },
 	{ "l2tm_bm_drop_no_buffer",	1, CA_ST_NI_REG, CA_NI_L2TM_BM_NOBUF_DPCNT },
-	{ "qm_rx_packets",		1, CA_ST_NI_REG, CA_NI_QM_RX_CNTR },
-	{ "qm_tx_packets",		1, CA_ST_NI_REG, CA_NI_QM_TX_CNTR },
+	{ "qm_rx_packets",		1, CA_ST_NIHV, CA_NI_NIHV_QM_RX },
+	{ "qm_tx_packets",		1, CA_ST_NIHV, CA_NI_NIHV_QM_TX },
 	{ "qm_drop_no_buffer",		1, CA_ST_NI_REG, CA_NI_QM_RMU_NO_BUF_DROP },
 	{ "qm_drop_fe",			1, CA_ST_NI_REG, CA_NI_QM_RMU_FE_DROP },
 	{ "qm_drop_rx_eop",		1, CA_ST_NI_REG, CA_NI_QM_RX_EOP_DROP_CNTR },

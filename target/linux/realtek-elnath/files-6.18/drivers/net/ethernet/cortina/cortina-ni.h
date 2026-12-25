@@ -53,6 +53,8 @@ enum cortina_ni_nihv_cnt {
 	CA_NI_NIHV_DMA_RX,		/* 0xaa7c NI_HV iface +0xc0 RX_PKT_CNT */
 	CA_NI_NIHV_L2TM_RX,		/* L2TM BM: added up only where CA_NI_L2TM_BM_PCNT_CLEARS */
 	CA_NI_NIHV_L2TM_TX,
+	CA_NI_NIHV_QM_RX,		/* QM: added up only where CA_NI_QM_PCNT_CLEARS */
+	CA_NI_NIHV_QM_TX,
 	CA_NI_NIHV_CNT_COUNT,
 };
 
@@ -60,6 +62,8 @@ enum cortina_ni_nihv_cnt {
  * dev/MEASURED-cortina-ni.h.md sec 29. */
 void cortina_ni_nihv_sample(struct cortina_ni *ni,
 			    u64 out[CA_NI_NIHV_CNT_COUNT]);
+/* -> the word at @off: from @sample when it is a counted one (a second read would lose counts), else read now */
+u32 cortina_ni_sampled_readl(struct cortina_ni *ni, const u64 *sample, u32 off);
 bool cortina_ni_decoded(u32 off);
 /* -> the NI word at @off, ~0 (COULD NOT ASK) for a word this SoC does not decode */
 #define cortina_ni_stat_readl(ni, off)	(cortina_ni_decoded(off) ? readl((ni)->win[CA_NI_WIN_NI] + (off)) : ~0u)

@@ -28,11 +28,12 @@ host-test: rxd_ax.h
 		-I. -Ishim -o wfo_rx_test wfo_rx.c wfo_rx_test.c
 	./wfo_rx_test
 
+# -MMD: the .d files say which kernel files the image read (dev build_record.py)
 %.o: %.c rproc_fw.h
-	$(CROSS)gcc $(CFLAGS) -c -o $@ $<
+	$(CROSS)gcc $(CFLAGS) -MMD -c -o $@ $<
 
 %.o: %.S
-	$(CROSS)gcc $(CFLAGS) -c -o $@ $<
+	$(CROSS)gcc $(CFLAGS) -MMD -c -o $@ $<
 
 clean:
-	rm -f $(OBJS) $(FW).elf rxd_ax.h wfo_rx_test
+	rm -f $(OBJS) $(OBJS:.o=.d) $(FW).elf rxd_ax.h wfo_rx_test

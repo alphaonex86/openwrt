@@ -42,6 +42,44 @@
 		method = "smc";
 	};
 
+	/* stock's operating points, one clock for the four cores, 1.0 V at every point */
+	cpu_opp_table: opp-table {
+		compatible = "operating-points-v2";
+		opp-shared;
+		opp-400000000 {
+			opp-hz = /bits/ 64 <400000000>;
+			clock-latency-ns = <300000>;
+		};
+		opp-625000000 {
+			opp-hz = /bits/ 64 <625000000>;
+			clock-latency-ns = <300000>;
+		};
+		opp-700000000 {
+			opp-hz = /bits/ 64 <700000000>;
+			clock-latency-ns = <300000>;
+		};
+		opp-800000000 {
+			opp-hz = /bits/ 64 <800000000>;
+			clock-latency-ns = <300000>;
+		};
+		opp-900000000 {
+			opp-hz = /bits/ 64 <900000000>;
+			clock-latency-ns = <300000>;
+		};
+		opp-1000000000 {
+			opp-hz = /bits/ 64 <1000000000>;
+			clock-latency-ns = <300000>;
+		};
+		opp-1100000000 {
+			opp-hz = /bits/ 64 <1100000000>;
+			clock-latency-ns = <300000>;
+		};
+		opp-1200000000 {
+			opp-hz = /bits/ 64 <1200000000>;
+			clock-latency-ns = <300000>;
+		};
+	};
+
 	cpus {
 		#address-cells = <0x02>;
 		#size-cells = <0x00>;
@@ -51,6 +89,8 @@
 			compatible = "arm,cortex-a55";
 			reg = <0x00 0x000>;
 			enable-method = "psci";
+			clocks = <&cpu_clk>;
+			operating-points-v2 = <&cpu_opp_table>;
 		};
 
 		cpu@100 {
@@ -58,6 +98,8 @@
 			compatible = "arm,cortex-a55";
 			reg = <0x00 0x100>;
 			enable-method = "psci";
+			clocks = <&cpu_clk>;
+			operating-points-v2 = <&cpu_opp_table>;
 		};
 
 		cpu@200 {
@@ -65,6 +107,8 @@
 			compatible = "arm,cortex-a55";
 			reg = <0x00 0x200>;
 			enable-method = "psci";
+			clocks = <&cpu_clk>;
+			operating-points-v2 = <&cpu_opp_table>;
 		};
 
 		cpu@300 {
@@ -72,6 +116,8 @@
 			compatible = "arm,cortex-a55";
 			reg = <0x00 0x300>;
 			enable-method = "psci";
+			clocks = <&cpu_clk>;
+			operating-points-v2 = <&cpu_opp_table>;
 		};
 	};
 
@@ -112,6 +158,13 @@
 	glb: syscon@f4320000 {
 		compatible = "cortina,glb", "syscon";
 		reg = <0x00 0xf4320000 0x00 0x1000>;
+	};
+
+	/* the CPU PLL and its source select, the clock cpufreq-dt scales */
+	cpu_clk: clock-controller@f4320200 {
+		compatible = "realtek,rtl8277c-cpu-clk";
+		reg = <0x00 0xf4320200 0x00 0x34>, <0x00 0xf43200ac 0x00 0x04>;	/* the CPU clock, its strap */
+		#clock-cells = <0>;
 	};
 
 	/* the expiry interrupt goes through a peripheral interrupt controller with no driver: not described (optional);

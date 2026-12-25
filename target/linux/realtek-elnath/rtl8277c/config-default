@@ -1,6 +1,22 @@
 # rtl8277c subtarget kernel config overrides: four cores, no radio; the NE (cortina-ni) without the RTL9607F ONU's
 # GPON MAC, flow offload or PCIe.
 CONFIG_NR_CPUS=4
+# The CPU clock follows the load (schedutil) over stock's operating points.
+CONFIG_COMMON_CLK_CORTINA_CPU=y
+CONFIG_CPUFREQ_DT=y
+CONFIG_CPUFREQ_DT_PLATDEV=y
+CONFIG_CPU_FREQ=y
+# CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE is not set
+CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL=y
+CONFIG_CPU_FREQ_GOV_ATTR_SET=y
+CONFIG_CPU_FREQ_GOV_PERFORMANCE=y
+CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y
+CONFIG_CPU_FREQ_GOV_USERSPACE=y
+CONFIG_CPU_FREQ_STAT=y
+# CONFIG_CPU_FREQ_GOV_CONSERVATIVE is not set
+# CONFIG_CPU_FREQ_GOV_ONDEMAND is not set
+# CONFIG_CPU_FREQ_GOV_POWERSAVE is not set
+# CONFIG_UCLAMP_TASK is not set
 # The boot loader owns the command line: the stock bootcmd composes the flash bank's (ubi.mtd...), a rig/lab RAM
 # boot sets its own without the flash (rig/olt_uboot.py UBOOT_RAM_BOOT); this default serves only a loader giving none.
 CONFIG_CMDLINE="console=ttyS0,115200"

@@ -482,8 +482,9 @@ config COMMON_CLK_CORTINA_CPU
 	tristate "Cortina-Access CA77xx SoC CPU clock"
 	depends on OF && HAS_IOMEM
 	help
-	  The CPU PLL of the Realtek RTL9607F "Elnath" GPON ONU (Cortina-Access
-	  CA77xx design), so cpufreq-dt can scale the CPU frequency.
+	  The CPU PLL of the Realtek RTL9607F "Elnath" GPON ONU and RTL8277C
+	  OLT (Cortina-Access CA77xx design), so cpufreq-dt can scale the CPU
+	  frequency.
 
 config COMMON_CLK_FIXED_MMIO
 	bool "Clock driver for Memory Mapped Fixed values"

@@ -409,7 +409,7 @@ static void pv_tick(struct timer_list *t)
 	spin_lock_bh(&pv->lock);
 	gpon_ploam_tick(&pv->p);
 	pv_id_apply(now);
-	los = pv_ds_los(now, &pv->heard_ms, &pv->tick_ms);
+	los = pv_ds_los(netif_carrier_ok(pv->wire), now, &pv->heard_ms, &pv->tick_ms);
 	gpon_ploam_poll_los(&pv->p, los, los, now);
 	pv_light(now);
 	gpon_ploam_poll_provision(&pv->p, now);

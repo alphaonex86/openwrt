@@ -42,6 +42,7 @@ enum ca_ni_rx_wan_class cortina_ni_rx_wan_class(u32 lspid);
 u32 cortina_ni_l2fe_fdb_action(u32 ldpid);
 int cortina_ni_l2fe_fdb_cmd_status_idx(u32 cmd_return);
 bool cortina_ni_l2fe_fdb_action_da(u32 action, u32 *ldpid);
+u32 cortina_ni_l2fe_fdb_action_refresh(u32 action);
 
 /* One lport's L2FE profile: every VALUE the per-port bring-up loop writes, derived from the lport
  * number alone. */

@@ -62,6 +62,7 @@ enum ca_ni_rx_wan_class cortina_ni_rx_wan_class(u32 lspid)
 /* The L2FE FDB action word (DATA0 of an APPEND) and CMD_RETURN layout. */
 #define CA_NI_L2FE_FDB_LPID_MASK	0x3fu
 #define CA_NI_L2FE_FDB_VALID		(1u << 9)
+#define CA_NI_L2FE_FDB_AGE		(0xffu << 11)	/* counts down, 0 = the engine drops the entry */
 #define CA_NI_L2FE_FDB_STATIC		(1u << 19)
 #define CA_NI_L2FE_FDB_DA_PERMIT	(1u << 20)
 #define CA_NI_L2FE_FDB_SA_PERMIT	(1u << 21)
@@ -72,6 +73,14 @@ u32 cortina_ni_l2fe_fdb_action(u32 ldpid)
 	return (ldpid & CA_NI_L2FE_FDB_LPID_MASK) |
 	       CA_NI_L2FE_FDB_VALID | CA_NI_L2FE_FDB_STATIC |
 	       CA_NI_L2FE_FDB_DA_PERMIT | CA_NI_L2FE_FDB_SA_PERMIT;
+}
+
+/* A learned entry with its full age back; a static or empty one is returned as it is. */
+u32 cortina_ni_l2fe_fdb_action_refresh(u32 action)
+{
+	if (!(action & CA_NI_L2FE_FDB_VALID) || (action & CA_NI_L2FE_FDB_STATIC))
+		return action;
+	return action | CA_NI_L2FE_FDB_AGE;
 }
 
 /* CMD_RETURN -> the entry index, or -1 when the status nibble is not HIT. */

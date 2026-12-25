@@ -6,6 +6,7 @@
 #include <linux/kernel.h>
 #include "cortina_ni_flowoffload_logic.h"	/* hoisted logic */
 #include "cortina_vlan_install.h"	/* the DMA-AFT VLAN word layout, once */
+#include "cortina_ni_rx_logic.h"	/* the L2 FDB entry codec */
 #include <linux/module.h>
 #include <linux/bitfield.h>
 #include <linux/bitops.h>
@@ -561,6 +562,7 @@ struct cn_flow_priv {
 						 * THIS flow - the per-flow leg of
 						 * the us_hits/ds_hits witness */
 	bool			ds;		/* the DS (WAN->LAN) reply leg */
+	u8			ds_nexthop[ETH_ALEN];	/* DS leg: the LAN client */
 	bool			pppoe;		/* the action carries the PPPoE push
 						 * - feeds the pppoe_* ledger */
 	unsigned long		installed_at;	/* for the PPPoE flap witness: an
@@ -1335,6 +1337,41 @@ static void cn_l3e_ds_probe_apply(struct cn_l3e_act *act)
 }
 
 
+/* A DS hit sends the frame to its client's learned FDB entry without refreshing it: a client silent for the
+ * ageing time lost the whole flow (stock's fc_mgr keeps the entry static). */
+static void cn_l3e_ds_nexthop_refresh(struct cn_l3e *l3e, const u8 *mac)
+{
+	void __iomem *base = l3e->ne_base;
+	u32 d3, d2, d1, action, refreshed, acc;
+
+	if (cortina_ni_l2fe_fdb_lookup_idx(base, mac, l3e->ni->fdb_key_scind, NULL) < 0)
+		return;		/* gone: the client's next frame learns it again */
+	action = readl(base + CA_NI_L2FE_FDB_DATA0);
+	refreshed = cortina_ni_l2fe_fdb_action_refresh(action);
+	if (refreshed == action)
+		return;
+	cortina_ni_l2fe_fdb_key(mac, l3e->ni->fdb_key_scind, &d3, &d2, &d1);
+	writel(0, base + CA_NI_L2FE_FDB_CMD_RETURN);
+	writel(d3, base + CA_NI_L2FE_FDB_DATA3);
+	writel(d2, base + CA_NI_L2FE_FDB_DATA2);
+	writel(d1, base + CA_NI_L2FE_FDB_DATA1);
+	writel(refreshed, base + CA_NI_L2FE_FDB_DATA0);
+	if (ca_ni_access_go(base + CA_NI_L2FE_FDB_ACCESS, CA_NI_L2FE_FDB_GO | CA_NI_L2FE_FDB_OP_APPEND, &acc))
+		pr_warn_ratelimited("cortina-l3fe: FDB refresh of %pM stuck (0x%08x)\n", mac, acc);
+}
+
+/* A re-armed entry seen by either reader of the ages (the sweep, /proc): the read consumes the re-arm. */
+static void cn_l3e_hit(struct cn_l3e *l3e, struct cn_flow_priv *e)
+{
+	e->last_hit = jiffies;
+	e->hits++;
+	atomic_inc(e->ds ? &cn_l3e_ds_hits : &cn_l3e_us_hits);
+	if (e->pppoe)
+		atomic_inc(e->ds ? &cn_pppoe_ds_hits : &cn_pppoe_us_hits);
+	if (e->ds)
+		cn_l3e_ds_nexthop_refresh(l3e, e->ds_nexthop);
+}
+
 /* Liveness sweep: every CN_L3E_SWEEP_MS walk ONLY the ...
  * dev/MEASURED-cortina-ni-flowoffload.c.md sec 61. */
 #define CN_L3E_SWEEP_MS		5000
@@ -1377,12 +1414,7 @@ static void cn_l3e_sweep_work(struct work_struct *work)
 				atomic_inc(&cn_l3e_hits_unattr);
 				continue;
 			}
-			e->last_hit = jiffies;
-			e->hits++;
-			atomic_inc(e->ds ? &cn_l3e_ds_hits : &cn_l3e_us_hits);
-			if (e->pppoe)
-				atomic_inc(e->ds ? &cn_pppoe_ds_hits :
-						   &cn_pppoe_us_hits);
+			cn_l3e_hit(l3e, e);
 		}
 		if (!(bucket & 0x3f))
 			cond_resched();
@@ -2363,6 +2395,8 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 	entry->last_hit = jiffies;
 	entry->installed_at = jiffies;
 	entry->ds = ds_leg;
+	if (ds_leg)
+		ether_addr_copy(entry->ds_nexthop, gw_dmac);
 	/* ★ "this entry belongs to a PPPoE-WAN flow", for the pppoe_* ...
 	 * dev/MEASURED-cortina-ni-flowoffload.c.md sec 94. */
 	entry->pppoe = pppoe_sid || vlan_pppoe ||
@@ -3389,16 +3423,7 @@ int cortina_ni_l3fe_debug_show(struct seq_file *m, void *v)
 					continue;
 				}
 				if (hit) {
-					e->last_hit = jiffies;
-					e->hits++;
-					atomic_inc(e->ds ? &cn_l3e_ds_hits :
-							   &cn_l3e_us_hits);
-					/* ★ THE SAME ATTRIBUTION THE 5 s SWEEP DOES. Without it this ...
-					 * dev/MEASURED-cortina-ni-flowoffload.c.md sec 120. */
-					if (e->pppoe)
-						atomic_inc(e->ds ?
-							&cn_pppoe_ds_hits :
-							&cn_pppoe_us_hits);
+					cn_l3e_hit(l3e, e);
 					if (e->ds)
 						ds_now++;
 					else

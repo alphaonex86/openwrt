@@ -2,13 +2,15 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # An OLT forwards layer 2 between its PON ports and its uplinks: one bridge, no address on it. An uplink is every
 # other Ethernet port but one another network has (management, a PON node's link), a DSA conduit and a virtual PON
-# MAC's wire.
+# MAC's wire. With no uplink left, the PON joins network "lan" when that is a bridge: its ports are the uplinks, managed
+# in band.
 
 . /lib/functions/uci-defaults.sh
 
 board_config_update
 
 taken=""
+lan_ports=""
 if json_select network; then
 	json_get_keys networks
 	for net in $networks; do
@@ -16,6 +18,7 @@ if json_select network; then
 		json_get_var device device
 		json_get_values ports ports
 		taken="$taken $device $ports"
+		[ "$net" != lan ] || lan_ports=$ports
 		json_select ..
 	done
 	json_select ..
@@ -39,13 +42,17 @@ done
 
 if [ -n "$pons" ]; then
 	json_select_object network
-	json_select_object olt
+	if [ -z "$uplinks" ] && [ -n "$lan_ports" ]; then
+		json_select_object lan
+	else
+		json_select_object olt
+		json_add_string protocol none
+	fi
 	json_select_array ports
 	for port in $pons $uplinks; do
 		json_add_string "" "$port"
 	done
 	json_close_array
-	json_add_string protocol none
 	json_select ..
 	json_select ..
 fi

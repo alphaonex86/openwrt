@@ -3,8 +3,8 @@
 /*
  * gpon_olt_pon.h -- each PON link of an OLT as a netdev pon<N>, registered through the netdev contract, whatever runs
  * the PON MAC (a chip driver, a node over Ethernet): its carrier is the caller's word on the link (polled), ethtool
- * -S reads the caller's counters, -d its registers, -m its optical module, when it has them. No data path on the CPU
- * yet (the PON's frames cross the board's switch): a frame sent on it is dropped and counted. A link's laser is the
+ * -S reads the caller's counters, -d its registers, -m its optical module, when it has them. Without a CPU data path
+ * (the PON's frames cross the board's switch) a frame sent on it is dropped and counted. A link's laser is the
  * device's tx-disable-gpios line of its index, when the board wires one: lit here, as stock lights a PON only once
  * its sender is on, and off again when the device goes.
  */
@@ -15,6 +15,8 @@
 
 struct device;
 struct eth_stat;
+struct net_device;
+struct sk_buff;
 
 #define GPON_OLT_PON_MODULE_CHUNK	16	/* the most bytes one module_read() is asked */
 
@@ -34,6 +36,16 @@ struct gpon_olt_pon_chip {
 	 * 0 with all of them read, or an error */
 	int (*module_read)(void *chip, unsigned int link, u8 addr, u8 off, u8 *buf, unsigned int len);
 };
+
+/* The CPU data path of the host's one PON link, both halves. xmit sends @skb and consumes it whatever it answers (0, else
+ * the frame is counted as dropped); registered gives the link's netdev, which the caller hands the received frames. */
+struct gpon_olt_pon_path {
+	int (*xmit)(struct sk_buff *skb);
+	void (*registered)(struct net_device *ndev);
+};
+
+/* before the PON registers */
+void gpon_olt_pon_path_set(const struct gpon_olt_pon_path *path);
 
 /* 0, or -EPROBE_DEFER while the board's laser lines have no driver yet: asked before the chip's bring-up, which a
  * deferral at registration would repeat. */

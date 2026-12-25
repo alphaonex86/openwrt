@@ -35,6 +35,7 @@ static struct {
 	spinlock_t lock;
 	struct timer_list tick;
 	struct net_device *dev;		/* held while attached */
+	struct net_device *pon;		/* pon0, once registered: never unregistered */
 	struct gpon_olt_node link;
 	atomic64_t tx_fail;
 	const struct gpon_olt_node_step *steps;
@@ -235,6 +236,54 @@ static struct packet_type node_pt = {
 	.func = node_rcv,
 };
 
+/* Every other frame on the node's netdev is the PON's: pon0 is its data port, bridged in its place. */
+static rx_handler_result_t node_rx_handler(struct sk_buff **pskb)
+{
+	struct net_device *pon = READ_ONCE(nd.pon);
+	struct sk_buff *skb = *pskb;
+
+	if (skb->protocol == htons(GPON_OLT_NODE_ETH_P) || !pon)
+		return RX_HANDLER_PASS;		/* to node_rcv */
+	if (!netif_running(pon)) {
+		dev_core_stats_rx_dropped_inc(pon);
+		kfree_skb(skb);
+		return RX_HANDLER_CONSUMED;
+	}
+	skb = skb_share_check(skb, GFP_ATOMIC);
+	*pskb = skb;
+	if (!skb) {
+		dev_core_stats_rx_dropped_inc(pon);
+		return RX_HANDLER_CONSUMED;
+	}
+	skb->dev = pon;
+	if (ether_addr_equal(eth_hdr(skb)->h_dest, pon->dev_addr))
+		skb->pkt_type = PACKET_HOST;
+	dev_sw_netstats_rx_add(pon, skb->len + ETH_HLEN);
+	return RX_HANDLER_ANOTHER;
+}
+
+/* under RCU, as every transmit: the node's netdev outlives it. No bridged host talks to the node link. */
+static int node_pon_xmit(struct sk_buff *skb)
+{
+	struct net_device *dev = READ_ONCE(nd.dev);
+	int rc;
+
+	if (!dev || eth_hdr(skb)->h_proto == htons(GPON_OLT_NODE_ETH_P)) {
+		kfree_skb(skb);
+		return -ENXIO;
+	}
+	skb->dev = dev;
+	rc = dev_queue_xmit(skb);	/* net_xmit_eval() evaluates its argument twice */
+	return net_xmit_eval(rc);
+}
+
+static void node_pon_registered(struct net_device *ndev)
+{
+	WRITE_ONCE(nd.pon, ndev);
+}
+
+static const struct gpon_olt_pon_path node_pon_path = { .xmit = node_pon_xmit, .registered = node_pon_registered };
+
 static void node_tick(struct timer_list *t)
 {
 	node_step(NULL, 0);
@@ -315,9 +364,12 @@ static const struct faux_device_ops node_pon_ops = { .probe = node_pon_probe };
 static int node_event(struct notifier_block *nb, unsigned long event, void *ptr)
 {
 	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
+	int err;
 
 	if (strcmp(dev->name, netdev))
 		return NOTIFY_DONE;
+	if (event == NETDEV_UNREGISTER && nd.dev == dev)
+		netdev_rx_handler_unregister(dev);	/* it sleeps: before the lock */
 	spin_lock_bh(&nd.lock);
 	if (event == NETDEV_REGISTER && !nd.dev) {
 		dev_hold(dev);
@@ -336,6 +388,11 @@ static int node_event(struct notifier_block *nb, unsigned long event, void *ptr)
 		pr_warn("gpon_olt_node: %s gone, the node link is down\n", dev->name);
 	}
 	spin_unlock_bh(&nd.lock);
+	if (event == NETDEV_REGISTER && nd.dev == dev) {
+		err = netdev_rx_handler_register(dev, node_rx_handler, NULL);
+		if (err)
+			pr_err("gpon_olt_node: %s: no receive handler (%d): pon0 receives nothing\n", dev->name, err);
+	}
 	return NOTIFY_DONE;
 }
 
@@ -401,6 +458,7 @@ int gpon_olt_node_net_start(const char *name, const struct gpon_olt_node_step *s
 	netdev = name;
 	nd.steps = steps;
 	nd.n_steps = n_steps;
+	gpon_olt_pon_path_set(&node_pon_path);
 
 	spin_lock_init(&nd.lock);
 	INIT_WORK(&nd.eng_work, node_eng_work);

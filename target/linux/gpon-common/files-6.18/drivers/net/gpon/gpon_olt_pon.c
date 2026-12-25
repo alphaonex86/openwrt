@@ -58,10 +58,25 @@ static int pon_stop(struct net_device *ndev)
 	return 0;
 }
 
+static const struct gpon_olt_pon_path *pon_path;
+
+void gpon_olt_pon_path_set(const struct gpon_olt_pon_path *path)
+{
+	pon_path = path;
+}
+
 static netdev_tx_t pon_xmit(struct sk_buff *skb, struct net_device *ndev)
 {
-	dev_core_stats_tx_dropped_inc(ndev);	/* no CPU data path yet: counted, never silent */
-	dev_kfree_skb_any(skb);
+	unsigned int len = skb->len;
+
+	if (!pon_path) {
+		dev_core_stats_tx_dropped_inc(ndev);	/* no CPU data path: counted, never silent */
+		dev_kfree_skb_any(skb);
+	} else if (pon_path->xmit(skb)) {
+		dev_core_stats_tx_dropped_inc(ndev);
+	} else {
+		dev_sw_netstats_tx_add(ndev, 1, len);
+	}
 	return NETDEV_TX_OK;
 }
 
@@ -207,6 +222,8 @@ int gpon_olt_pon_register(struct device *dev, const struct gpon_olt_pon_chip *pc
 
 	if (!pc || !pc->link_up || !pc->stats || !pc->n_stats || !pc->read_stats || (pc->n_regs && (!pc->rd || !pc->regs)))
 		return dev_err_probe(dev, -EINVAL, "a PON netdev needs its link state and counters, and a read for its registers\n");
+	if (pon_path && (!pon_path->xmit || !pon_path->registered || n_links != 1))
+		return dev_err_probe(dev, -EINVAL, "a CPU data path has both its halves and carries one PON link\n");
 	for (i = 0; i < n_links; i++) {
 		laser = devm_gpiod_get_index_optional(dev, "tx-disable", i, GPIOD_OUT_LOW);
 		if (IS_ERR(laser))
@@ -229,6 +246,11 @@ int gpon_olt_pon_register(struct device *dev, const struct gpon_olt_pon_chip *pc
 		SET_NETDEV_DEV(ndev, dev);
 		ndev->netdev_ops = &pon_netdev_ops;
 		ndev->ethtool_ops = &pon_ethtool_ops;
+		if (pon_path) {		/* a software port: the queue is the lower netdev's */
+			ndev->lltx = true;
+			ndev->priv_flags |= IFF_NO_QUEUE;
+			ndev->pcpu_stat_type = NETDEV_PCPU_STAT_TSTATS;
+		}
 		eth_hw_addr_random(ndev);
 		netif_carrier_off(ndev);
 		ret = eth_devm_register_netdev(dev, ndev, NULL,
@@ -236,6 +258,8 @@ int gpon_olt_pon_register(struct device *dev, const struct gpon_olt_pon_chip *pc
 					       ETH_NO_set_pauseparam | ETH_NO_get_ringparam | ETH_NO_rx_watch);
 		if (ret)
 			return dev_err_probe(dev, ret, "link %u: PON netdev not registered\n", i);
+		if (pon_path)
+			pon_path->registered(ndev);
 	}
 	return 0;
 }

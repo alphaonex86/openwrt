@@ -1,0 +1,34 @@
+From 0abb543639741a3d1124e7a1a33fd9d3649d6079 Mon Sep 17 00:00:00 2001
+From: Pablo Neira Ayuso <pablo@netfilter.org>
+Date: Fri, 16 Oct 2026 11:16:37 +0200
+Subject: [PATCH] netfilter: flowtable: do not hw offload flows in teardown
+ state
+
+Sashiko reports that refreshing hw offload from packet path is racy
+since the flow might be already torn down.
+
+Since commit 7c549fb7eecd ("netfilter: flowtable: generalize pending
+status bit"), GC skips flow entries that are still pending to be
+offloaded. Let's just check for the teardown status bit after the
+pending bit is set on to address this race.
+
+Signed-off-by: Pablo Neira Ayuso <pablo@netfilter.org>
+---
+ net/netfilter/nf_flow_table_offload.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+--- a/net/netfilter/nf_flow_table_offload.c
++++ b/net/netfilter/nf_flow_table_offload.c
+@@ -1110,6 +1110,12 @@
+ 	if (!offload)
+ 		return;
+ 
++	if (test_bit(NF_FLOW_TEARDOWN, &flow->flags)) {
++		clear_bit(NF_FLOW_PENDING, &flow->flags);
++		kfree(offload);
++		return;
++	}
++
+ 	flow_offload_queue_work(offload);
+ }
+ 

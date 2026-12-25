@@ -338,6 +338,9 @@
 /* 0x2f04/0x2f08 are a performance monitor here (L2TE_PM_EVENT_CFG_0, L2TE_PM_STS), not a port map */
 #undef CA_NI_UNDECODED_WORDS
 #define CA_NI_UNDECODED_WORDS	CA_NI_L2TM_DQSCH_OUT_PORT_MAP, CA_NI_L2TM_DQSCH_OUT_CFG2
+/* its stock word is not read yet: the permissive value stays */
+#undef CA_NI_L2TM_DQSCH_VOQ_THRSH_DFLT
+#define CA_NI_L2TM_DQSCH_VOQ_THRSH_DFLT	CA_NI_L2TM_DEEPQ_PROFILE_PERMISSIVE
 /* its stock deep-queue enable (0x2d0c, its write log) */
 #undef CA_NI_L2TM_CB_CTRL_STOCK
 #define CA_NI_L2TM_CB_CTRL_STOCK	0x80000000u

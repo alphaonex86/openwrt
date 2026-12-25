@@ -2350,7 +2350,7 @@ static const struct cortina_ni_reg_run cortina_ni_deepq_cb_cfg[] = {
 
 /* ★★ UPSTREAM QUEUE DEPTH - the L2TM deep-queue per-VoQ ...
  * dev/MEASURED-cortina-ni-rx.c.md sec 73. */
-static unsigned int deepq_voq_thrsh = CA_NI_L2TM_DEEPQ_PROFILE_PERMISSIVE;
+static unsigned int deepq_voq_thrsh = CA_NI_L2TM_DQSCH_VOQ_THRSH_DFLT;
 static bool deepq_cb_stock;
 /* set once the NI is probed, so a sysfs write can re-walk the tables */
 static struct cortina_ni *cortina_ni_deepq_ni;
@@ -2587,7 +2587,7 @@ static const struct kernel_param_ops deepq_cb_stock_ops = {
 
 module_param_cb(deepq_voq_thrsh, &deepq_voq_thrsh_ops, &deepq_voq_thrsh, 0644);
 MODULE_PARM_DESC(deepq_voq_thrsh,
-	"L2TM DQSCH per-VoQ admission threshold, all 8 profile entries (0x2e70/0x2e74). 0x7fff7fff = permissive/DEFAULT (32767 per half, ~292x stock - the shipping behaviour, unchanged); 0x00700070 = the tier-1 stock value (112 per half); any other value is written verbatim. RUNTIME-settable (re-walks the table); read the active value back with 'grep deepq-thrsh /proc/net/cortina_ni_rx'");
+	"L2TM DQSCH per-VoQ admission threshold, all 8 profile entries (0x2e70/0x2e74). 0x00700070 = the RTL9607F stock value and its DEFAULT (112 per half); 0x7fff7fff = permissive (32767 per half), the RTL8277C DEFAULT; any other value is written verbatim. RUNTIME-settable (re-walks the table); read the active value back with 'grep deepq-thrsh /sys/kernel/debug/cortina-ni/rx_state'");
 
 module_param_cb(deepq_cb_stock, &deepq_cb_stock_ops, &deepq_cb_stock, 0644);
 MODULE_PARM_DESC(deepq_cb_stock,
@@ -5495,7 +5495,7 @@ int cortina_ni_rx_debug_show(struct seq_file *m, void *v)
 		seq_puts(m,
 			 "deepq-thrsh: SCOPE = the deep-queue path only: CPU-RX always; HW-offloaded US only when the live data T-CONT <= 7 (see live_pon{tcont=} in /proc/cortina_l3fe); HW-offloaded DS only with hw_ds_deepq=1 (default off); CPU-forwarded US (pon_data_enq) never\n");
 		seq_printf(m,
-			   "deepq-thrsh: dqsch stock=0x%08x permissive=0x%08x (ours ~292x deeper); cb stock={0x%08x,0x%08x} permissive=0x%08x (stock is DEEPER here); direct regs 0x2d80/88/8c/90/94/98 + 0x2ec8..0x2ee8 are tier-1 stock golden and are NOT part of this knob\n",
+			   "deepq-thrsh: dqsch stock=0x%08x permissive=0x%08x (~292x deeper); cb stock={0x%08x,0x%08x} permissive=0x%08x (stock is DEEPER here); direct regs 0x2d80/88/8c/90/94/98 + 0x2ec8..0x2ee8 are tier-1 stock golden and are NOT part of this knob\n",
 			   CA_NI_L2TM_DQSCH_VOQ_THRSH_VAL,
 			   CA_NI_L2TM_DEEPQ_PROFILE_PERMISSIVE,
 			   CA_NI_L2TM_CB_VOQ_THRSH_D1, CA_NI_L2TM_CB_VOQ_THRSH_D0,

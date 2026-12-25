@@ -1035,6 +1035,7 @@ enum cortina_ni_win {
 #define  CA_NI_L2TM_CB_VOQ_THRSH_D1	0x0fffffffu	/* stock CB VOQ thr (last entry) */
 #define  CA_NI_L2TM_CB_VOQ_THRSH_D0	0xffffffffu
 #define  CA_NI_L2TM_DQSCH_VOQ_THRSH_VAL	0x00700070u	/* stock DQSCH VOQ thr (lo=hi=0x70) */
+#define  CA_NI_L2TM_DQSCH_VOQ_THRSH_DFLT	CA_NI_L2TM_DQSCH_VOQ_THRSH_VAL
 /* stock QM buffer-manager values (aal_l2_qm_init) */
 #define CA_NI_QM_EQ1_BUFNUM_VAL		4	/* 4K x 64-byte buffers */
 #define CA_NI_QM_PORT_PRVT_BUFF_NUM	29	/* x64B, one max-size frame */

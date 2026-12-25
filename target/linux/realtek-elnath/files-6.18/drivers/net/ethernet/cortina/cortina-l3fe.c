@@ -297,6 +297,12 @@ static const u32 l3fe_profile_regs[][2] = {
 	/* -- profile 5 (0x37dc): defact [1:0]=2, tuples 6, 7|F -- */
 	{ 0x37dc, 0x00000002 }, { 0x37e0, 0x00000006 }, { 0x37e4, 0x00000107 },
 	{ 0x3800, 0x06140000 }, { 0x3804, 0x06000000 },
+	/* -- stock's words for a frame no profile takes: HS_INV_MAC, HS_PROFILE0_OTHER, HS_OTHER_FAIL -- */
+	{ 0x39d8, 0x00000390 }, { 0x3ab4, 0x00000005 }, { 0x3ad4, 0x00000390 },
+	/* -- PE_PE_CFG2 -- */
+	{ 0x36d0, 0x00000010 },
+	/* -- PP_PARSING_ERR_FWD_1: zero UDP checksum, L2TP and RDP header errors = 2 -- */
+	{ 0x3244, 0x00029800 },
 };
 
 int cortina_l3fe_classify_setup(void __iomem *ne)

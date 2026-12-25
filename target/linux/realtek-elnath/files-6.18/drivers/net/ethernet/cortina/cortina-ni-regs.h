@@ -2274,6 +2274,10 @@ enum cortina_ni_win {
 #define  CA_NI_L2FE_TPID_S_STOCK	0x000088a8u
 #define CA_NI_L2FE_PP_TPID_CMP_O	0x1110	/* dft 0x8100 */
 #define  CA_NI_L2FE_TPID_O_STOCK	0x00009100u
+/* the TPIDs the L2FE's packet editor writes; C keeps its reset value 0x8100 */
+#define CA_NI_L2FE_PE_VLAN_TPID_A	0x1704
+#define CA_NI_L2FE_PE_VLAN_TPID_B	0x1708
+#define CA_NI_L2FE_PE_VLAN_TPID_D	0x1710
 #define CA_NI_L2FE_PP_PARSER_CTRL	0x11d0	/* dft 0xa03b0400 */
 #define  CA_NI_L2FE_PARSER_CTRL_STOCK	0xa03b2400u	/* + arp_op_filter_dis(b13) */
 #define CA_NI_L2FE_PLC_L2_LEARNING	0x1410	/* dft 0x46 */

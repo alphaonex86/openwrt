@@ -1494,6 +1494,9 @@ static void cortina_ni_rx_port_profiles_init(struct cortina_ni *ni)
 	eth_reg_rmw_dt(ni->dev, ni_base(ni), ni->winsz[CA_NI_WIN_NI], ni->dev->of_node, "cortina,pipeline-rmw");
 	writel(CA_NI_L2FE_TPID_S_STOCK, ni_base(ni) + CA_NI_L2FE_PP_TPID_CMP_S);
 	writel(CA_NI_L2FE_TPID_O_STOCK, ni_base(ni) + CA_NI_L2FE_PP_TPID_CMP_O);
+	writel(CA_NI_L2FE_TPID_S_STOCK, ni_base(ni) + CA_NI_L2FE_PE_VLAN_TPID_A);
+	writel(CA_NI_L2FE_TPID_O_STOCK, ni_base(ni) + CA_NI_L2FE_PE_VLAN_TPID_B);
+	writel(CA_NI_L2FE_TPID_O_STOCK, ni_base(ni) + CA_NI_L2FE_PE_VLAN_TPID_D);
 	writel(CA_NI_L2FE_PARSER_CTRL_STOCK,
 	       ni_base(ni) + CA_NI_L2FE_PP_PARSER_CTRL);
 	writel(CA_NI_L2FE_L2_LEARNING_STOCK,

@@ -2,9 +2,9 @@
 /* TIER: CORE */
 /*
  * Is a received Ethernet frame link control traffic: ARP, PPPoE discovery, PPP's own protocols
- * (LCP, authentication, IPCP), DHCP, DHCPv6, ICMPv6 neighbour/router discovery and MLD, IGMP?
+ * (LCP, authentication, IPCP), DHCP, DHCPv6, ICMP, ICMPv6, IGMP? (stock's no-RPS set, plus ARP and DHCP)
  * A driver records such a frame on its control RX queue, which carries no RPS map, so a flood
- * steered into another CPU's backlog never drops the lease, the PPP echo or the neighbour cache.
+ * steered into another CPU's backlog never drops the lease, the PPP echo, a ping or the neighbour cache.
  * Pure byte math with no kernel API, so the x86 ladder tests the shipped code.
  */
 #ifndef ONU_RX_CONTROL_H
@@ -25,7 +25,7 @@ static inline int onu_rx_ipv4_control(const unsigned char *ip, unsigned int len)
 
 	if (len < 20 || ip[0] >> 4 != 4)
 		return 0;
-	if (ip[9] == 2)					/* IGMP */
+	if (ip[9] == 1 || ip[9] == 2)			/* ICMP, IGMP */
 		return 1;
 	ihl = (ip[0] & 0xf) * 4u;
 	if (ip[9] != 17 || ihl < 20 || len < ihl + 4 || (onu_rx_be16(ip + 6) & 0x1fff))
@@ -52,8 +52,8 @@ static inline int onu_rx_ipv6_control(const unsigned char *ip, unsigned int len)
 	}
 	if (len < pos + 4)
 		return 0;
-	if (next == 58)					/* ICMPv6: MLD 130-132, RS/RA/NS/NA/redirect 133-137 */
-		return ip[pos] >= 130 && ip[pos] <= 137;
+	if (next == 58)					/* ICMPv6 */
+		return 1;
 	if (next == 17) {
 		unsigned int dport = onu_rx_be16(ip + pos + 2);
 

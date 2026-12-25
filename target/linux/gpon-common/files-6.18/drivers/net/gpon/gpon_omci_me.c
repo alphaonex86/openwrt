@@ -2617,6 +2617,7 @@ static const struct {
 	{ 250, 0, OMCI_MI_ONE },
 #endif
 #ifdef CONFIG_OLT_HSGQ
+	{ 245, 1, OMCI_MI_ONE },
 	{ OMCI_ME_WLAN_PROFILE, 0, OMCI_MI_WIFI },
 #endif
 	{ OMCI_ME_LOOP_DETECT, 0, OMCI_MI_PPTP },

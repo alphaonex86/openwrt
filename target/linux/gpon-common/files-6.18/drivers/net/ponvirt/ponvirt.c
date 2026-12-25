@@ -380,24 +380,20 @@ static void pv_id_apply(u32 now)
 /* ME 11 #6/#7 follow each UNI port's link as the board's shell reads it; an AVC when #6 moves. Under pv->lock. */
 static void pv_uni_link(void)
 {
-	u8 msg[OMCI_LEN], gem[2], i;
+	struct omci_uni_link link[OMCI_UNI_MAX] = { };
+	u8 msg[OMCI_LEN], gem[2], unread = 0;
 
 	if (++pv->link_ticks < 1000 / PV_TICK_MS)	/* once a second */
 		return;
 	pv->link_ticks = 0;
 	spin_lock(&pv_link_lock);
-	for (i = 0; pv_link_get && i < pv->uni_port_n; i++) {
-		unsigned int mbps = 0;
-		bool up = false, full = false;
-
-		if (pv_link_get(pv_link_cookie, pv->uni_port[i], &up, &mbps, &full))
-			pr_warn_ratelimited("ponvirt: UNI slot %u port %u: link COULD NOT ASK, its report kept\n",
-					    i, pv->uni_port[i]);
-		else
-			omci_uni_link_set(pv->onu, i, up, mbps, full);
-	}
+	if (pv_link_get)
+		unread = omci_uni_link_read(link, pv->uni_port, pv->uni_port_n, pv_link_get, pv_link_cookie);
 	spin_unlock(&pv_link_lock);
-	if (!pv->omcc || pv->p.state != GPON_O5_OPERATION || omci_onu_uni_link_avc(pv->onu, msg) != OMCI_LEN)
+	if (unread)
+		pr_warn_ratelimited("ponvirt: UNI slots 0x%02x: link COULD NOT ASK, their report kept\n", unread);
+	if (!omci_onu_uni_link_report(pv->onu, link, ARRAY_SIZE(link),
+				      pv->omcc && pv->p.state == GPON_O5_OPERATION, msg))
 		return;
 	pv_put16(gem, pv->omcc_gem);
 	pv_emit(PV_US_OMCI, gem, 2, msg, OMCI_LEN);

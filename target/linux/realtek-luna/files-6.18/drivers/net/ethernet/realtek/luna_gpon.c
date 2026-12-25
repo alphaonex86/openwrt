@@ -3732,7 +3732,8 @@ static void luna_omci_report_selftest(void)
 /* ME 11 #6/#7 follow the link each UNI's port runs, read by the Ethernet shell; an AVC when #6 moves. */
 static void luna_omci_report_uni_link(void)
 {
-	u8 msg[OMCI_LEN], i;
+	struct omci_uni_link link[OMCI_UNI_MAX] = { };
+	u8 msg[OMCI_LEN], unread;
 	unsigned long flags;
 	int n = 0, ret;
 
@@ -3741,19 +3742,14 @@ static void luna_omci_report_uni_link(void)
 		if (luna_uni_port_n < luna_omci.onu->pptp_eth_uni.n)
 			pr_warn_once("luna-gpon: %u of %u UNIs have no declared switch port: their link COULD NOT ASK, reported disabled\n",
 				     luna_omci.onu->pptp_eth_uni.n - luna_uni_port_n, luna_omci.onu->pptp_eth_uni.n);
-		for (i = 0; i < luna_uni_port_n && i < luna_omci.onu->pptp_eth_uni.n; i++) {
-			unsigned int mbps = 0;
-			bool up = false, full = false;
-
-			if (luna_omci.uni_link_get(luna_omci.cookie, luna_uni_port[i], &up, &mbps, &full))
-				pr_warn_ratelimited("luna-gpon: UNI slot %u port %u: link COULD NOT ASK, its report kept\n",
-						    i, luna_uni_port[i]);
-			else
-				omci_uni_link_set(luna_omci.onu, i, up, mbps, full);
-		}
+		unread = omci_uni_link_read(link, luna_uni_port, luna_uni_port_n, luna_omci.uni_link_get,
+					    luna_omci.cookie);
+		if (unread)
+			pr_warn_ratelimited("luna-gpon: UNI slots 0x%02x: link COULD NOT ASK, their report kept\n", unread);
 	}
-	if (luna_omci.onu && READ_ONCE(luna_ploam.omcc_installed))
-		n = omci_onu_uni_link_avc(luna_omci.onu, msg);
+	if (luna_omci.onu)
+		n = omci_onu_uni_link_report(luna_omci.onu, link, ARRAY_SIZE(link),
+					     READ_ONCE(luna_ploam.omcc_installed), msg);
 	spin_unlock_irqrestore(&luna_omci_lock, flags);
 	if (!n)
 		return;

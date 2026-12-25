@@ -521,6 +521,7 @@ struct cortina_gpon {
 	 * a work item because the apply sleeps and the OMCI path holds a
 	 * spinlock, and reschedules itself while an apply is still owed */
 	struct delayed_work uni_apply_work;
+	struct delayed_work uni_link_work;	/* the UNI ports' link into ME 11, its AVC to the OLT */
 	/* ★★ SET ONCE, AT TEARDOWN, BEFORE ANY CANCEL.  The producer graph here CYCLES
 	 *    -- the ISR work re-arms the coldstart work and the AVC, the coldstart work
 	 *    re-arms itself, /proc writes re-arm several -- so no ordering of cancels can
@@ -2206,6 +2207,7 @@ static void cg_omcc_try_up(struct cortina_gpon *cg, u8 state)
 		 *   early while inactive without consuming anything, so without this the
 		 *   obligation waits for an unrelated OMCI message to carry it. */
 		cg_sched(cg, &cg->uni_apply_work, 0);
+		cg_sched_mod(cg, &cg->uni_link_work, 0);
 		cg->veip_avc_retry_ms = 0;
 		cg_sched(cg, &cg->veip_avc_work, 31 * HZ);
 		gpon_sn_format(cg->sn, sn_str);
@@ -2689,6 +2691,73 @@ static void cg_uni_apply_work(struct work_struct *work)
 	if (omci_uni_apply_run(&cg_uni_apply_ops, cg, changed, n, admin))
 		cg_sched(cg, &cg->uni_apply_work, HZ);
 	mutex_unlock(&cg->sn_lock);
+}
+
+static int cg_uni_link_get(void *sh, unsigned int port, bool *up, unsigned int *mbps, bool *full)
+{
+	struct cortina_gpon *cg = sh;
+	int rc = cortina_ni_uni_link_get(port, up, mbps, full);
+
+	if (rc)
+		dev_warn_ratelimited(cg->dev, "UNI port %u: link COULD NOT ASK (%d), its report kept\n", port, rc);
+	return rc;
+}
+
+static int cg_uni_link_next(void *sh, const struct omci_uni_link *link, u8 *msg)
+{
+	struct cortina_gpon *cg = sh;
+	int n;
+
+	spin_lock_bh(&cg->omci_lock);
+	n = omci_onu_uni_link_report(cg->omci, link, OMCI_UNI_MAX, cg->omci_active && cg->omcc_up, msg);
+	spin_unlock_bh(&cg->omci_lock);
+	return n;
+}
+
+static int cg_uni_link_send(void *sh, const u8 *msg)
+{
+	struct cortina_gpon *cg = sh;
+	int rc = cg_omci_tx(cg, msg);
+
+	if (rc)
+		return rc;
+	spin_lock_bh(&cg->omci_lock);
+	omci_onu_uni_link_avc_sent(cg->omci, msg);
+	spin_unlock_bh(&cg->omci_lock);
+	return 0;
+}
+
+static const struct omci_uni_link_ops cg_uni_link_ops = {
+	.get = cg_uni_link_get,
+	.next = cg_uni_link_next,
+	.send = cg_uni_link_send,
+};
+
+/* ME 11 #6/#7 follow the link each UNI's port runs. Run by the NI's link event and by the responder's arming,
+ * again only while omci_uni_link_run() still owes something. */
+static void cg_uni_link_work(struct work_struct *work)
+{
+	struct cortina_gpon *cg = container_of(to_delayed_work(work), struct cortina_gpon, uni_link_work);
+	bool retry = false;
+
+	mutex_lock(&cg->sn_lock);
+	if (cg->omci_initialized) {	/* else the arming runs this again */
+		if (cg_uni_port_n < cg->omci->pptp_eth_uni.n)
+			dev_warn_once(cg->dev, "%u of %u UNIs have no declared switch port: their link COULD NOT ASK, reported disabled\n",
+				      cg->omci->pptp_eth_uni.n - cg_uni_port_n, cg->omci->pptp_eth_uni.n);
+		retry = omci_uni_link_run(&cg_uni_link_ops, cg, cg_uni_port, cg_uni_port_n);
+	}
+	mutex_unlock(&cg->sn_lock);
+	if (retry)
+		cg_sched(cg, &cg->uni_link_work, HZ);
+}
+
+static void cg_uni_link_moved(void)
+{
+	struct cortina_gpon *cg = READ_ONCE(cg_singleton);
+
+	if (cg)
+		cg_sched_mod(cg, &cg->uni_link_work, 0);
 }
 
 /* The OLT's `show ont-optical` is an ANI-G self test: answer it with the
@@ -3645,6 +3714,7 @@ static int cortina_gpon_probe(struct platform_device *pdev)
 	INIT_WORK(&cg->isr_work, cg_isr_work);
 	INIT_DELAYED_WORK(&cg->veip_avc_work, cg_veip_avc_work);
 	INIT_DELAYED_WORK(&cg->uni_apply_work, cg_uni_apply_work);
+	INIT_DELAYED_WORK(&cg->uni_link_work, cg_uni_link_work);
 	INIT_DELAYED_WORK(&cg->coldstart_work, cg_coldstart_work);
 	INIT_DELAYED_WORK(&cg->sn_wait_work, cg_sn_wait_work);
 	INIT_DELAYED_WORK(&cg->puc_cnt_work, cg_puc_cnt_work);
@@ -3750,8 +3820,10 @@ static int cortina_gpon_probe(struct platform_device *pdev)
 	/* Stage B: receive the DS OMCI PDUs the NI CPU-RX path classifies out
 	 * (ethertype 0xfff1).  Registered after cg_singleton so the handler
 	 * never sees a half-initialized context. */
-	if (IS_REACHABLE(CONFIG_CORTINA_NI))
+	if (IS_REACHABLE(CONFIG_CORTINA_NI)) {
 		cortina_ni_pon_rx_hook_set(cg_rx_omci);
+		cortina_ni_uni_link_hook_set(cg_uni_link_moved);
+	}
 	cg_wan_create(cg);	/* Stage D: the gpon0 WAN netdev */
 	cg->proc = proc_create_data("gpon", 0644, NULL, &cg_proc_ops, cg);
 	cg->health_proc = proc_create_single_data("gpon_health", 0444, NULL,
@@ -3822,6 +3894,7 @@ static void cortina_gpon_remove(struct platform_device *pdev)
 	if (IS_REACHABLE(CONFIG_CORTINA_NI)) {
 		cortina_ni_pon_wan_ndev_set(NULL);
 		cortina_ni_pon_rx_hook_set(NULL);
+		cortina_ni_uni_link_hook_set(NULL);
 	}
 
 	/*  4. the IRQ itself: masked and synchronised, so no new ISR can queue */
@@ -3841,6 +3914,7 @@ static void cortina_gpon_remove(struct platform_device *pdev)
 	 *    cg_omci_process, so the cancel raced a producer it had not stopped.
 	 *    Nothing here holds sn_lock, which the work itself takes. */
 	cancel_delayed_work_sync(&cg->uni_apply_work);
+	cancel_delayed_work_sync(&cg->uni_link_work);
 	if (cg_singleton == cg)
 		cg_singleton = NULL;
 	cg_bosa_release();

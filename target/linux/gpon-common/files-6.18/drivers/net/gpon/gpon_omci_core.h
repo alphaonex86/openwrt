@@ -151,6 +151,33 @@ void omci_onu_owed_avc_sent(struct omci_onu *o);
 int omci_onu_uni_link_avc(struct omci_onu *o, u8 *out);
 void omci_onu_uni_link_avc_sent(struct omci_onu *o, const u8 *msg);
 
+/* One UNI port's link as its shell read it; @read false: it could not be read. */
+struct omci_uni_link {
+	bool read, up, full;
+	unsigned int mbps;
+};
+
+/* One look of a shell at its UNI ports, @link[i] being slot i's: a slot not read keeps its last
+ * report.  -> the length of the AVC to send now (omci_onu_uni_link_avc), 0 while @omcc is down. */
+int omci_onu_uni_link_report(struct omci_onu *o, const struct omci_uni_link *link, u8 n, bool omcc, u8 *out);
+
+/* Reads one switch port's link. -> 0, or -errno: it could not be read. */
+typedef int (*omci_uni_link_get_t)(void *sh, unsigned int port, bool *up, unsigned int *mbps, bool *full);
+
+/* Read each UNI's declared switch port, @port[i] being slot i's, into @link[OMCI_UNI_MAX].
+ * -> bit i: slot i could not be read. */
+u8 omci_uni_link_read(struct omci_uni_link *link, const u8 *port, u8 n, omci_uni_link_get_t get, void *sh);
+
+/* What a shell whose port read sleeps gives omci_uni_link_run(); each call takes the shell's own lock. */
+struct omci_uni_link_ops {
+	omci_uni_link_get_t get;
+	int (*next)(void *sh, const struct omci_uni_link *link, u8 *msg);	/* omci_onu_uni_link_report() */
+	int (*send)(void *sh, const u8 *msg);	/* 0: sent, and omci_onu_uni_link_avc_sent() told */
+};
+
+/* One look at every UNI port, then the AVCs owed. -> true: a port was not read or an AVC not sent, run it again. */
+bool omci_uni_link_run(const struct omci_uni_link_ops *ops, void *sh, const u8 *port, u8 n);
+
 /* ★★★ THE ALARM SURFACE (G.988 clause 11.2.2), in the core, once. */
 void omci_onu_set_alarms(struct omci_onu *o, u16 class_id, u16 inst,
 			 u16 bitmap);

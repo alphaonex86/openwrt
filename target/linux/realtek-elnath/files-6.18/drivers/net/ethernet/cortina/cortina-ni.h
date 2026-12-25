@@ -102,6 +102,12 @@ void cortina_ni_uni_port_glb_rmw(struct cortina_ni *ni, unsigned int port,
 /* Drive one UNI's administrative state. -> 0 applied, ... -- dev/MEASURED-cortina-ni.h.md sec 4. */
 int cortina_ni_uni_admin_set(unsigned int port, bool locked);
 
+/* The link one UNI's GPHY runs. -> 0, or -errno: it could not be read. Sleeps (MDIO). */
+int cortina_ni_uni_link_get(unsigned int port, bool *up, unsigned int *mbps, bool *full);
+
+/* @moved is called when a LAN port's link moves and must only schedule; NULL withdraws it, no call left running. */
+void cortina_ni_uni_link_hook_set(void (*moved)(void));
+
 /* Withdraw the published NI before devres frees it. */
 /* Publish the NI for the paths that reach it without a handle.  Called ONCE,
  * from the real completed initialisation -- never from a restoring function,
@@ -430,7 +436,7 @@ int cortina_ni_rx_probe(struct cortina_ni *ni);
 /* CPU->LAN egress port binding (cortina-ni-tx.c), driven from ...
  * dev/MEASURED-cortina-ni.h.md sec 16. */
 void cortina_ni_lan_tx_learn(struct cortina_ni *ni, const u8 *sa, u32 lspid);
-void cortina_ni_lan_tx_link_set(struct cortina_ni *ni, u32 link);
+bool cortina_ni_lan_tx_link_set(struct cortina_ni *ni, u32 link);	/* -> true when the set moved */
 
 /* Front-panel per-RJ45 link lamps (cortina-ni-leds.c), the ...
  * dev/MEASURED-cortina-ni.h.md sec 17. */

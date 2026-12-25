@@ -2477,6 +2477,80 @@ int cortina_ni_uni_admin_set(unsigned int port, bool locked)
 }
 EXPORT_SYMBOL_GPL(cortina_ni_uni_admin_set);
 
+/* Speed and duplex a GPHY with its link up runs; 0 Mbit/s while its negotiation is not complete. */
+static int cortina_ni_gphy_mode(struct mii_bus *mii, int addr, int bmsr, unsigned int *mbps, bool *full)
+{
+	int bmcr = mdiobus_read(mii, addr, MII_BMCR), adv, lpa, ctrl, stat, gig, mode;
+
+	*mbps = 0;
+	*full = false;
+	if (bmcr < 0)
+		return bmcr;
+	if (!(bmcr & BMCR_ANENABLE)) {
+		*mbps = bmcr & BMCR_SPEED1000 ? 1000 : bmcr & BMCR_SPEED100 ? 100 : 10;
+		*full = bmcr & BMCR_FULLDPLX;
+		return 0;
+	}
+	if (!(bmsr & BMSR_ANEGCOMPLETE))
+		return 0;
+	adv = mdiobus_read(mii, addr, MII_ADVERTISE);
+	lpa = mdiobus_read(mii, addr, MII_LPA);
+	ctrl = mdiobus_read(mii, addr, MII_CTRL1000);
+	stat = mdiobus_read(mii, addr, MII_STAT1000);
+	if (adv < 0 || lpa < 0 || ctrl < 0 || stat < 0)
+		return -EIO;
+	gig = stat & (ctrl << 2);	/* the partner's 1000BASE-T bits sit two above ours */
+	if (gig & (LPA_1000FULL | LPA_1000HALF)) {
+		*mbps = 1000;
+		*full = gig & LPA_1000FULL;
+		return 0;
+	}
+	mode = mii_nway_result(adv & lpa);
+	*mbps = mode & (LPA_100FULL | LPA_100HALF) ? 100 : 10;
+	*full = mode & LPA_DUPLEX;
+	return 0;
+}
+
+int cortina_ni_uni_link_get(unsigned int port, bool *up, unsigned int *mbps, bool *full)
+{
+	int addr = CA_NI_GPHY_FIRST + port, bmsr, rc = -ENODEV;
+	struct cortina_ni *ni;
+
+	if (port >= CA_NI_GPHY_COUNT)
+		return -EINVAL;
+	mutex_lock(&cortina_ni_uni_lock);	/* holds the published NI, as the administrative apply does */
+	ni = READ_ONCE(cortina_ni_deepq_ni);
+	if (ni && ni->mii) {
+		mdiobus_read(ni->mii, addr, MII_BMSR);	/* clear the latch */
+		bmsr = mdiobus_read(ni->mii, addr, MII_BMSR);
+		*up = bmsr >= 0 && (bmsr & BMSR_LSTATUS);
+		*mbps = 0;
+		*full = false;
+		rc = bmsr < 0 ? bmsr : *up ? cortina_ni_gphy_mode(ni->mii, addr, bmsr, mbps, full) : 0;
+	}
+	mutex_unlock(&cortina_ni_uni_lock);
+	return rc;
+}
+EXPORT_SYMBOL_GPL(cortina_ni_uni_link_get);
+
+static void (*cortina_ni_uni_link_moved)(void);	/* under cortina_ni_uni_lock */
+
+void cortina_ni_uni_link_hook_set(void (*moved)(void))
+{
+	mutex_lock(&cortina_ni_uni_lock);
+	cortina_ni_uni_link_moved = moved;
+	mutex_unlock(&cortina_ni_uni_lock);
+}
+EXPORT_SYMBOL_GPL(cortina_ni_uni_link_hook_set);
+
+static void cortina_ni_uni_link_tell(void)
+{
+	mutex_lock(&cortina_ni_uni_lock);
+	if (cortina_ni_uni_link_moved)
+		cortina_ni_uni_link_moved();
+	mutex_unlock(&cortina_ni_uni_lock);
+}
+
 /* Stop serving the published NI.  ⚠ IT WAS PUBLISHED AND NEVER WITHDRAWN: the
  * pointer outlived the devres free, so a sysfs write or an OMCI apply arriving
  * after teardown wrote through freed memory. */
@@ -4046,6 +4120,28 @@ static void cortina_ni_rx_gphy_intf_establish(struct cortina_ni *ni,
 	mutex_unlock(&cortina_ni_uni_lock);
 }
 
+/* The 1 Hz look at the RJ45s' PHY link, and who is told of it. */
+static void cortina_ni_lan_link_scan(struct cortina_ni *ni)
+{
+	u32 link = 0;
+	unsigned int p;
+
+	for (p = 0; p < CA_NI_LAN_PORT_COUNT; p++) {
+		int a = CA_NI_GPHY_FIRST + p, bmsr;
+
+		mdiobus_read(ni->mii, a, MII_BMSR);	/* clear latch */
+		bmsr = mdiobus_read(ni->mii, a, MII_BMSR);
+		if (bmsr >= 0 && (bmsr & BMSR_LSTATUS))
+			link |= BIT(p);
+	}
+	if (cortina_ni_lan_tx_link_set(ni, link))
+		cortina_ni_uni_link_tell();
+
+	/* ★ Same bitmap, one more consumer: the front-panel link lamps
+	 * dev/MEASURED-cortina-ni-rx.c.md sec 128. */
+	cortina_ni_leds_link_set(link);
+}
+
 static void cortina_ni_rx_recovery_work(struct work_struct *work)
 {
 	struct cortina_ni_rx *rx = container_of(to_delayed_work(work),
@@ -4119,24 +4215,8 @@ static void cortina_ni_rx_recovery_work(struct work_struct *work)
 
 	/* ★ Publish which RJ45s have a PHY link, for the CPU->LAN ...
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 127. */
-	if (ni->mii) {
-		u32 link = 0;
-		unsigned int p;
-
-		for (p = 0; p < CA_NI_LAN_PORT_COUNT; p++) {
-			int a = CA_NI_GPHY_FIRST + p, bmsr;
-
-			mdiobus_read(ni->mii, a, MII_BMSR);	/* clear latch */
-			bmsr = mdiobus_read(ni->mii, a, MII_BMSR);
-			if (bmsr >= 0 && (bmsr & BMSR_LSTATUS))
-				link |= BIT(p);
-		}
-		cortina_ni_lan_tx_link_set(ni, link);
-
-			/* ★ Same bitmap, one more consumer: the front-panel link lamps
-			 * dev/MEASURED-cortina-ni-rx.c.md sec 128. */
-		cortina_ni_leds_link_set(link);
-	}
+	if (ni->mii)
+		cortina_ni_lan_link_scan(ni);
 
 	schedule_delayed_work(&rx->recovery_work, HZ);
 }

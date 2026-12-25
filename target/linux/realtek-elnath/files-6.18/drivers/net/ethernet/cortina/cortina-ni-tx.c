@@ -89,19 +89,20 @@ void cortina_ni_lan_tx_learn(struct cortina_ni *ni, const u8 *sa, u32 lspid)
 
 /* Publish the set of RJ45s with a PHY link. A change flushes ...
  * dev/MEASURED-cortina-ni-tx.c.md sec 30. */
-void cortina_ni_lan_tx_link_set(struct cortina_ni *ni, u32 link)
+bool cortina_ni_lan_tx_link_set(struct cortina_ni *ni, u32 link)
 {
 	struct cortina_ni_tx *tx = ni->tx;
 	unsigned int i;
 
 	if (!tx || READ_ONCE(tx->lan_link) == link)
-		return;
+		return false;
 	dev_info(ni->dev, "lan_tx: LAN link set 0x%x -> 0x%x, flushing DA bindings\n",
 		 READ_ONCE(tx->lan_link), link);
 	WRITE_ONCE(tx->lan_link, link);
 	for (i = 0; i < CA_NI_LAN_FDB_SIZE; i++)
 		WRITE_ONCE(tx->lan_fdb[i], 0);
 	tx->lan_flush++;
+	return true;
 }
 
 /* The egress port set for one frame, as a port bitmap (never empty).  The

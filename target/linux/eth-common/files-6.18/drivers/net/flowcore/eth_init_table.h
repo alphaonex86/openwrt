@@ -60,10 +60,10 @@ static inline int eth_tbl_write_rows(const struct eth_tbl *t, u32 eng, const u32
 }
 
 /* A SerDes behind an indirect pair: the value to the data register, then go | write | index to the command one;
- * a read sends go | index and takes the data register. Its profile is DT data, <index value> pairs (/bits/ 16),
+ * a read sends go | index and takes the read-data register. Its profile is DT data, <index value> pairs (/bits/ 16),
  * written in order as stock writes them. */
 struct eth_sds_ind {
-	void __iomem *data, *cmd;
+	void __iomem *data, *rdata, *cmd;
 	u32 write, read;
 };
 
@@ -71,7 +71,7 @@ static inline u16 eth_sds_ind_read(const struct eth_sds_ind *s, u16 idx)
 {
 	writel(s->read | idx, s->cmd);
 	udelay(10);
-	return readl(s->data);
+	return readl(s->rdata);
 }
 
 static inline void eth_sds_ind_write(const struct eth_sds_ind *s, u16 idx, u16 val)
@@ -104,14 +104,11 @@ static inline int eth_sds_ind_profile(struct device *dev, const struct eth_sds_i
 	return ret;
 }
 
-/* A DT polarity (phy-common-props "rx-polarity"/"tx-polarity", absent = normal) as @bit of SerDes word @idx,
- * read-modify-written: the word may hold other fields. */
-static inline int eth_sds_ind_polarity(struct device *dev, const struct eth_sds_ind *s, const struct device_node *np,
-				       const char *prop, u16 idx, u16 bit)
+/* -> 1 when the DT inverts @prop (phy-common-props "rx-polarity"/"tx-polarity", absent = normal), 0, or -errno */
+static inline int eth_dt_pol_inverted(struct device *dev, const struct device_node *np, const char *prop)
 {
 	u32 pol = PHY_POL_NORMAL;
 	int ret = of_property_read_u32(np, prop, &pol);
-	u16 val;
 
 	if (ret && ret != -EINVAL) {
 		dev_err(dev, "%pOF: %s unreadable (%d)\n", np, prop, ret);
@@ -121,8 +118,21 @@ static inline int eth_sds_ind_polarity(struct device *dev, const struct eth_sds_
 		dev_err(dev, "%pOF: %s %u not supported\n", np, prop, pol);
 		return -EINVAL;
 	}
-	val = eth_sds_ind_read(s, idx) & ~bit;
-	eth_sds_ind_write(s, idx, pol == PHY_POL_INVERT ? val | bit : val);
+	return pol == PHY_POL_INVERT;
+}
+
+/* Both DT polarities as the @rx_inv and @tx_inv bits of SerDes word @idx, in one read-modify-write: the word holds
+ * other fields. */
+static inline int eth_sds_ind_polarity(struct device *dev, const struct eth_sds_ind *s, const struct device_node *np,
+				       u16 idx, u16 rx_inv, u16 tx_inv)
+{
+	int rx = eth_dt_pol_inverted(dev, np, "rx-polarity"), tx = eth_dt_pol_inverted(dev, np, "tx-polarity");
+	u16 val;
+
+	if (rx < 0 || tx < 0)
+		return rx < 0 ? rx : tx;
+	val = eth_sds_ind_read(s, idx) & ~(rx_inv | tx_inv);
+	eth_sds_ind_write(s, idx, val | (rx ? rx_inv : 0) | (tx ? tx_inv : 0));
 	return 0;
 }
 

@@ -18,15 +18,16 @@ struct ca_xfi_mode {
 	const char	*profile;	/* the DT SerDes profile */
 	u32		clk, qx_mode, qx_en, pcs_base, pcs_hold, pcs_run, ipg;
 	unsigned int	qx_mode_words;
-	u16		pol_word, pol_rx;
+	u16		pol_word, pol_rx, pol_tx;
 };
 
 static const struct ca_xfi_mode ca_xfi_modes[] = {
 	{ PHY_INTERFACE_MODE_10GBASER, "realtek,serdes-init", CA_XFI_QX_CLK_10G, CA_XFI_QX_MODE_10G, BIT(1), 0,
-	  CA_XFI_PCS_HOLD, CA_XFI_PCS_RUN_10G, CA_XFI_MAC_IPG_10G, 1, CA_XFI_SDS_POL, CA_XFI_SDS_POL_RX_INV },
+	  CA_XFI_PCS_HOLD, CA_XFI_PCS_RUN_10G, CA_XFI_MAC_IPG_10G, 1, CA_XFI_SDS_POL, CA_XFI_SDS_POL_RX_INV,
+	  CA_XFI_SDS_POL_TX_INV },
 	{ PHY_INTERFACE_MODE_1000BASEX, "realtek,serdes-init-1000base-x", CA_XFI_QX_CLK_1G, CA_XFI_QX_MODE_1G, 0,
 	  CA_XFI_PCS_1G, CA_XFI_PCS_1G | CA_XFI_PCS_HOLD, CA_XFI_PCS_1G | CA_XFI_PCS_RUN_1G, CA_XFI_MAC_IPG_1G, 4,
-	  CA_XFI_SDS_POL_1G, CA_XFI_SDS_POL_1G_RX_INV },
+	  CA_XFI_SDS_POL_1G, CA_XFI_SDS_POL_1G_RX_INV, CA_XFI_SDS_POL_1G_TX_INV },
 };
 
 static const struct ca_xfi_mode *ca_xfi_mode_of(phy_interface_t iface)
@@ -84,8 +85,8 @@ int cortina_ni_xfi_config(void *owner, unsigned int port, struct device_node *np
 	struct cortina_ni *ni = owner;
 	const struct ca_xfi_mode *m = ca_xfi_mode_of(iface);
 	void __iomem *qx = ni->win[CA_NI_WIN_QX];
-	struct eth_sds_ind sds = { .data = qx + CA_XFI_QX_SDS_DATA, .cmd = qx + CA_XFI_QX_SDS_CMD,
-				   .write = CA_XFI_SDS_WRITE, .read = CA_XFI_SDS_READ };
+	struct eth_sds_ind sds = { .data = qx + CA_XFI_QX_SDS_DATA, .rdata = qx + CA_XFI_QX_SDS_RDATA,
+				   .cmd = qx + CA_XFI_QX_SDS_CMD, .write = CA_XFI_SDS_WRITE, .read = CA_XFI_SDS_READ };
 	unsigned int i;
 	u32 rx_cfg, v;
 	int ret;
@@ -122,7 +123,7 @@ int cortina_ni_xfi_config(void *owner, unsigned int port, struct device_node *np
 	}
 	msleep(400);
 	ca_xfi_mac(ni->win[CA_NI_WIN_NI], m, rx_cfg);
-	ret = eth_sds_ind_polarity(ni->dev, &sds, np, "rx-polarity", m->pol_word, m->pol_rx);
+	ret = eth_sds_ind_polarity(ni->dev, &sds, np, m->pol_word, m->pol_rx, m->pol_tx);
 	if (ret)
 		return ret;
 	dev_info(ni->dev, "port %u: XFI %s SerDes and MAC set, link %s\n", port, phy_modes(iface),

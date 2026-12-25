@@ -346,15 +346,18 @@
 #define  CA_XFI_QX_MODE_1G	0x4cf6
 #define CA_XFI_QX_EN		0x018		/* bit1, 10G only (1G leaves it) */
 #define CA_XFI_QX_SDS_CMD	0x04c		/* go | write | SerDes index */
-#define CA_XFI_QX_SDS_DATA	0x050
+#define CA_XFI_QX_SDS_DATA	0x050		/* the value to write; reads back itself, never the SerDes */
+#define CA_XFI_QX_SDS_RDATA	0x054		/* the word a read command fetched */
 #define CA_XFI_QX_CLK_STS	0x058
 #define  CA_XFI_QX_CLK_READY	BIT(13)		/* SerDes clock: stock polls it 10 ms x 1501, then 400 ms before the MAC */
 #define CA_XFI_SDS_WRITE	(BIT(31) | BIT(30))
 #define CA_XFI_SDS_PRE		0x405		/* = 0x9f before the profile */
 #define CA_XFI_SDS_POL		0x0c2		/* 10G mode: [13] RX invert, [14] TX invert */
 #define  CA_XFI_SDS_POL_RX_INV	BIT(13)
+#define  CA_XFI_SDS_POL_TX_INV	BIT(14)
 #define CA_XFI_SDS_POL_1G	0x000		/* 1G mode: [9] RX invert, [8] TX invert */
 #define  CA_XFI_SDS_POL_1G_RX_INV BIT(9)
+#define  CA_XFI_SDS_POL_1G_TX_INV BIT(8)
 #define CA_XFI_SDS_READ		BIT(31)
 #define CA_XFI_QX_STS		0x034		/* IF_STATUS, the word stock reads for the link */
 #define  CA_XFI_QX_STS_LINK	BIT(31)		/* link_ok */

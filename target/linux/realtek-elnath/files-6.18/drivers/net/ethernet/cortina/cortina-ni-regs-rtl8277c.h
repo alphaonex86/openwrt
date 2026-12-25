@@ -55,6 +55,8 @@
 #define CA_NI_QM_AXI_ATTR_DATA0	0x66ac
 #undef CA_NI_HV_CFG_A420
 #define CA_NI_HV_CFG_A420	0xa428
+#undef CA_NI_HV_CFG_A420_VAL
+#define CA_NI_HV_CFG_A420_VAL	0x80	/* xge7_rxfifo_almost_full_thre */
 #undef CA_NI_HV_CFG_AAF0
 #define CA_NI_HV_CFG_AAF0	0xaa60
 #undef CA_NI_HV_RXMIB_ACCESS
@@ -193,18 +195,26 @@
 #define CA_NI_NIRX_L3FE_DEMUX1	0xa1d0
 #undef CA_NI_NIRX_L3FE_DEMUX2
 #define CA_NI_NIRX_L3FE_DEMUX2	0xa1d4
+#undef CA_NI_NIRX_L3FE_DEMUX2_VAL
+#define CA_NI_NIRX_L3FE_DEMUX2_VAL	0x55555555u
 #undef CA_NI_NIRX_L3FE_DEMUX3
 #define CA_NI_NIRX_L3FE_DEMUX3	0xa1d8
 #undef CA_NI_NIRX_L3FE_DEMUX4
 #define CA_NI_NIRX_L3FE_DEMUX4	0xa1dc
+#undef CA_NI_NIRX_L3FE_DEMUX4_VAL
+#define CA_NI_NIRX_L3FE_DEMUX4_VAL	0xe2aa0000u
 #undef CA_NI_NIRX_L3FE_DEMUX5
 #define CA_NI_NIRX_L3FE_DEMUX5	0xa1e0
 #undef CA_NI_NIRX_L3FE_DPQ_DEMUX_48_63
 #define CA_NI_NIRX_L3FE_DPQ_DEMUX_48_63	0xa1e4
+#undef CA_NI_NIRX_L3FE_DPQ_DEMUX_48_63_VAL
+#define CA_NI_NIRX_L3FE_DPQ_DEMUX_48_63_VAL	0x55555555u
 #undef CA_NI_NIRX_L3FE_DPQ_DEMUX_32_47
 #define CA_NI_NIRX_L3FE_DPQ_DEMUX_32_47	0xa1e8
 #undef CA_NI_NIRX_L3FE_DPQ_DEMUX_16_31
 #define CA_NI_NIRX_L3FE_DPQ_DEMUX_16_31	0xa1ec
+#undef CA_NI_NIRX_L3FE_DPQ_DEMUX_16_31_VAL
+#define CA_NI_NIRX_L3FE_DPQ_DEMUX_16_31_VAL	0xe2aa0000u
 #undef CA_NI_NIRX_L3FE_DPQ_DEMUX_0_15
 #define CA_NI_NIRX_L3FE_DPQ_DEMUX_0_15	0xa1f0
 #undef CA_NI_NIRX_L3FE_DEMUX_NORM0
@@ -301,6 +311,8 @@
 #define CA_NI_NI_RXMUX_FC_THR(idx)	(0xa098 + (idx) * 4)
 #undef CA_NI_NI_RXFIFO_THR_B0
 #define CA_NI_NI_RXFIFO_THR_B0	0xa1ec
+#undef CA_NI_NI_RXFIFO_THR_B0_VAL
+#define CA_NI_NI_RXFIFO_THR_B0_VAL	0xe2aa0000u
 #undef CA_NI_NI_RXFIFO_THR_B4
 #define CA_NI_NI_RXFIFO_THR_B4	0xa1f0
 #undef CA_NI_NI_RXFIFO_THR_B8
@@ -419,6 +431,12 @@
 #define CA_NI_L3TE_PM_DATA1	0x975c
 #undef CA_PON_PUC_VOQ_MAP_ACCESS
 #define CA_PON_PUC_VOQ_MAP_ACCESS	0x8000
+
+/* words only cortina,ne-stock writes here: the same values as that table (real stock unit, 2026-12-17) */
+#undef CA_NI_L3FE_GLB_CFG_VAL
+#define CA_NI_L3FE_GLB_CFG_VAL	0x80020000u
+#undef CA_NI_QM_EPP64_INT_EN2_STOCK
+#define CA_NI_QM_EPP64_INT_EN2_STOCK	0x000000f0u	/* EQ refill enables, EQ4..EQ7; no handler of ours */
 
 /* the socket rate limits (cortina-ni-te.c): L2TE port policer (ingress) and port shaper (egress), stock's
  * aal_l2_te_policer_port_cfg_set/_profile_set and aal_l2_te_shaper_port_tbc_set */

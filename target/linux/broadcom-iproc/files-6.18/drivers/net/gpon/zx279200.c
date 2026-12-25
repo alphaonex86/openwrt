@@ -13,6 +13,7 @@
 #include <linux/module.h>
 #include <linux/pci.h>
 
+#include "eth_stat_table.h"
 #include "gpon_olt_mac.h"
 #include "gpon_olt_pon.h"
 #include "gpon_regseq.h"
@@ -364,8 +365,12 @@ static void zx_stop(void *chip)
 }
 
 /* The PON netdev's carrier: the link's downstream sender on and the XAUI to the switch in sync. */
-static bool zx_link_up(void *chip, unsigned int link)
+static int zx_link_up(void *chip, unsigned int link)
 {
+	struct zx_chip *z = chip;
+
+	if (!READ_ONCE(z->mac.running))
+		return -ENODEV;
 	return (zx_rd(ZX_XAUI_STA) & ZX_XAUI_LANES) == ZX_XAUI_LANES && (zx_rd(ZX_W(link) + ZX_DS_CTRL) & ZX_DS_ON);
 }
 
@@ -375,8 +380,24 @@ static const u32 zx_pon_regs[] = {
 	0x302a4, 0x303a4, 0x304a4, 0x305a4, 0x305c0, 0x307a4,
 };
 
+static const struct eth_stat zx_pon_stats[] = {
+#define S(f) ETH_STAT(struct gpon_olt_mac_link, f)
+	S(ds_ploam), S(ploam_busy), S(ploam_drop), S(us_ploam), S(ds_omci), S(omci_full), S(us_omci), S(grant_fail),
+#undef S
+};
+
+static void zx_read_stats(void *chip, unsigned int link, u64 *data)
+{
+	struct zx_chip *z = chip;
+
+	spin_lock_bh(&z->mac.lock);
+	eth_stat_values(data, &z->mac.links[link], zx_pon_stats, ARRAY_SIZE(zx_pon_stats));
+	spin_unlock_bh(&z->mac.lock);
+}
+
 static const struct gpon_olt_pon_chip zx_pon = {
-	.link_up = zx_link_up, .rd = zx_pm_rd, .regs = zx_pon_regs, .n_regs = ARRAY_SIZE(zx_pon_regs),
+	.link_up = zx_link_up, .stats = zx_pon_stats, .n_stats = ARRAY_SIZE(zx_pon_stats), .read_stats = zx_read_stats,
+	.rd = zx_pm_rd, .regs = zx_pon_regs, .n_regs = ARRAY_SIZE(zx_pon_regs),
 };
 
 /* The burst the receiver detects once stock's MAC/TM init is in: stock's own Upstream_Overhead (32 guard bits,
@@ -447,7 +468,7 @@ static int zx_pon_start(struct pci_dev *pdev)
 	ret = gpon_olt_mac_start(&z->mac, dev, "zx279200", &zx_ops, z, ZX_PORT_LINKS, ZX_ONUS, &tmpl);
 	if (ret)
 		return ret;
-	ret = gpon_olt_pon_register(dev, &z->mac, &zx_pon);
+	ret = gpon_olt_pon_register(dev, &zx_pon, z, ZX_PORT_LINKS);
 	if (ret) {
 		gpon_olt_mac_stop(&z->mac);
 		return ret;

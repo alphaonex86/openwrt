@@ -8,6 +8,7 @@
 #include <linux/string.h>
 
 #include "gpon_olt_node.h"
+#include "gpon_olt_omci.h"
 
 #define NL_TYPE		0x0e	/* u16 tunnel type, big-endian */
 #define NL_MSG		0x18	/* the message: TCI, MT, device id, class, instance, contents */
@@ -20,18 +21,33 @@
 #define NL_TRIES	3	/* INFERRED: the retry count is not in the stock trace; try n waits (n + 2) s */
 #define NL_OMCI_LEN	48
 #define NL_UPLOAD_NEXT	(GPON_OLT_NODE_AR | 0x0e)
-/* The ONU table's words (stock trace; INFERRED meaning): an AVC 0x2063 reports a serial found, the host's Set
- * 0x4041 admits it, 0x0241 confirms the index the table gave it. */
-#define NL_ONU_FOUND	0x2063
+/* The ONU table's attribute masks: an AVC NL_ONU_STATE reports a serial's state, the host's Set NL_ONU_ADMIT gives
+ * the serial its index, NL_ONU_ACTIVE confirms it running (unconfirmed, the node deactivates it). */
+#define NL_ONU_STATE	0x2063
 #define NL_ONU_ADMIT	0x4041
 #define NL_ONU_ACTIVE	0x0241
-#define NL_ROW_INDEX	8	/* an ONU table row: u32 index */
-#define NL_ROW_SN	33	/* its serial */
+#define NL_FOUND	10	/* the states: 1 running, 3 and 4 gone, the rest the PON's own */
+#define NL_RUNNING	1
+#define NL_GONE		3
+#define NL_GONE_TOO	4
+#define NL_AVC_INDEX	4	/* a state AVC: u16 index, u16 ONU-ID, u8 state, the serial */
+#define NL_AVC_LEN	17
+#define NL_ROW_INDEX	8	/* an ONU table row: u16 index, u16 ONU-ID */
+#define NL_ROW_STATE	32	/* u8 state, the serial */
+#define NL_TCONT_MIN_KBPS 0x600	/* stock's floor for a profile without a fixed rate */
+#define NL_I2C_SELECT	0x0103	/* the I2C Create's word that selects offsets (0x0101 declares the address, at boot) */
+#define NL_I2C_DATA	5	/* a Get's data follow 5 bytes (the G01's module read there: its SFF-8472 checksums hold) */
 
 static void put_be16(u8 *p, u16 v)
 {
 	p[0] = v >> 8;
 	p[1] = v;
+}
+
+static void put_be32(u8 *p, u32 v)
+{
+	put_be16(p, (u16)(v >> 16));
+	put_be16(p + 2, (u16)v);
 }
 
 static u16 get_be16(const u8 *p)
@@ -115,22 +131,27 @@ static void bit_set(u8 *map, unsigned int i, bool on)
 		map[i / 8] &= (u8)~(1u << (i % 8));
 }
 
+static void nl_onu_down(struct gpon_olt_node *n, u16 index)
+{
+	bit_set(n->up, index, false);
+	n->onus_down++;
+	n->ops->onu_down(n->sh, index);
+}
+
 /* Every ONU reported up goes down: the node was lost, its table with it. */
 static void nl_all_down(struct gpon_olt_node *n)
 {
 	unsigned int i;
 
-	for (i = 0; i < GPON_OLT_NODE_ONUS; i++) {
-		if (bit(n->up, i)) {
-			bit_set(n->up, i, false);
-			n->onus_down++;
-			n->ops->onu_down(n->sh, (u16)i);
-		}
-	}
+	for (i = 0; i < GPON_OLT_NODE_ONUS; i++)
+		if (bit(n->up, i))
+			nl_onu_down(n, (u16)i);
 	n->q_len = 0;
 	n->upload_left = 0;
 	n->upload_again = false;
 	n->cur_is_req = false;
+	if (n->i2c.rc == -EINPROGRESS)
+		n->i2c.rc = -ENOLINK;
 }
 
 static int nl_queue(struct gpon_olt_node *n, u8 mt, u16 class_id, u16 inst, const u8 *contents, unsigned int len)
@@ -160,17 +181,80 @@ int gpon_olt_node_omci_tx(struct gpon_olt_node *n, u16 index, const u8 *pdu, uns
 
 	if (index >= GPON_OLT_NODE_ONUS || len != NL_OMCI_LEN)
 		return -EINVAL;
-	if (n->state != GPON_OLT_NODE_READY)
+	if (n->state != GPON_OLT_NODE_READY || !bit(n->up, index))
 		return -ENOLINK;
-	put_be16(c, index);
+	put_be16(c, n->onu_id[index]);
 	put_be16(c + 2, 0);
 	put_be16(c + 4, NL_OMCI_LEN);
 	memcpy(c + 6, pdu, NL_OMCI_LEN - 4);	/* the CRC is the node's to compute: stock leaves it zero */
 	memset(c + 6 + NL_OMCI_LEN - 4, 0, 4);
-	if (nl_queue(n, GPON_OLT_NODE_CREATE, GPON_OLT_NODE_OMCI_CLASS, index, c, sizeof(c)))
+	if (nl_queue(n, GPON_OLT_NODE_CREATE, GPON_OLT_NODE_OMCI_CLASS, n->onu_id[index], c, sizeof(c)))
 		return n->q_len == GPON_OLT_NODE_QUEUE ? -ENOSPC : -EINVAL;
 	n->omci_tx++;
 	return 0;
+}
+
+void gpon_olt_node_profile(struct gpon_olt_profile *p, u16 index)
+{
+	p->alloc_id = GPON_OLT_NODE_ALLOC(index);
+	p->gem_port = GPON_OLT_NODE_GEM(index);
+	p->vlan = 0;
+}
+
+int gpon_olt_node_service(struct gpon_olt_node *n, u16 index, u32 max_kbps)
+{
+	u8 tcont[78] = { 0 }, gem[22] = { 0 };
+
+	if (index >= GPON_OLT_NODE_ONUS || n->state != GPON_OLT_NODE_READY || !bit(n->up, index))
+		return -ENOLINK;
+	if (n->q_len + 2 > GPON_OLT_NODE_QUEUE)
+		return -ENOSPC;
+	put_be16(tcont, 0x100 + index);
+	tcont[5] = 1;				/* type */
+	put_be32(tcont + 6, NL_TCONT_MIN_KBPS);
+	put_be32(tcont + 70, max_kbps);		/* above the assured rate, which is 0 */
+	put_be32(tcont + 74, max_kbps);
+	put_be16(gem, GPON_OLT_NODE_GEM(index));
+	gem[7] = (u8)index;			/* the ONU */
+	gem[15] = 1;				/* crc */
+	gem[21] = 1;				/* Ethernet */
+	nl_queue(n, GPON_OLT_NODE_CREATE, GPON_OLT_NODE_TCONT_CLASS, 0x100 + index, tcont, sizeof(tcont));
+	nl_queue(n, GPON_OLT_NODE_CREATE, GPON_OLT_NODE_GEM_CLASS, GPON_OLT_NODE_GEM(index), gem, sizeof(gem));
+	return 0;
+}
+
+int gpon_olt_node_i2c_read(struct gpon_olt_node *n, u8 addr, u8 off, unsigned int len)
+{
+	u8 c[10 + GPON_OLT_NODE_I2C_MAX] = { 0 };
+	unsigned int i;
+
+	if ((addr != 0x50 && addr != 0x51) || !len || len > GPON_OLT_NODE_I2C_MAX || off + len > 256)
+		return -EINVAL;
+	if (n->state != GPON_OLT_NODE_READY)
+		return -ENOLINK;
+	if (n->i2c.rc == -EINPROGRESS)
+		return -EBUSY;
+	put_be16(c + 2, NL_I2C_SELECT);
+	put_be16(c + 4, addr);
+	put_be16(c + 6, 1);
+	put_be16(c + 8, (u16)len);
+	for (i = 0; i < len; i++)
+		c[10 + i] = (u8)(off + i);
+	if (nl_queue(n, GPON_OLT_NODE_CREATE, GPON_OLT_NODE_I2C_CLASS, 0, c, 10 + len))
+		return -ENOSPC;
+	n->i2c.addr = addr;
+	n->i2c.len = (u8)len;
+	n->i2c.rc = -EINPROGRESS;
+	return 0;
+}
+
+int gpon_olt_node_i2c_result(const struct gpon_olt_node *n, u8 *buf)
+{
+	if (!n->i2c.rc)
+		return -ENOLINK;
+	if (n->i2c.rc > 0)
+		memcpy(buf, n->i2c.data, n->i2c.rc);
+	return n->i2c.rc;
 }
 
 static unsigned int nl_send(struct gpon_olt_node *n, u32 now_ms, u8 *tx, u8 mt, u16 class_id, u16 inst,
@@ -229,14 +313,63 @@ static unsigned int nl_seek(struct gpon_olt_node *n, u32 now_ms, u8 *tx)
 	return gpon_olt_node_discover(tx, n->host);
 }
 
-static void nl_onu_set(struct gpon_olt_node *n, u16 word, const u8 *sn)
+static void nl_onu_set(struct gpon_olt_node *n, u16 word, u16 index)
 {
 	u8 v[15] = { 0 };
 
 	put_be16(v + 2, word);
-	memcpy(v + 6, sn, 8);
+	put_be16(v + 4, index);
+	memcpy(v + 6, n->sn[index], 8);
 	v[14] = 1;
-	nl_queue(n, GPON_OLT_NODE_SET, GPON_OLT_NODE_ONU_CLASS, 0, v, sizeof(v));
+	nl_queue(n, GPON_OLT_NODE_SET, GPON_OLT_NODE_ONU_CLASS, index, v, sizeof(v));
+}
+
+/* The index of a serial: the one it had, else a free one, else that of an ONU that is not up. -> -1 when all are up */
+static int nl_index_for(struct gpon_olt_node *n, const u8 *sn)
+{
+	int i, spare = -1, unused = -1;
+
+	for (i = GPON_OLT_NODE_ONUS - 1; i >= 0; i--) {
+		if (!bit(n->taken, i))
+			unused = i;
+		else if (!memcmp(n->sn[i], sn, 8))
+			return i;
+		else if (!bit(n->up, i))
+			spare = i;
+	}
+	return unused >= 0 ? unused : spare;
+}
+
+/* A serial running at @index: confirmed, then reported up once; another serial there is the old ONU gone first. */
+static void nl_onu_running(struct gpon_olt_node *n, u16 index, u16 onu_id, const u8 *sn)
+{
+	if (index >= GPON_OLT_NODE_ONUS || onu_id >= GPON_OLT_NODE_ONUS) {
+		n->stray++;
+		return;
+	}
+	bit_set(n->seen, index, true);
+	if (bit(n->up, index)) {
+		if (n->onu_id[index] == onu_id && !memcmp(n->sn[index], sn, 8))
+			return;
+		nl_onu_down(n, index);
+	}
+	memcpy(n->sn[index], sn, 8);
+	bit_set(n->taken, index, true);
+	n->onu_id[index] = (u8)onu_id;
+	nl_onu_set(n, NL_ONU_ACTIVE, index);
+	bit_set(n->up, index, true);
+	n->onus_up++;
+	n->ops->onu_up(n->sh, index, sn);
+}
+
+static int nl_index_of_id(const struct gpon_olt_node *n, u16 onu_id)
+{
+	int i;
+
+	for (i = 0; i < GPON_OLT_NODE_ONUS; i++)
+		if (bit(n->up, i) && n->onu_id[i] == onu_id)
+			return i;
+	return -1;
 }
 
 static void nl_read_table(struct gpon_olt_node *n)
@@ -256,58 +389,69 @@ static void nl_table_done(struct gpon_olt_node *n)
 	unsigned int i;
 
 	n->upload_left = 0;
-	for (i = 0; i < GPON_OLT_NODE_ONUS; i++) {
-		if (bit(n->up, i) && !bit(n->seen, i)) {
-			bit_set(n->up, i, false);
-			n->onus_down++;
-			n->ops->onu_down(n->sh, (u16)i);
-		}
-	}
+	for (i = 0; i < GPON_OLT_NODE_ONUS; i++)
+		if (bit(n->up, i) && !bit(n->seen, i))
+			nl_onu_down(n, (u16)i);
 	if (n->upload_again) {
 		n->upload_again = false;
 		nl_read_table(n);
 	}
 }
 
-/* One ONU table row: an admitted serial at its index is confirmed then reported up; a new serial on an index that
- * was up is the old ONU gone first. */
 static void nl_table_row(struct gpon_olt_node *n, const u8 *row, unsigned int len)
 {
-	u32 index;
-
-	if (len < NL_ROW_SN + 8 || get_be16(row) != GPON_OLT_NODE_ONU_CLASS) {
+	if (len < NL_ROW_STATE + 9 || get_be16(row) != GPON_OLT_NODE_ONU_CLASS) {
 		n->stray++;
 		return;
 	}
-	index = (u32)get_be16(row + NL_ROW_INDEX) << 16 | get_be16(row + NL_ROW_INDEX + 2);
-	if (index >= GPON_OLT_NODE_ONUS) {
-		n->stray++;
-		return;
-	}
-	bit_set(n->seen, index, true);
-	if (bit(n->up, index) && !memcmp(n->sn[index], row + NL_ROW_SN, 8))
-		return;
-	if (bit(n->up, index)) {
-		n->onus_down++;
-		n->ops->onu_down(n->sh, (u16)index);
-	}
-	memcpy(n->sn[index], row + NL_ROW_SN, 8);
-	nl_onu_set(n, NL_ONU_ACTIVE, n->sn[index]);
-	bit_set(n->up, index, true);
-	n->onus_up++;
-	n->ops->onu_up(n->sh, (u16)index, n->sn[index]);
+	if (row[NL_ROW_STATE] == NL_RUNNING)
+		nl_onu_running(n, get_be16(row + NL_ROW_INDEX), get_be16(row + NL_ROW_INDEX + 2), row + NL_ROW_STATE + 1);
 }
 
-/* The node's autonomous message: an ONU found, a state change, an ONU's OMCI, its shell output; the rest counted. */
+/* @c: a state AVC's contents */
+static void nl_onu_state(struct gpon_olt_node *n, const u8 *c)
+{
+	u16 index = get_be16(c + NL_AVC_INDEX), onu_id = get_be16(c + NL_AVC_INDEX + 2);
+	const u8 *sn = c + NL_AVC_INDEX + 5;
+	int i;
+
+	switch (c[NL_AVC_INDEX + 4]) {
+	case NL_FOUND:
+		n->onus_found++;
+		if (!n->ops->admit(n->sh, sn))
+			return;
+		i = nl_index_for(n, sn);
+		if (i < 0) {
+			n->note = "every ONU index is up: a serial left out";
+			return;
+		}
+		if (bit(n->up, i))	/* found again: it left without a word */
+			nl_onu_down(n, (u16)i);
+		memcpy(n->sn[i], sn, 8);
+		bit_set(n->taken, i, true);
+		nl_onu_set(n, NL_ONU_ADMIT, (u16)i);
+		return;
+	case NL_RUNNING:
+		nl_onu_running(n, index, onu_id, sn);
+		return;
+	case NL_GONE:
+	case NL_GONE_TOO:
+		i = nl_index_of_id(n, onu_id);
+		if (i >= 0)
+			nl_onu_down(n, (u16)i);
+		return;
+	}
+}
+
+/* The node's autonomous message: an ONU's state, a PON event, an ONU's OMCI, its shell output; the rest counted. */
 static void nl_autonomous(struct gpon_olt_node *n, const struct gpon_olt_node_msg *m)
 {
 	unsigned int len;
+	int index;
 
 	n->avc++;
-	if (m->class_id == GPON_OLT_NODE_ONU_CLASS && m->len >= 17 && get_be16(m->contents + 2) == NL_ONU_FOUND) {
-		n->onus_found++;
-		if (n->ops->admit(n->sh, m->contents + 9))
-			nl_onu_set(n, NL_ONU_ADMIT, m->contents + 9);
+	if (m->class_id == GPON_OLT_NODE_ONU_CLASS && m->len >= NL_AVC_LEN && get_be16(m->contents + 2) == NL_ONU_STATE) {
+		nl_onu_state(n, m->contents);
 		return;
 	}
 	if (m->class_id == GPON_OLT_NODE_EVENT_CLASS) {
@@ -315,12 +459,13 @@ static void nl_autonomous(struct gpon_olt_node *n, const struct gpon_olt_node_ms
 		return;
 	}
 	if (m->class_id == GPON_OLT_NODE_OMCI_CLASS) {
-		if (m->inst >= GPON_OLT_NODE_ONUS || !bit(n->up, m->inst) || m->len < NL_OMCI_LEN) {
+		index = nl_index_of_id(n, m->inst);
+		if (index < 0 || m->len < NL_OMCI_LEN) {
 			n->stray++;
 			return;
 		}
 		n->omci_rx++;
-		n->ops->omci_rx(n->sh, m->inst, m->contents, NL_OMCI_LEN);
+		n->ops->omci_rx(n->sh, (u16)index, m->contents, NL_OMCI_LEN);
 		return;
 	}
 	if (m->class_id != GPON_OLT_NODE_SHELL_CLASS || m->inst != 1 || !m->len)
@@ -336,6 +481,27 @@ static void nl_autonomous(struct gpon_olt_node *n, const struct gpon_olt_node_ms
 	n->note = "node shell";
 }
 
+/* The module read's own answer: the select accepted asks for the bytes, the Get brings them. */
+static void nl_i2c_answered(struct gpon_olt_node *n, const struct gpon_olt_node_msg *m)
+{
+	u8 v[4] = { 0 };
+
+	if (!m->len || m->contents[0]) {
+		n->refused++;
+		n->note = "node refused a PON module read";
+		n->i2c.rc = -EIO;
+	} else if (n->cur.mt == GPON_OLT_NODE_CREATE) {
+		put_be16(v + 2, n->i2c.addr);
+		if (nl_queue(n, GPON_OLT_NODE_GET, GPON_OLT_NODE_I2C_CLASS, 0, v, sizeof(v)))
+			n->i2c.rc = -ENOSPC;
+	} else if (m->len < NL_I2C_DATA + (unsigned int)n->i2c.len) {
+		n->i2c.rc = -EPROTO;
+	} else {
+		memcpy(n->i2c.data, m->contents + NL_I2C_DATA, n->i2c.len);
+		n->i2c.rc = n->i2c.len;
+	}
+}
+
 /* The answer to a request after the boot: the ONU table's upload goes on; any other refusal is counted. */
 static void nl_req_answered(struct gpon_olt_node *n, const struct gpon_olt_node_msg *m)
 {
@@ -349,6 +515,9 @@ static void nl_req_answered(struct gpon_olt_node *n, const struct gpon_olt_node_
 	} else if (r->mt == NL_UPLOAD_NEXT && r->class_id == GPON_OLT_NODE_ONU_CLASS) {
 		nl_table_row(n, m->contents, m->len);
 		n->upload_left--;
+	} else if (r->class_id == GPON_OLT_NODE_I2C_CLASS) {
+		nl_i2c_answered(n, m);
+		return;
 	} else {
 		if (m->len && m->contents[0] && (r->mt & NL_MT_ACTION) != (GPON_OLT_NODE_GET & NL_MT_ACTION)) {
 			n->refused++;

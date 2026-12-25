@@ -12,6 +12,8 @@
 
 #include <linux/types.h>
 
+struct gpon_olt_profile;
+
 #define GPON_OLT_NODE_ETH_P	0x88b6
 #define GPON_OLT_NODE_TX_LEN	264	/* a host request; the discovery is 260 */
 #define GPON_OLT_NODE_RX_MIN	0x28	/* a node frame holds at least the type, 8 bytes and the message header */
@@ -25,11 +27,18 @@
 #define GPON_OLT_NODE_MIB_UPLOAD (GPON_OLT_NODE_AR | 0x0d)
 #define GPON_OLT_NODE_SHELL_CLASS 0x07	/* instance 0: the node shell on/off, 1: one command line (u8 length + text) */
 #define GPON_OLT_NODE_ALIVE_CLASS 0x04	/* the host's periodic Get, every GPON_OLT_NODE_ALIVE_MS */
-#define GPON_OLT_NODE_OMCI_CLASS 0x86	/* an ONU's OMCI: host Create (instance = ONU index), node AVC = its answer */
+#define GPON_OLT_NODE_GEM_CLASS	0x5b	/* a GEM port: instance = its id */
+#define GPON_OLT_NODE_TCONT_CLASS 0x8e	/* a T-CONT's bandwidth: instance = 0x100 + ONU index */
+#define GPON_OLT_NODE_OMCI_CLASS 0x86	/* an ONU's OMCI: host Create (instance = its ONU-ID), node AVC = its answer */
 #define GPON_OLT_NODE_EVENT_CLASS 0x87	/* the node's ONU state change: the host reads the ONU table again */
-#define GPON_OLT_NODE_ONU_CLASS	0x88	/* the ONU table: an AVC for a serial found, Set to admit, MIB upload to list */
+#define GPON_OLT_NODE_ONU_CLASS	0x88	/* the ONU table: an AVC per state change, Set to admit, MIB upload to list */
+#define GPON_OLT_NODE_I2C_CLASS	0x8a	/* the PON module's I2C: a Create selects up to 20 offsets, a Get reads them */
+#define GPON_OLT_NODE_I2C_MAX	20	/* bytes per read */
 #define GPON_OLT_NODE_ALIVE_MS	6000
-#define GPON_OLT_NODE_ONUS	128	/* ONU indexes 0..127 on the node */
+#define GPON_OLT_NODE_ONUS	128	/* ONU indexes 0..127, given by the host; the ONU-ID is the node's */
+/* stock's numbers for the ONU at an index: its service T-CONT and GEM port */
+#define GPON_OLT_NODE_ALLOC(index)	((u16)(((index) + 0x80) * 8 + ((index) < 0x40 ? 0 : 4)))
+#define GPON_OLT_NODE_GEM(index)	((u16)((index) + 0x800))
 #define GPON_OLT_NODE_QUEUE	32	/* host requests waiting for the one in flight */
 #define GPON_OLT_NODE_CONTENTS	(GPON_OLT_NODE_TX_LEN - 0x20)
 
@@ -78,7 +87,7 @@ unsigned int gpon_olt_node_request(u8 frame[GPON_OLT_NODE_TX_LEN], const u8 node
 /* What the host decides and receives: every op is mandatory (gpon_olt_node_init refuses a NULL one). */
 struct gpon_olt_node_ops {
 	bool (*admit)(void *sh, const u8 sn[8]);		/* a serial the node found: admit it? */
-	void (*onu_up)(void *sh, u16 index, const u8 sn[8]);	/* admitted and in the node's table */
+	void (*onu_up)(void *sh, u16 index, const u8 sn[8]);	/* admitted and running on the PON */
 	void (*onu_down)(void *sh, u16 index);		/* gone from the table, or the node lost */
 	void (*omci_rx)(void *sh, u16 index, const u8 *pdu, unsigned int len);
 };
@@ -119,10 +128,17 @@ struct gpon_olt_node {
 	u32 alive_ms;
 	u16 upload_left, upload_seq;	/* the ONU table's MIB upload in progress */
 	bool upload_again;		/* a change came during the upload: read it again after */
-	u8 sn[GPON_OLT_NODE_ONUS][8];	/* the serial on each index the table listed */
+	u8 sn[GPON_OLT_NODE_ONUS][8];	/* the serial an index was given to */
+	u8 onu_id[GPON_OLT_NODE_ONUS];	/* the node's ONU-ID of an index that is up */
+	u8 taken[GPON_OLT_NODE_ONUS / 8];	/* sn[] is set */
 	u8 seen[GPON_OLT_NODE_ONUS / 8];	/* listed by the upload in progress */
 	u8 up[GPON_OLT_NODE_ONUS / 8];	/* reported up to the host */
 	u64 queue_full, omci_tx, omci_rx, onus_found, onus_up, onus_down;
+	struct {			/* the PON module read asked by gpon_olt_node_i2c_read() */
+		u8 addr, len;
+		int rc;			/* -EINPROGRESS, then the bytes read or the error */
+		u8 data[GPON_OLT_NODE_I2C_MAX];
+	} i2c;
 	const char *note;		/* an event the shell logs then clears: a refusal, a timeout, the node lost */
 	char text[GPON_OLT_NODE_TEXT];	/* the node shell's last output line, when note says so */
 };
@@ -133,6 +149,18 @@ int gpon_olt_node_init(struct gpon_olt_node *n, const struct gpon_olt_node_ops *
 /* One G.988 baseline OMCI message (48 bytes, its CRC left to the node) to the ONU at @index.
  * -> 0, -ENOLINK when the node is not ready, -ENOSPC when the queue is full, -EINVAL for a bad index/length. */
 int gpon_olt_node_omci_tx(struct gpon_olt_node *n, u16 index, const u8 *pdu, unsigned int len);
+/* Open the service of the ONU at @index once its OMCI is done: its T-CONT up to @max_kbps, then its GEM port.
+ * -> 0, -ENOLINK when the ONU is not up, -ENOSPC when the queue cannot hold both. */
+int gpon_olt_node_service(struct gpon_olt_node *n, u16 index, u32 max_kbps);
+/* Index @index's line profile, from gpon_olt_profile_default(): its T-CONT and GEM port, every VLAN passed as it is
+ * (stock's default service: the node drops a frame tagged with a VID no service declares). */
+void gpon_olt_node_profile(struct gpon_olt_profile *p, u16 index);
+/* Ask @len bytes at @off of the PON module's EEPROM (@addr 0x50) or diagnostics (0x51), one read at a time.
+ * -> 0, -ENOLINK when the node is not ready, -EBUSY while one is in flight, -ENOSPC when the queue is full, -EINVAL. */
+int gpon_olt_node_i2c_read(struct gpon_olt_node *n, u8 addr, u8 off, unsigned int len);
+/* -> the bytes read, copied to @buf; -EINPROGRESS; or, @buf untouched, -EIO (the node refused), -EPROTO (a short
+ * answer), -ENOLINK (the node lost, or no read asked) */
+int gpon_olt_node_i2c_result(const struct gpon_olt_node *n, u8 *buf);
 /* One frame from the node (@rx, @rx_len) or a tick (@rx NULL) at @now_ms.
  * -> the length of the frame to send now into @tx, 0 for none. */
 unsigned int gpon_olt_node_poll(struct gpon_olt_node *n, const u8 *rx, unsigned int rx_len, u32 now_ms,

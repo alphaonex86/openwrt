@@ -11,6 +11,8 @@
 #include <linux/jiffies.h>
 #include <linux/netdevice.h>
 #include <linux/proc_fs.h>
+#include <linux/device/faux.h>
+#include <linux/wait.h>
 #include <linux/seq_file.h>
 #include <linux/skbuff.h>
 #include <linux/spinlock.h>
@@ -18,13 +20,14 @@
 #include <linux/vmalloc.h>
 #include <linux/workqueue.h>
 
+#include "eth_stat_table.h"
 #include "gpon_olt_node.h"
 #include "gpon_olt_omci.h"
+#include "gpon_olt_pon.h"
 
 #define TICK_MS	100
-/* INFERRED from one ONU (stock gave index 2 Alloc-ID 1024 and GEM port 2048): one per index from there */
-#define NODE_ALLOC_BASE	(1024 - 2)
-#define NODE_GEM_BASE	(2048 - 2)
+#define SERVICE_MAX_KBPS	1024000	/* the stock default line profile's DBA maximum */
+#define I2C_WAIT_MS	20000	/* past the two requests of a read, each given up by the link after 9 s */
 
 static const char *netdev;
 
@@ -37,6 +40,8 @@ static struct {
 	const struct gpon_olt_node_step *steps;
 	unsigned int n_steps;
 	struct work_struct eng_work;
+	bool served[GPON_OLT_NODE_ONUS];	/* its T-CONT and GEM port are open on the node */
+	wait_queue_head_t i2c_wq;
 	struct {
 		struct gpon_olt_omci *eng;
 		bool up;
@@ -78,6 +83,8 @@ static void node_onu_up(void *sh, u16 index, const u8 sn[8])
 {
 	nd.onu[index].up = true;
 	pr_info("gpon_olt_node: ONU %4phN%4phN up at index %u\n", sn, sn + 4, index);
+	if (nd.onu[index].eng)	/* down and up before the work ran: a new ONU-ID or another serial */
+		gpon_olt_omci_start(nd.onu[index].eng, now_ms());
 	schedule_work(&nd.eng_work);
 }
 
@@ -126,8 +133,7 @@ static void node_eng_work(struct work_struct *w)
 			continue;
 		}
 		gpon_olt_profile_default(&prof);
-		prof.alloc_id = (u16)(NODE_ALLOC_BASE + i);
-		prof.gem_port = (u16)(NODE_GEM_BASE + i);
+		gpon_olt_node_profile(&prof, (u16)i);
 		spin_lock_bh(&nd.lock);
 		if (nd.onu[i].up && !nd.onu[i].eng) {
 			gpon_olt_omci_init(e, &eng_ops, NULL, (u8)i, &prof);
@@ -160,6 +166,19 @@ static void node_send(struct net_device *dev, const u8 *frame, unsigned int len)
 	}
 }
 
+/* The service of each ONU whose OMCI is done, opened once and again when it comes back; a full queue: the next tick. */
+static void node_serve(void)
+{
+	unsigned int i;
+
+	for (i = 0; i < GPON_OLT_NODE_ONUS; i++) {
+		if (!nd.onu[i].eng || !nd.onu[i].eng->online)
+			nd.served[i] = false;
+		else if (!nd.served[i])
+			nd.served[i] = !gpon_olt_node_service(&nd.link, (u16)i, SERVICE_MAX_KBPS);
+	}
+}
+
 /* One frame from the node or a tick (@rx NULL), under the lock; the answer goes out after it, never under it. */
 static void node_step(const u8 *rx, unsigned int rx_len)
 {
@@ -180,6 +199,8 @@ static void node_step(const u8 *rx, unsigned int rx_len)
 	} else {
 		dev = NULL;
 	}
+	if (dev && !rx)
+		node_serve();
 	if (nd.link.note) {
 		if (!strcmp(nd.link.note, "node shell"))
 			pr_info("gpon_olt_node: node: %s\n", nd.link.text);
@@ -188,6 +209,7 @@ static void node_step(const u8 *rx, unsigned int rx_len)
 		nd.link.note = NULL;
 	}
 	spin_unlock_bh(&nd.lock);
+	wake_up(&nd.i2c_wq);
 	if (!dev)
 		return;
 	if (len)
@@ -218,6 +240,77 @@ static void node_tick(struct timer_list *t)
 	node_step(NULL, 0);
 	mod_timer(&nd.tick, jiffies + msecs_to_jiffies(TICK_MS));
 }
+
+/* ---- the PON netdev pon0 (gpon_olt_pon.c): carrier while the node is ready, its optical module read there ---- */
+
+/* under nd.lock */
+static bool node_ready(void)
+{
+	return nd.dev && netif_running(nd.dev) && nd.link.state == GPON_OLT_NODE_READY;
+}
+
+static int node_pon_link_up(void *chip, unsigned int link)
+{
+	bool up;
+
+	spin_lock_bh(&nd.lock);
+	up = node_ready();
+	spin_unlock_bh(&nd.lock);
+	return up;
+}
+
+static const struct eth_stat node_pon_stats[] = {
+#define S(f) ETH_STAT(struct gpon_olt_node, f)
+	S(tx), S(replies), S(refused), S(timeouts), S(lost), S(stray), S(avc), S(queue_full), S(omci_tx), S(omci_rx),
+	S(onus_found), S(onus_up), S(onus_down),
+#undef S
+};
+
+static void node_pon_read_stats(void *chip, unsigned int link, u64 *data)
+{
+	spin_lock_bh(&nd.lock);
+	eth_stat_values(data, &nd.link, node_pon_stats, ARRAY_SIZE(node_pon_stats));
+	spin_unlock_bh(&nd.lock);
+}
+
+static int node_i2c_result(u8 *buf)
+{
+	int rc;
+
+	spin_lock_bh(&nd.lock);
+	rc = gpon_olt_node_i2c_result(&nd.link, buf);
+	spin_unlock_bh(&nd.lock);
+	return rc;
+}
+
+/* ethtool holds the RTNL: one read at a time */
+static int node_pon_module_read(void *chip, unsigned int link, u8 addr, u8 off, u8 *buf, unsigned int len)
+{
+	int rc;
+
+	BUILD_BUG_ON(GPON_OLT_PON_MODULE_CHUNK > GPON_OLT_NODE_I2C_MAX);
+	spin_lock_bh(&nd.lock);
+	rc = node_ready() ? gpon_olt_node_i2c_read(&nd.link, addr, off, len) : -ENOLINK;
+	spin_unlock_bh(&nd.lock);
+	if (rc)
+		return rc;
+	node_step(NULL, 0);	/* sent now, not at the next tick */
+	if (!wait_event_timeout(nd.i2c_wq, (rc = node_i2c_result(buf)) != -EINPROGRESS, msecs_to_jiffies(I2C_WAIT_MS)))
+		return -ETIMEDOUT;
+	return rc < 0 ? rc : 0;
+}
+
+static const struct gpon_olt_pon_chip node_pon = {
+	.link_up = node_pon_link_up, .stats = node_pon_stats, .n_stats = ARRAY_SIZE(node_pon_stats),
+	.read_stats = node_pon_read_stats, .module_read = node_pon_module_read,
+};
+
+static int node_pon_probe(struct faux_device *fdev)
+{
+	return gpon_olt_pon_register(&fdev->dev, &node_pon, NULL, 1);
+}
+
+static const struct faux_device_ops node_pon_ops = { .probe = node_pon_probe };
 
 static int node_event(struct notifier_block *nb, unsigned long event, void *ptr)
 {
@@ -311,6 +404,7 @@ int gpon_olt_node_net_start(const char *name, const struct gpon_olt_node_step *s
 
 	spin_lock_init(&nd.lock);
 	INIT_WORK(&nd.eng_work, node_eng_work);
+	init_waitqueue_head(&nd.i2c_wq);
 	timer_setup(&nd.tick, node_tick, 0);
 	err = register_netdevice_notifier(&node_nb);	/* replays NETDEV_REGISTER for a netdev already there */
 	if (err) {
@@ -323,6 +417,10 @@ int gpon_olt_node_net_start(const char *name, const struct gpon_olt_node_step *s
 		return -ENOMEM;
 	}
 	dev_add_pack(&node_pt);
+	if (IS_ENABLED(CONFIG_PON_VIRT_OLT))	/* the olt-vm variant: pon0 is the virtual PON MAC's */
+		pr_info("gpon_olt_node: pon0 left to the virtual OLT PON MAC\n");
+	else if (!faux_device_create("gpon_olt_node", NULL, &node_pon_ops))	/* its probe said why */
+		pr_err("gpon_olt_node: no PON netdev, the node link runs without it\n");
 	if (!nd.dev)
 		pr_warn("gpon_olt_node: no netdev %s yet: the node link waits for it\n", netdev);
 	mod_timer(&nd.tick, jiffies + msecs_to_jiffies(TICK_MS));

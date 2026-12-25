@@ -292,9 +292,6 @@ static const struct gpon_ind_tbl cg_ds_gem_tbl =
 #define CG_PUC_PUCCFG		(CG_PUC_BASE + 0x08c)	/* dft 0x84040001 */
 #define CG_PUC_VOQBUFLIMSEL0	(CG_PUC_BASE + 0x090)	/* 16 regs, stride 4 (0x090..0x0cc) */
 #define CG_PUC_VOQBUFLIMSEL_N	16
-#define CG_PUC_VOQBUFLIMIT_A	(CG_PUC_BASE + 0x0d0)
-#define CG_PUC_VOQBUFLIMIT_B	(CG_PUC_BASE + 0x0d4)
-#define CG_PUC_VOQBUFLIMIT_C	(CG_PUC_BASE + 0x0d8)
 #define CG_PUC_BPCNTL		(CG_PUC_BASE + 0x0e4)	/* bpen[0], dropen[4], bpth[30:16] */
 #define CG_PUC_VOQBPREMAP_ACCESS (CG_PUC_BASE + 0x0e8)	/* addr[7:0]=VoQ, rbw[30], go[31] */
 #define CG_PUC_VOQBPREMAP_DATA	(CG_PUC_BASE + 0x0ec)	/* tqmvoqid[7:0] */
@@ -309,6 +306,12 @@ static const struct gpon_ind_tbl cg_ds_gem_tbl =
 #define CG_PUC_VALID_VOQ0	(CG_PUC_BASE + 0x1bc)	/* valid_voqN = VALID_VOQ0 - (voq/32)*4 */
 #define CG_PUC_Q2PQSRCFG01	(CG_PUC_BASE + 0x230)	/* qm_rpt_lv0[15:0], lv1[31:16] */
 #define CG_PUC_Q2PQSRCFG23	(CG_PUC_BASE + 0x234)	/* qm_rpt_lv2[15:0], lv3[31:16] */
+#define CG_PUC_LIMIT_A_BP	(CG_PUC_BASE + 0x25c)	/* the three limit classes: per VoQ, then ... */
+#define CG_PUC_LIMIT_B_BP	(CG_PUC_BASE + 0x260)
+#define CG_PUC_LIMIT_C_BP	(CG_PUC_BASE + 0x264)
+#define CG_PUC_LIMIT_A_GLB	(CG_PUC_BASE + 0x268)	/* ... over the whole buffer */
+#define CG_PUC_LIMIT_B_GLB	(CG_PUC_BASE + 0x26c)
+#define CG_PUC_LIMIT_C_GLB	(CG_PUC_BASE + 0x270)
 #define CG_PUC_BMC_RX_PKT	(CG_PUC_BASE + 0x17c)	/* US frames received by the PUC */
 #define CG_PUC_BMC_RX_PKT_ENQ	(CG_PUC_BASE + 0x180)	/* US frames enqueued to a VoQ */
 #define CG_PUC_BMC_FORCE_DROP	(CG_PUC_BASE + 0x184)	/* US frames dropped (invalid VoQ) */
@@ -945,11 +948,13 @@ static void cg_puc_init(struct cortina_gpon *cg)
 	v |= BIT(30);
 	writel(v, pon + CG_PUC_PUCCFG);
 
-	/* VoQ buffer limits (GPON scfg VOQBUFLIMIT A/B/C) + per-VoQ limit-select
-	 * (below 8 queues use A, 8..16 use B, >16 use C; all 256 -> A) */
-	writel(0x7a0, pon + CG_PUC_VOQBUFLIMIT_A);
-	writel(0x3b0, pon + CG_PUC_VOQBUFLIMIT_B);
-	writel(0x200, pon + CG_PUC_VOQBUFLIMIT_C);
+	/* VoQ buffer limits, stock's live words; every VoQ selects class A */
+	writel(0x03160320, pon + CG_PUC_LIMIT_A_BP);
+	writel(0x01400170, pon + CG_PUC_LIMIT_B_BP);
+	writel(0x00280028, pon + CG_PUC_LIMIT_C_BP);
+	writel(0x07d0076c, pon + CG_PUC_LIMIT_A_GLB);
+	writel(0x0c000bd0, pon + CG_PUC_LIMIT_B_GLB);
+	writel(0, pon + CG_PUC_LIMIT_C_GLB);
 	for (q = 0; q < CG_PUC_VOQBUFLIMSEL_N; q++)
 		writel(0x55555555, pon + CG_PUC_VOQBUFLIMSEL0 + q * 4);
 

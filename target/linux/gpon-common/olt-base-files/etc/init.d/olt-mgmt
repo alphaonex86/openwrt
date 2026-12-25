@@ -1,0 +1,41 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-or-later
+# With a PON port in the management bridge (network lan), no ONU reaches the OLT itself: what enters by the PON for the
+# bridge is dropped and counted, from before the network comes up. Forwarded frames never pass this hook.
+START=19
+USE_PROCD=1
+
+pon_in_bridge() {	# <device section> <bridge>
+	local name ports
+	config_get name "$1" name
+	config_get ports "$1" ports
+	[ "$name" = "$2" ] || return 0
+	case " $ports" in *" pon"*) managed_in_band=1 ;; esac
+}
+
+rules() {
+	echo "table bridge olt"
+	echo "delete table bridge olt"
+	[ -z "$managed_in_band" ] || cat <<-EOF
+		table bridge olt {
+			chain in {
+				type filter hook input priority filter; policy accept;
+				iifname "pon*" counter drop
+			}
+		}
+	EOF
+}
+
+start_service() {
+	local managed_in_band lan err
+	config_load network
+	config_get lan lan device
+	config_foreach pon_in_bridge device "${lan%%.*}"
+	err=$(rules | nft -f - 2>&1) && return 0
+	logger -t olt-mgmt -p daemon.err "the ONUs' frames to the OLT are not refused: $err"
+	return 1
+}
+
+service_triggers() {
+	procd_add_reload_trigger network
+}

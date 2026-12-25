@@ -50,6 +50,12 @@ unsigned int cortina_ni_ring_free_desc(unsigned int wptr,
 				       unsigned int finished,
 				       unsigned int size);
 
+/* Identical redefinition of cortina-ni-regs.h (as above): one bit per slot in a u32. */
+#define CA_NI_PON_TX_SLOTS		32
+
+/* First free slot of the @busy bitmap, CA_NI_PON_TX_SLOTS when all are taken. */
+unsigned int cortina_ni_pon_tx_free_slot(u32 busy);
+
 /* DMA-LSO VP->source-lspid map value for map entry @vp (stock
  * rtk_ni_init_tx_dma_lso): VP 1..11 source from CPU logical port 0x10+n,
  * every other entry from CPU port 0x10. */

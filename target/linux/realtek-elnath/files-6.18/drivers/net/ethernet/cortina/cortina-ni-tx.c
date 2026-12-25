@@ -975,7 +975,7 @@ static int cortina_ni_pon_tx_rcu(const u8 *pdu, unsigned int len)
 	/* Reclaim UNCONDITIONALLY here: the scratch ...
 	 * dev/MEASURED-cortina-ni-tx.c.md sec 18. */
 	cortina_ni_tx_reclaim_q(ni, q);
-	slot = ffz(tx->pon_busy);		/* >= SLOTS when all busy */
+	slot = cortina_ni_pon_tx_free_slot(tx->pon_busy);
 	if (cortina_ni_txq_free_desc(q) <= CA_NI_TX_RESERVE_DESC + 2 ||
 	    slot >= CA_NI_PON_TX_SLOTS) {
 		tx->pon_fail++;
@@ -1077,7 +1077,7 @@ static netdev_tx_t cortina_ni_pon_data_tx_rcu(struct sk_buff *skb,
 	spin_lock(&q->lock);
 
 	cortina_ni_tx_reclaim_q(ni, q);	/* scratch << ring: reclaim every send */
-	slot = ffz(tx->pon_busy);
+	slot = cortina_ni_pon_tx_free_slot(tx->pon_busy);
 	if (cortina_ni_txq_free_desc(q) <= CA_NI_TX_RESERVE_DESC + 2 ||
 	    slot >= CA_NI_PON_TX_SLOTS) {
 		tx->pon_fail++;

@@ -93,6 +93,13 @@ unsigned int cortina_ni_ring_free_desc(unsigned int wptr,
 	return finished - wptr - 1;
 }
 
+/* No ffz(): the RV32 packet-engine firmware builds this file too. A full word is
+ * tested first: ctz(0) is undefined and gcc then drops the caller's bound check. */
+unsigned int cortina_ni_pon_tx_free_slot(u32 busy)
+{
+	return ~busy ? __builtin_ctz(~busy) : CA_NI_PON_TX_SLOTS;
+}
+
 /* AAL_LPORT_CPU_0: token-identical to the still-live cortina-ni-regs.h
  * spelling (cortina-ni-flowoffload.c uses it too). */
 #define CA_DMA_LSO_LSPID_CPU0		0x10

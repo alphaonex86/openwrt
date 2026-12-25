@@ -287,6 +287,17 @@ static void cortina_ni_rx_irq_set(struct cortina_ni *ni, bool enable)
 	       ni_base(ni) + CA_NI_QM_EPP64_INT_EN0);
 }
 
+/* ★★ Set the STOCK CPU-EPP interrupt-enables now ...
+ * dev/MEASURED-cortina-ni-rx.c.md sec 185. With stock's DT state, all ports off until open (ca_ni_init_l3qm). */
+static void cortina_ni_rx_irq_init(struct cortina_ni *ni)
+{
+	writel(ni->ne_stock ? CA_NI_QM_EPP64_INT_EN0_MASKED : CA_NI_QM_EPP64_INT_EN0_STOCK,
+	       ni_base(ni) + CA_NI_QM_EPP64_INT_EN0);
+	writel(0, ni_base(ni) + CA_NI_QM_EPP64_INT_EN1);
+	if (!ni->ne_stock)
+		writel(CA_NI_QM_EPP64_INT_EN2_STOCK, ni_base(ni) + CA_NI_QM_EPP64_INT_EN2);
+}
+
 static irqreturn_t cortina_ni_rx_isr(int irq, void *dev_id)
 {
 	struct cortina_ni_rx_irqctx *ctx = dev_id;
@@ -3489,7 +3500,7 @@ static int cortina_ni_rx_eq_init(struct cortina_ni *ni)
 
 	/* ★★★ (3a) The DEEP-QUEUE pool, EQ12, hardware-managed - only ...
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 105. */
-	if (cpu_pool_push) {
+	if (cpu_pool_push && !eq_map) {
 		cortina_ni_rx_eq_cfg_pool(ni, CA_NI_RX_EQ12_ID,
 					  (CA_NI_RX_DQ_POOL_PHYS &
 					   CA_NI_QM_CFG0_PHY_ADDR_START) |
@@ -3498,9 +3509,8 @@ static int cortina_ni_rx_eq_init(struct cortina_ni *ni)
 					  CA_NI_RX_EQ12_TOTAL_BUF,
 					  CA_NI_RX_DQ_CFG2);
 			/* eqp1 never EQ6: the deep queue cannot use a pushed buffer (dev/MEASURED-cortina-ni-rx.c.md sec 106) */
-		if (!eq_map)
-			writel(CA_NI_RX_DQ_PROFILE_VAL,
-			       ni_base(ni) + CA_NI_QM_EQ_PROFILE(CA_NI_RX_DQ_PROFILE_SEL));
+		writel(CA_NI_RX_DQ_PROFILE_VAL,
+		       ni_base(ni) + CA_NI_QM_EQ_PROFILE(CA_NI_RX_DQ_PROFILE_SEL));
 		dev_info(ni->dev,
 			 "RX: deep-queue pool EQ%u hardware-managed @0x%08x (%u bufs, bid 0x%x, cfg2=0x%08x) -> EQ_PROFILE(%u)=0x%02x\n",
 			 CA_NI_RX_EQ12_ID, (u32)CA_NI_RX_DQ_POOL_PHYS,
@@ -3510,7 +3520,7 @@ static int cortina_ni_rx_eq_init(struct cortina_ni *ni)
 			 (u32)CA_NI_RX_DQ_PROFILE_VAL);
 	}
 
-	/* (3b) a SoC whose stock profile / dest-port / pkt-buf layout is a DT table (rtl8277c: 8 profiles, 3-bit select) */
+	/* (3b) a SoC whose deep-queue pools, profiles, dest ports and pkt-buf layout are a DT table (rtl8277c) */
 	if (eq_map) {
 		ret = eth_reg_runs_dt(ni->dev, ni_base(ni), ni->winsz[CA_NI_WIN_NI], ni->dev->of_node, "cortina,qm-eq-map");
 		if (ret < 0)
@@ -3854,13 +3864,7 @@ static void cortina_ni_rx_epp_init(struct cortina_ni *ni)
 	u32 wptr;
 	unsigned int i;
 
-	/* ★★ Set the STOCK CPU-EPP interrupt-enables now ...
-	 * dev/MEASURED-cortina-ni-rx.c.md sec 185. */
-	if (!ni->ne_stock) {
-		writel(CA_NI_QM_EPP64_INT_EN0_STOCK, ni_base(ni) + CA_NI_QM_EPP64_INT_EN0);
-		writel(0, ni_base(ni) + CA_NI_QM_EPP64_INT_EN1);
-		writel(CA_NI_QM_EPP64_INT_EN2_STOCK, ni_base(ni) + CA_NI_QM_EPP64_INT_EN2);
-	}
+	cortina_ni_rx_irq_init(ni);
 
 	/* ★★ The 0x6a3c bit2 cmd_mode/GO set is MOVED to AFTER the ...
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 118. */

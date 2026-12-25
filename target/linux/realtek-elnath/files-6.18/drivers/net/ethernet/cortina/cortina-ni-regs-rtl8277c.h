@@ -131,6 +131,9 @@
 #define CA_NI_QM_EQM_INACTIVE_BID_EQ4	0x6338	/* stock get_inactive_bid_cntr(4): the CPU pool0 counter */
 #undef CA_NI_QM_PHY_PORT_STS
 #define CA_NI_QM_PHY_PORT_STS	0x6850
+/* one enable byte per CPU port (stock aal_l3qm_enable_cpu_epp_interrupt); this driver drains port 0 only */
+#undef CA_NI_QM_EPP64_INT_EN0_STOCK
+#define CA_NI_QM_EPP64_INT_EN0_STOCK	0x000000FFu
 #undef CA_NI_QM_ES_CTRL2
 #define CA_NI_QM_ES_CTRL2	0x6968
 #undef CA_NI_QM_ES_CTRL2_REAL
@@ -345,9 +348,9 @@
 #undef CA_NI_STOCK_TABLES_ELNATH
 #define CA_NI_STOCK_TABLES_ELNATH	0
 
-/* stock G01 writes these five EQM words after the EQ CFG, before the commit (its trace, names unknown) */
+/* EQ14, the deep queue's shared overflow: 10589 x 2048B from 0x09240000 to the last BID, the real unit's words */
 #undef CA_NI_QM_EQM_TAIL_WORDS
-#define CA_NI_QM_EQM_TAIL_WORDS	{ 0x6300, 0x09240001 }, { 0x6304, 0x295d16a3 }, { 0x6308, 0x00000005 }, \
+#define CA_NI_QM_EQM_TAIL_WORDS	{ 0x6300, 0x09240001 }, { 0x6304, 0x295d16a3 }, { 0x6308, 0x0000ff05 }, \
 	{ 0x630c, 0x00000010 }, { 0x6310, 0x00000000 }
 
 /* NI port 6 XFI: the QX window (reg 14), GLB 0x98 bit31, the MAC (ca-ne aal_sds_mode_set: XFI 10G, fiber 1G) */
@@ -406,7 +409,7 @@
 #define  CA_XFI_PCS_RUN_1G	BIT(28)
 
 /* QM pools at stock's EQ ids (init_empty_buffer): CPU port n -> profile 4+n -> EQ4+n, deep queue -> EQ0/EQ1;
- * profiles, dest ports and EQ1 are the DT table cortina,qm-eq-map */
+ * profiles, dest ports, EQ0 and EQ1 are the DT table cortina,qm-eq-map */
 #undef CA_NI_RX_EQ_ID
 #define CA_NI_RX_EQ_ID		4
 #undef CA_NI_RX_EQ_ID2
@@ -416,13 +419,21 @@
 #define CA_NI_RX_PUSH_PORT(eqid)	((u32)(eqid) - CA_NI_RX_EQ_ID)
 #undef CA_NI_RX_PUSH_PORTS
 #define CA_NI_RX_PUSH_PORTS	2
-/* right after pool 0: the Elnath 0x17dc lies inside this SoC's EQ14 (0x16a3 + 0x295d, CA_NI_QM_EQM_TAIL_WORDS) */
+/* stock's BIDs for EQ4/EQ5: 0x1100 and up belong to EQ0, EQ1 and EQ14 */
+#undef CA_NI_RX_EQ_BID_START
+#define CA_NI_RX_EQ_BID_START	0x0
 #undef CA_NI_RX_EQ2_BID_START
-#define CA_NI_RX_EQ2_BID_START	0x1400
+#define CA_NI_RX_EQ2_BID_START	0x300
+/* the page after EQ14's last buffer: 0x09400000 lies inside EQ14 on this SoC */
+#undef CA_NI_RX_CPU_POOL_PHYS
+#define CA_NI_RX_CPU_POOL_PHYS	0x0a6ef000u
 #undef CA_NI_RX_EQ12_ID
 #define CA_NI_RX_EQ12_ID	0
+/* the deep queue's buffers are in the capsram and in EQ14: none in the CPU's DRAM mapping */
 #undef CA_NI_RX_EQ12_TOTAL_BUF
-#define CA_NI_RX_EQ12_TOTAL_BUF	128	/* EQ0; EQ1 takes the other half of the deep-queue region */
+#define CA_NI_RX_EQ12_TOTAL_BUF	0
+#undef CA_NI_RX_DQ_DRAM_SIZE
+#define CA_NI_RX_DQ_DRAM_SIZE	0u
 #undef CA_NI_QM_CFG2_2K_IDX
 #define CA_NI_QM_CFG2_2K_IDX	5	/* get_buffer_size_index: 0x80 -> 1 .. 0x800 -> 5 */
 

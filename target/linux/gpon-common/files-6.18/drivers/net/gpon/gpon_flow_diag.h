@@ -44,14 +44,18 @@ enum gpon_flow_refusal {
  * lives here, beside the function that READS it, because the two are ONE
  * convention and splitting them is how a sign rule drifts. */
 #define GPON_FLOW_DECLINED	1
+/* ...and this one refuses an IPv4 flow without NAT that it cannot route. */
+#define GPON_FLOW_NO_ROUTED_V4	2
 
 /* Which cause an install() return carries.  PURE, and it is the ONE place that
  * decision lives: `install()` returns 0 installed, a POSITIVE value for a
- * by-design decline, and a negative errno for a real refusal.  ⚠ THE ERRNO
+ * by-design decline or a routed IPv4 flow it cannot carry, and a negative errno for a real refusal.  ⚠ THE ERRNO
  * CANNOT CARRY IT -- Luna answers -EOPNOTSUPP both for the reply leg and for
  * every genuine refusal, so a core that read the errno would have to guess. */
 static inline enum gpon_flow_refusal gpon_flow_install_cause(int err)
 {
+	if (err == GPON_FLOW_NO_ROUTED_V4)
+		return GPON_FLOW_REF_ROUTED_V4;
 	return err > 0 ? GPON_FLOW_REF_BY_DESIGN : GPON_FLOW_REF_ENGINE;
 }
 

@@ -38,6 +38,7 @@
 #include "cortina-ni.h"
 #include "cortina-l3fe.h"
 #include "cortina-l3fe-regs.h"	/* the L3FE registers more than one file needs */
+#include "cortina-l3fe-tunnel.h"
 
 /* L3FE main-hash ("HS") engine registers, offsets from the NE ...
  * dev/MEASURED-cortina-ni-flowoffload.c.md sec 132. */
@@ -574,6 +575,7 @@ struct cn_flow_priv {
 	struct cn_aft_ref	aft;		/* the hardware WAN VLAN edit this
 						 * flow uses, if any */
 	u16			mib;		/* TE_PM pol_id + 1, 0 = none */
+	u8			tun;		/* 4in6 tunnel slot + 1, 0 = native */
 	u32			mib_packets;	/* counter at the last read */
 	u64			mib_bytes;
 };
@@ -982,6 +984,7 @@ EXPORT_SYMBOL_GPL(cortina_ni_gpon_data_path_set);
  * MAC - the ONU's WAN MAC - so they share one an_sel; the only difference is
  * whether the PPPoE ADD is armed. */
 #define CN_L3E_WAN_AN_SEL		CN_L3E_IPOE_AN_SEL
+static_assert(CN_TUN_AN_SEL == CN_L3E_WAN_AN_SEL);
 #define CN_L3E_MACDA_GW_IDX		0
 
 /* DS (WAN->LAN) egress SMAC: the mirror of the US entry ...
@@ -2094,6 +2097,19 @@ static int cn_flow_counters(void *sh, u32 idx, void *priv, u64 *bytes,
 	return 0;
 }
 
+/* The tunnel is an L3 interface of its own: the leg that leaves by it gets the outer header (an inner packet over
+ * the tunnel MTU goes to the CPU), the leg that came in by it was already popped. */
+static void cn_l3e_set_tunnel(struct cn_l3e_act *act, int slot, bool ds_leg)
+{
+	if (ds_leg) {
+		act->igr_l3_if_idx = CN_TUN_FLOW_IF(slot);
+		return;
+	}
+	act->egr_l3_if_idx = CN_TUN_FLOW_IF(slot);
+	act->ip_mtu_enc_vld = 1;
+	act->ip_mtu_enc = slot;
+}
+
 /* The ENGINE half of a TC flow install. The LIFECYCLE half -- ...
  * dev/MEASURED-cortina-ni-flowoffload.c.md sec 78. */
 static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
@@ -2403,6 +2419,8 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 		       (ds_leg && READ_ONCE(cn_l3e->data_pppoe_session));
 	entry->probe = ds_leg ? hw_ds_probe : 0;
 
+	if (entry->tun)
+		cn_l3e_set_tunnel(&act, entry->tun - 1, ds_leg);
 	cn_flow_mib_assign(cn_l3e, entry, &act);
 	err = cn_l3e_flow_add(cn_l3e, &key, &act, profile, CN_L3E_WAN_MASK_ID,
 			      &entry->hash_idx, &entry->crc16);
@@ -2497,6 +2515,65 @@ free:
 	return err;
 }
 
+/* A flow of a 4in6 tunnel is the flow of the WAN under it, plus the tunnel slot. */
+static int cn_flow_install_any(void *sh, const struct gpon_flow_key *k, const struct gpon_flow_act *a,
+			       const struct gpon_flow_ctx *ctx, void *priv, u32 *idx_out)
+{
+	struct net_device *wan = ctx->ds_leg ? ctx->idev : ctx->odev;
+	struct cn_flow_priv *entry = priv;
+	struct gpon_flow_ctx outer = *ctx;
+	struct gpon_flow_act act = *a;
+	struct flow_tunnel_path path = {};
+	int vid, slot, err;
+
+	if (!flow_tunnel_is_ip6tnl(wan)) {
+		if (a->routed && k->ip_ver != 6) {
+			cn_flow_refused_last_line = __LINE__;
+			cn_rep_dbg("refuse: routed IPv4 outside a tunnel (keeps SW path)\n");
+			return GPON_FLOW_NO_ROUTED_V4;
+		}
+		return cn_flow_install(sh, k, a, ctx, priv, idx_out);
+	}
+	if (k->ip_ver == 6 || !cn_l3e || !cn_l3e_install_ok) {
+		cn_flow_refused_last_line = __LINE__;
+		cn_rep_dbg("refuse: tunnel %s - %s (keeps SW path)\n", netdev_name(wan),
+			   k->ip_ver == 6 ? "IPv6 inside it" : "the engine is not ready");
+		return -EOPNOTSUPP;
+	}
+	err = flow_tunnel_resolve(wan, &path);
+	if (err) {
+		cn_flow_refused_last_line = __LINE__;
+		cn_rep_dbg("refuse: tunnel %s has no path the engine can carry (%d)\n", netdev_name(wan), err);
+		return -EOPNOTSUPP;
+	}
+	vid = cn_dev_is_lan_side(path.outer) ? -EOPNOTSUPP : cn_aft_wan_vid(path.outer);
+	if (vid < 0) {
+		err = vid;
+		cn_flow_refused_last_line = __LINE__;
+		cn_rep_dbg("refuse: tunnel %s - its outer device %s is a LAN port or its VLAN is unknown (%d)\n",
+			   netdev_name(wan), netdev_name(path.outer), err);
+		goto put_path;
+	}
+	path.vid = vid;
+	slot = flow_tunnel_get(&cn_tunnels, cn_l3e->ne_base, &path);
+	if (slot < 0) {
+		err = slot;
+		cn_flow_refused_last_line = __LINE__;
+		cn_rep_dbg("refuse: tunnel %s got no hardware slot (%d)\n", netdev_name(wan), err);
+		goto put_path;
+	}
+	entry->tun = slot + 1;
+	flow_tunnel_to_outer(&path, &outer, &act);
+	err = cn_flow_install(sh, k, &act, &outer, priv, idx_out);
+	if (err) {
+		flow_tunnel_put(&cn_tunnels, cn_l3e->ne_base, slot);
+		entry->tun = 0;
+	}
+put_path:
+	flow_tunnel_path_put(&path);
+	return err;
+}
+
 /* Tear this flow out of the hardware. The core has already ...
  * dev/MEASURED-cortina-ni-flowoffload.c.md sec 98. */
 static int cn_flow_remove(void *sh, u32 idx, void *priv)
@@ -2516,6 +2593,8 @@ static int cn_flow_remove(void *sh, u32 idx, void *priv)
 	if (entry->ds)
 		atomic_dec(&cn_ds_installed);
 	cn_pppoe_entry_gone(entry, true);
+	if (entry->tun)
+		flow_tunnel_put(&cn_tunnels, cn_l3e->ne_base, entry->tun - 1);
 	atomic_dec(&cn_flow_installed);
 	pr_debug("cn_flow_remove: removed idx=%u (flows=%d ds=%d)\n",
 		 idx, atomic_read(&cn_flow_installed),
@@ -2558,13 +2637,14 @@ static void cn_flow_note_vlan_action(void *sh, bool ds_leg, u16 vid)
 
 static const struct gpon_flow_ops cn_flow_ops = {
 	.is_lan_side		= cn_flow_is_lan_side,
-	.install		= cn_flow_install,
+	.install		= cn_flow_install_any,
 	.remove			= cn_flow_remove,
 	.stats			= cn_flow_stats_op,
 	.counters		= cn_flow_counters,
 	.note_vlan_action	= cn_flow_note_vlan_action,
 	.wan_vlan		= true,
 	.ipv6			= true,
+	.ipv4_routed		= true,	/* DS-Lite: the NAT is at the far end */
 	.priv_size		= sizeof(struct cn_flow_priv),
 };
 
@@ -3284,6 +3364,7 @@ int cortina_ni_l3fe_debug_show(struct seq_file *m, void *v)
 		   hw_ds_offload, cn_ds_armed, atomic_read(&cn_ds_installed),
 		   atomic_read(&cn_ds_last_ldpid), CN_L3E_LAN_L3IF_IDX,
 		   hw_ds_lan_ldpid, hw_ds_probe);
+	flow_tunnel_show(m, &cn_tunnels);
 	/* ★ PER-STAGE LEDGER - the whole point of this block is that ...
 	 * dev/MEASURED-cortina-ni-flowoffload.c.md sec 115. */
 	seq_printf(m,

@@ -13,6 +13,6 @@ cortina_ni-$(CONFIG_CORTINA_NI_XFI) += cortina-ni-xfi.o
 cortina_ni-$(CONFIG_CORTINA_NI_RTL8277C) += cortina-ni-te.o cortina-ni-l2flow.o
 # L3FE main-hash flow engine (nf_flow_table HW offload backend)
 cortina_ni-$(CONFIG_CORTINA_NI_FLOWOFFLOAD) += cortina-ni-flowoffload.o \
-	cortina-l3fe.o cortina-l3fe-aging.o
+	cortina-l3fe.o cortina-l3fe-aging.o cortina-l3fe-tunnel.o
 obj-$(CONFIG_CORTINA_GPON) += cortina_gpon.o
 cortina_gpon-y := cortina-gpon.o cortina-gpon-bosa.o

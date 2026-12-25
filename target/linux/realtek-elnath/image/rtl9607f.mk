@@ -110,6 +110,7 @@ define Device/realtek_rtl9607f_x400axf
 	kmod-rtw89-elnath hostapd-basic-mbedtls wifi-scripts wireless-regdb iw \
 	ppp ppp-mod-pppoe kmod-ppp kmod-pppox kmod-pppoe \
 	miniupnpd-nftables \
+	ds-lite \
 	odhcpd-ipv6only \
 	cortina-pe-fw
 endef

@@ -58,7 +58,8 @@ struct gpon_flow_ops {
 	 * declined BY DESIGN -- this leg needs no flow of its own, which is
 	 * not a failure and may not be tallied as one.  ⚠ THE ERRNO CANNOT
 	 * CARRY THAT DISTINCTION: Luna returns -EOPNOTSUPP both for the reply
-	 * leg and for every real refusal, so the core would have to guess. */
+	 * leg and for every real refusal, so the core would have to guess.
+	 * GPON_FLOW_NO_ROUTED_V4: @ipv4_routed holds for some flows, not this one. */
 	int (*install)(void *sh, const struct gpon_flow_key *key,
 		       const struct gpon_flow_act *act,
 		       const struct gpon_flow_ctx *ctx, void *priv,

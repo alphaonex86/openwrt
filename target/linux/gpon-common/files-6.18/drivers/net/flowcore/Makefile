@@ -8,7 +8,7 @@ ccflags-y += -I$(srctree)/drivers/net/gpon
 obj-$(CONFIG_CORTINA_GPON) += cortina_gpon_logic.o
 obj-$(CONFIG_CORTINA_NI) += cortina_ni_rx_logic.o cortina_ni_tx_logic.o
 obj-$(CONFIG_CORTINA_NI_FLOWOFFLOAD) += cortina_ni_flowoffload_logic.o \
-	cortina_l3fe_logic.o
+	cortina_l3fe_logic.o cortina_l3fe_tunnel_logic.o flow_tunnel.o
 # the RTL8277C socket flower offload (CRC, way-pick); FLOWOFFLOAD excludes that SoC
 obj-$(CONFIG_CORTINA_NI_RTL8277C) += cortina_ni_flowoffload_logic.o
 obj-$(CONFIG_LUNA_GPON) += luna_gpon_logic.o

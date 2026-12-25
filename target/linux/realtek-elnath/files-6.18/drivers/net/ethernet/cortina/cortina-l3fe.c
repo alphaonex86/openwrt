@@ -17,6 +17,7 @@
 #include "cortina-l3fe.h"
 #include "cortina_ni_rx_logic.h"	/* the shared FDB key pack + action word */
 #include "cortina-l3fe-regs.h"	/* the L3FE registers more than one file needs */
+#include "cortina-l3fe-tunnel.h"	/* the classifier rows its tunnels own */
 
 /* ------------------------------------------------------------------ *
  *  L3FE HS register map, NE-relative (NI window phys 0xf4300000).      *
@@ -99,8 +100,6 @@
  * dev/MEASURED-cortina-l3fe.c.md sec 6. */
 #define L3FE_AGING_GRAN_SLOW		0x08000000u
 
-#define L3FE_GO				BIT(31)
-#define L3FE_WRITE			BIT(30)
 #define L3FE_MASK_UPPER128		BIT(6)
 /* L2FE FDB engine (direct regs, NE window; same protocol as ...
  * dev/MEASURED-cortina-l3fe.c.md sec 7. */
@@ -150,9 +149,12 @@
  * partition; sub-slot 0. */
 #define L3FE_CLS_KEY_ROW_WAN		3
 #define L3FE_CLS_KEY_ROW_LAN		67
-/* The pri-8 WAN non-IP control trap (PPPoE LCP/IPCP/PAP/CHAP etc) - next
- * free row of the WAN partition. */
-#define L3FE_CLS_KEY_ROW_WAN_CTL	4
+/* The pri-8 WAN non-IP control trap (PPPoE LCP/IPCP/PAP/CHAP etc) - the row
+ * after the tunnels' in the WAN partition. */
+#define L3FE_CLS_KEY_ROW_WAN_CTL	12
+static_assert(L3FE_CLS_KEY_ROW_WAN < CN_TUN_CLS_ROW(0) &&
+	      L3FE_CLS_KEY_ROW_WAN_CTL >= CN_TUN_CLS_ROW(CN_TUN_SLOTS),
+	      "a tunnel's decap rows overlap the routed or control-trap row");
 #define L3FE_CLS_FIB_IDX(key_row)	((key_row) << 2)
 
 /* Stock-armed register values, live-captured 2026-07-18 ...

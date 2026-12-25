@@ -101,6 +101,8 @@
  * vendor sequence does.  Two waits, two costs, one decider.  Unifying the
  * TIMING is a separate change and needs a measurement nobody has yet.
  */
+#define L3FE_GO				BIT(31)	/* request, and busy while set */
+#define L3FE_WRITE			BIT(30)
 #define L3FE_ACCESS_TRIES	1000	/* == the vendor's TABLE_TRY_TIMEOUT */
 
 static inline u32 l3fe_hwio_rd(void *ctx, u32 off)

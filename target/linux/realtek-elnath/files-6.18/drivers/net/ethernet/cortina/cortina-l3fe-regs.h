@@ -63,6 +63,8 @@
 /* ---- hash engine: the mask table ---------------------------------------- */
 /* idx | bit30 wr | bit31 GO | bit6 selects the upper-128 beat */
 #define L3FE_HS_MASK_ACCESS		0x3910
+#define L3FE_HS_MASK_DATA(n)		(0x3920 - (n) * 4)	/* word 0 highest */
+#define L3FE_MASK_UPPER128		BIT(6)
 
 /* ---- hash engine: aging ------------------------------------------------- */
 /* timer[29:0] = age_time_s * core_clk / 0x2000; 0 = HW auto-countdown OFF */
@@ -156,6 +158,28 @@ static inline int l3fe_access_go(void __iomem *ne, u32 off, u32 val, u32 busy)
 			     l3fe_access_pause);
 
 	return rc < 0 ? rc : 0;
+}
+
+/* Mask-table entry write (64 x 256-bit, two 128-bit beats, ...
+ * dev/MEASURED-cortina-l3fe.h.md sec 10. */
+static inline int cortina_l3fe_mask_write(void __iomem *ne, u32 idx, const u32 lo[4], const u32 hi[4])
+{
+	int i, ret;
+
+	/* lower 128 bits: data words then the GO|W commit */
+	for (i = 0; i < 4; i++)
+		writel(lo[i], ne + L3FE_HS_MASK_DATA(i));
+	writel(L3FE_GO | L3FE_WRITE | (idx & 0x3f), ne + L3FE_HS_MASK_ACCESS);
+	ret = l3fe_access_wait(ne, L3FE_HS_MASK_ACCESS, L3FE_GO);
+	if (ret)
+		return ret;
+
+	/* upper 128 bits: second beat with bit6 */
+	for (i = 0; i < 4; i++)
+		writel(hi[i], ne + L3FE_HS_MASK_DATA(i));
+	writel(L3FE_GO | L3FE_WRITE | L3FE_MASK_UPPER128 | (idx & 0x3f),
+	       ne + L3FE_HS_MASK_ACCESS);
+	return l3fe_access_wait(ne, L3FE_HS_MASK_ACCESS, L3FE_GO);
 }
 
 #endif /* _CORTINA_L3FE_REGS_H */

@@ -2,6 +2,8 @@
 /* TIER: FAMILY */
 /* The Cortina NE main hash as the hardware of eth_flower_l2.h (RTL8277C sockets): a bridged MAC pair is one entry of
  * the L2 tuple (mask 1 of the stock hash state the DT applies) per IP version, which the NE forwards without the CPU.
+ * Unicast IP frames take hash profile 0, whose one tuple is mask slot 0, so the L2 mask goes there: stock's 5-tuple
+ * mask is never used by ours. MEASURED (G01 unit, 2026-12-24): a profile's pointer to slot 1 never matched.
  * Key layout, CRC and the bridged action: dev/virt/cortina_l3fe_hash.h (the VM's model of the same engine). Untagged
  * frames with TOS 0 only; anything else stays on the software path. */
 #include <linux/bitrev.h>
@@ -15,11 +17,12 @@
 #include "eth_flower_l2.h"
 
 #define L2F_ENTRIES		65536
-#define L2F_WAYS		16		/* stock's bucket: crc16 & 0xfff0 */
+#define L2F_GEOMETRY		0x1d		/* L3FE_HS_HASH_INI [4:0]: 64K entries, CN_L3E_HASH_WAYS a bucket */
+#define L2F_MASK_SLOT		0
 #define L2F_ACTION_BYTES	32
 #define L2F_AGE_WRITE		BIT(30)
 #define L2F_AGE_GO		BIT(31)
-#define L2F_AGE_LIVE		1		/* stock's value for a live flow; above it = hit since (owed on the unit) */
+#define L2F_AGE_LIVE		1		/* stock's value for a live flow; a hit raises it (6 read on the unit) */
 #define L2F_CACHE_INVALIDATE	BIT(30)
 
 /* key bit positions of the L2 tuple (cortina_l3fe_hash.h); the TOS [397:390] stays 0 */
@@ -68,7 +71,7 @@ static int l2f_cache_invalidate(struct l2f *t, u32 idx, u16 crc16)
 {
 	int ret;
 
-	writel((u32)crc16 << 5 | (idx & (L2F_WAYS - 1)) | L2F_CACHE_INVALIDATE, t->ne + L3FE_HS_CACHE_CTRL);
+	writel((u32)crc16 << 5 | (idx & (CN_L3E_HASH_WAYS - 1)) | L2F_CACHE_INVALIDATE, t->ne + L3FE_HS_CACHE_CTRL);
 	ret = l3fe_access_wait(t->ne, L3FE_HS_CACHE_CTRL_REQ, BIT(0));
 	if (!ret)
 		ret = l3fe_access_go(t->ne, L3FE_HS_CACHE_CTRL_REQ, readl(t->ne + L3FE_HS_CACHE_CTRL_REQ) | 1, BIT(0));
@@ -122,7 +125,7 @@ static int l2f_add(void *hw, unsigned int in, unsigned int out, const u8 *da, co
 
 	l2f_key_crc(in, da, sa, ethertype, &crc16, &crc32);
 	word = (__force u32)cpu_to_le32(crc32);	/* the engine reads the table little-endian */
-	ret = cn_hs_way_pick_n(t->main, crc16, word, L2F_WAYS, &idx);
+	ret = cn_hs_way_pick(t->main, crc16, word, &idx);
 	if (ret)
 		return ret;
 	a = (__le32 *)(t->action + (size_t)idx * L2F_ACTION_BYTES);
@@ -178,6 +181,8 @@ int cortina_ni_l2flow_probe(struct cortina_ni *ni)
 {
 	void __iomem *ne = ni->win[CA_NI_WIN_NI];
 	u32 main = readl(ne + L3FE_HS_BA_MH0), action = readl(ne + L3FE_HS_BA_MA0);
+	static const u32 l2_lo[4] = { 0xffffffff, 0x027fffff, 0x1f403000, 0xc0f017e1 };	/* stock's mask 1 */
+	static const u32 l2_hi[4] = { 0xffff807f, 0xffffffff, 0xfeffffff, 0xffffffff };
 	struct resource res;
 	struct l2f *t;
 	int ret;
@@ -189,6 +194,9 @@ int cortina_ni_l2flow_probe(struct cortina_ni *ni)
 	    action + L2F_ENTRIES * L2F_ACTION_BYTES > lower_32_bits(res.start) + resource_size(&res))
 		return dev_err_probe(ni->dev, -EINVAL, "l2flow: main hash at 0x%x/0x%x outside the NE DDR window %pR\n",
 				     main, action, &res);
+	if ((readl(ne + L3FE_HS_HASH_INI) & 0x1f) != L2F_GEOMETRY)
+		return dev_err_probe(ni->dev, -EINVAL, "l2flow: main hash geometry 0x%x, expected 0x%x in [4:0]\n",
+				     readl(ne + L3FE_HS_HASH_INI), L2F_GEOMETRY);
 	t = devm_kzalloc(ni->dev, sizeof(*t), GFP_KERNEL);
 	if (!t)
 		return -ENOMEM;
@@ -202,6 +210,9 @@ int cortina_ni_l2flow_probe(struct cortina_ni *ni)
 	memset(t->main, 0, L2F_ENTRIES * 4);
 	memset(t->action, 0, L2F_ENTRIES * L2F_ACTION_BYTES);
 	wmb();
+	ret = cortina_l3fe_mask_write(ne, L2F_MASK_SLOT, l2_lo, l2_hi);
+	if (ret)
+		return dev_err_probe(ni->dev, ret, "l2flow: hash mask not written\n");
 	eth_l2_offload_init(&t->off, &l2f_ops, t, &ni->ports);
 	ret = devm_add_action_or_reset(ni->dev, l2f_release, &t->off);
 	if (ret)

@@ -26,7 +26,6 @@
 #define L3FE_HS_BA_MA1			0x3840	/* action FIB base, phys[39:32] */
 #define L3FE_HS_DEFAULT_ACTION(i)	(0x3860 + (i) * 4) /* internal default/miss actions (def_reg=1) */
 #define L3FE_HS_CACHE_MISC		0x38c4	/* cache replacement policy */
-#define L3FE_HS_MASK_DATA(n)		(0x3920 - (n) * 4) /* MASK0..3 = 0x3920,191c,1918,1914 */
 #define L3FE_HS_CHK_FAIL_CTRL		0x3940	/* double-check-fail -> punt */
 #define L3FE_HS_RSV0			0x3944	/* HW patch: bit31 crc_offload + bit0 */
 #define L3FE_HS_RSV1			0x3948	/* HW patch: bit0 */
@@ -100,7 +99,6 @@
  * dev/MEASURED-cortina-l3fe.c.md sec 6. */
 #define L3FE_AGING_GRAN_SLOW		0x08000000u
 
-#define L3FE_MASK_UPPER128		BIT(6)
 /* L2FE FDB engine (direct regs, NE window; same protocol as ...
  * dev/MEASURED-cortina-l3fe.c.md sec 7. */
 #define L3FE_FDB_CMD_RETURN		0x1c2c
@@ -323,27 +321,6 @@ int cortina_l3fe_classify_setup(void __iomem *ne)
 		writel(l3fe_profile_regs[i][1],
 		       ne + l3fe_profile_regs[i][0]);
 	return 0;
-}
-
-int cortina_l3fe_mask_write(void __iomem *ne, u32 idx,
-			    const u32 lo[4], const u32 hi[4])
-{
-	int i, ret;
-
-	/* lower 128 bits: data words then the GO|W commit */
-	for (i = 0; i < 4; i++)
-		writel(lo[i], ne + L3FE_HS_MASK_DATA(i));
-	writel(L3FE_GO | L3FE_WRITE | (idx & 0x3f), ne + L3FE_HS_MASK_ACCESS);
-	ret = l3fe_access_wait(ne, L3FE_HS_MASK_ACCESS, L3FE_GO);
-	if (ret)
-		return ret;
-
-	/* upper 128 bits: second beat with bit6 */
-	for (i = 0; i < 4; i++)
-		writel(hi[i], ne + L3FE_HS_MASK_DATA(i));
-	writel(L3FE_GO | L3FE_WRITE | L3FE_MASK_UPPER128 | (idx & 0x3f),
-	       ne + L3FE_HS_MASK_ACCESS);
-	return l3fe_access_wait(ne, L3FE_HS_MASK_ACCESS, L3FE_GO);
 }
 
 int cortina_l3fe_swo_crc(void __iomem *ne, const u32 *words, int nwords,

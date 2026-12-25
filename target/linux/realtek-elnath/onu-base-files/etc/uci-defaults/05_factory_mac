@@ -19,9 +19,8 @@
 # eth0 = base + 11.
 #
 # netifd applies these `device` macaddrs while the netdevs are down. The
-# cortina-ni driver keys its FDB + router CAM on eth0's MAC and MAC + 1; frames
-# to br-lan's and gpon0's MACs miss them and still reach the L3FE (LAN ping,
-# LAN<->WAN flows and offload measured on the board, 2026-12-24).
+# cortina-ni driver keys its FDB + router CAM on br-lan's and gpon0's MACs and
+# follows a change of either.
 #
 # On any failure the drivers' random locally-administered addresses stay, so the
 # MAC relations above are THIS SCRIPT's and hold only when it succeeds.

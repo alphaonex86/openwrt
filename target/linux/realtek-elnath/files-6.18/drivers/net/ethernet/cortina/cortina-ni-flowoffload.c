@@ -8,6 +8,9 @@
 #include "cortina_vlan_install.h"	/* the DMA-AFT VLAN word layout, once */
 #include "cortina_ni_rx_logic.h"	/* the L2 FDB entry codec */
 #include <linux/module.h>
+#include <linux/netdevice.h>
+#include <linux/notifier.h>
+#include <linux/rcupdate.h>
 #include <linux/bitfield.h>
 #include <linux/bitops.h>
 #include <linux/bitrev.h>
@@ -285,9 +288,8 @@ struct cn_l3e {
 	 * field must move the SWO CRC under the 5-tuple mask */
 	u32		hdri_live_pass;
 	u32		hdri_live_fail;
-	/* router (LAN) MAC for the my-MAC FIELD-CAM commit; WAN = base+1 */
-	u8		router_mac[ETH_ALEN];
-	bool		router_mac_valid;
+	/* the MACs the L3 CAM rows and the static FDB entries hold now */
+	struct l3fe_router_macs macs;
 	/* LIVE PON data-path identity, reported by the GPON driver at data-GEM
 	 * install (cortina_ni_gpon_data_path_set): the US hit-action egresses
 	 * WAN-ward via mcgid=data_gem (mc=1) + t2_ctrl=data_tcont.  0 gem = no
@@ -903,6 +905,7 @@ static atomic_t cn_ds_last_ldpid = ATOMIC_INIT(-1);
  * (defined here rather than beside the flow table below because the PON
  * data-path teardown above the flow table needs it - GAP-3). */
 static DEFINE_MUTEX(cn_flow_offload_mutex);
+static struct net_device *cn_router_wan;	/* gpon0; under cn_flow_offload_mutex */
 
 /* Flush every installed nf_flow_table flow (defined after the flow table
  * below); used on a PPPoE sid change - see BUG-B. */
@@ -925,18 +928,6 @@ void cortina_ni_gpon_ds_route_set(bool into_l3fe)
 	cn_ds_pdc_into_l3fe = into_l3fe ? 1 : 0;
 }
 EXPORT_SYMBOL_GPL(cortina_ni_gpon_ds_route_set);
-
-/* Refresh the backend's router-MAC shadow when the netdev MAC ...
- * dev/MEASURED-cortina-ni-flowoffload.c.md sec 35. */
-void cortina_ni_flowoffload_router_mac_set(const u8 *mac)
-{
-	struct cn_l3e *l3e = cn_l3e;
-
-	if (!l3e || !mac)
-		return;
-	ether_addr_copy(l3e->router_mac, mac);
-	l3e->router_mac_valid = true;
-}
 
 /* The GPON driver reports the LIVE data-path identity (data ...
  * dev/MEASURED-cortina-ni-flowoffload.c.md sec 36. */
@@ -1340,27 +1331,135 @@ static void cn_l3e_ds_probe_apply(struct cn_l3e_act *act)
 }
 
 
-/* A DS hit sends the frame to its client's learned FDB entry without refreshing it: a client silent for the
- * ageing time lost the whole flow (stock's fc_mgr keeps the entry static). */
-static void cn_l3e_ds_nexthop_refresh(struct cn_l3e *l3e, const u8 *mac)
+/* One command on @mac's L2FE FDB entry -> 0, the negative timeout of a stuck engine, or -EIO when it refuses (the
+ * statuses stock's __aal_fdb_entry_add_del takes as done). */
+static int cn_fdb_cmd(struct cn_l3e *l3e, const u8 *mac, u32 action, u32 op)
 {
 	void __iomem *base = l3e->ne_base;
-	u32 d3, d2, d1, action, refreshed, acc;
+	u32 d3, d2, d1, acc, status;
+	int ret;
 
-	if (cortina_ni_l2fe_fdb_lookup_idx(base, mac, l3e->ni->fdb_key_scind, NULL) < 0)
-		return;		/* gone: the client's next frame learns it again */
-	action = readl(base + CA_NI_L2FE_FDB_DATA0);
-	refreshed = cortina_ni_l2fe_fdb_action_refresh(action);
-	if (refreshed == action)
-		return;
 	cortina_ni_l2fe_fdb_key(mac, l3e->ni->fdb_key_scind, &d3, &d2, &d1);
 	writel(0, base + CA_NI_L2FE_FDB_CMD_RETURN);
 	writel(d3, base + CA_NI_L2FE_FDB_DATA3);
 	writel(d2, base + CA_NI_L2FE_FDB_DATA2);
 	writel(d1, base + CA_NI_L2FE_FDB_DATA1);
-	writel(refreshed, base + CA_NI_L2FE_FDB_DATA0);
-	if (ca_ni_access_go(base + CA_NI_L2FE_FDB_ACCESS, CA_NI_L2FE_FDB_GO | CA_NI_L2FE_FDB_OP_APPEND, &acc))
-		pr_warn_ratelimited("cortina-l3fe: FDB refresh of %pM stuck (0x%08x)\n", mac, acc);
+	writel(action, base + CA_NI_L2FE_FDB_DATA0);
+	ret = ca_ni_access_go(base + CA_NI_L2FE_FDB_ACCESS, CA_NI_L2FE_FDB_GO | op, &acc);
+	if (ret)
+		return ret;
+	status = readl(base + CA_NI_L2FE_FDB_CMD_RETURN) & 0xf;
+	return status == CA_NI_L2FE_FDB_STATUS_ADDED || status == CA_NI_L2FE_FDB_STATUS_HIT ? 0 : -EIO;
+}
+
+/* The router MACs now. Caller holds cn_flow_offload_mutex (or is the single-threaded probe). */
+static void cn_router_macs_read(struct cn_l3e *l3e, struct l3fe_router_macs *macs)
+{
+	struct net_device *eth = l3e->ni->tx->netdev, *upper;
+
+	rcu_read_lock();
+	upper = netdev_master_upper_dev_get_rcu(eth);
+	l3fe_router_macs_pick(macs, eth->dev_addr,
+			      upper && netif_is_bridge_master(upper) ? upper->dev_addr : NULL,
+			      cn_router_wan ? cn_router_wan->dev_addr : NULL);
+	rcu_read_unlock();
+}
+
+static void cn_router_fdb_add(struct cn_l3e *l3e, const u8 *mac, u32 ldpid)
+{
+	bool scind = l3e->ni->fdb_key_scind;
+	u32 at;
+
+	if (is_zero_ether_addr(mac))
+		return;
+	/* an append rewrites an older entry of the same MAC, but a port change by it was never measured: read it back */
+	if (cortina_ni_l2fe_fdb_add_idx(l3e->ne_base, mac, scind, ldpid) < 0 ||
+	    cortina_ni_l2fe_fdb_lookup_idx(l3e->ne_base, mac, scind, &at) < 0 || at != ldpid)
+		dev_warn(l3e->dev, "l3fe: router MAC %pM not in the FDB on ldpid 0x%02x\n", mac, ldpid);
+}
+
+static void cn_router_fdb_del(struct cn_l3e *l3e, const u8 *mac, u32 ldpid)
+{
+	if (!is_zero_ether_addr(mac) &&
+	    cn_fdb_cmd(l3e, mac, cortina_ni_l2fe_fdb_action(ldpid), CA_NI_L2FE_FDB_OP_DELETE))
+		dev_warn(l3e->dev, "l3fe: old router MAC %pM not removed from the FDB\n", mac);
+}
+
+/* l3e->macs into the L3 CAM and the FDB. */
+static int cn_router_macs_write(struct cn_l3e *l3e)
+{
+	int ret = cortina_l3fe_intf_add(l3e->ne_base, &l3e->macs);
+
+	if (ret)
+		dev_err(l3e->dev, "l3fe: router MAC CAM write failed (%d)\n", ret);
+	cn_router_fdb_add(l3e, l3e->macs.lan, CA_NI_RX_L3LAN_LDPID);
+	cn_router_fdb_add(l3e, l3e->macs.wan, CA_NI_RX_L3WAN_LDPID);
+	return ret;
+}
+
+int cortina_ni_router_macs_apply(void)
+{
+	int ret = -ENODEV;
+
+	mutex_lock(&cn_flow_offload_mutex);
+	if (cortina_ni_hw_l3_fwd_active())
+		ret = cn_router_macs_write(cn_l3e);
+	mutex_unlock(&cn_flow_offload_mutex);
+	return ret;
+}
+
+/* Re-key when a router MAC changed: the old entries go, both, before the new ones (they may swap).
+ * Caller holds cn_flow_offload_mutex. */
+static void cn_router_macs_update(void)
+{
+	struct cn_l3e *l3e = cn_l3e;
+	struct l3fe_router_macs macs;
+
+	if (!cortina_ni_hw_l3_fwd_active())
+		return;
+	cn_router_macs_read(l3e, &macs);
+	if (!memcmp(&macs, &l3e->macs, sizeof(macs)))
+		return;
+	cn_router_fdb_del(l3e, l3e->macs.lan, CA_NI_RX_L3LAN_LDPID);
+	cn_router_fdb_del(l3e, l3e->macs.wan, CA_NI_RX_L3WAN_LDPID);
+	l3e->macs = macs;
+	if (!cn_router_macs_write(l3e))
+		dev_info(l3e->dev, "l3fe: router MACs LAN %pM WAN %pM\n", macs.lan, macs.wan);
+}
+
+void cortina_ni_router_wan_set(struct net_device *ndev)
+{
+	mutex_lock(&cn_flow_offload_mutex);
+	cn_router_wan = ndev;
+	cn_router_macs_update();
+	mutex_unlock(&cn_flow_offload_mutex);
+}
+
+/* eth0, its bridge or gpon0 changed MAC, or eth0 joined or left a bridge */
+static int cn_router_macs_event(struct notifier_block *nb, unsigned long event, void *ptr)
+{
+	if (event == NETDEV_CHANGEADDR || event == NETDEV_CHANGEUPPER) {
+		mutex_lock(&cn_flow_offload_mutex);
+		cn_router_macs_update();
+		mutex_unlock(&cn_flow_offload_mutex);
+	}
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block cn_router_macs_nb = { .notifier_call = cn_router_macs_event };
+
+/* A DS hit sends the frame to its client's learned FDB entry without refreshing it: a client silent for the
+ * ageing time lost the whole flow (stock's fc_mgr keeps the entry static). */
+static void cn_l3e_ds_nexthop_refresh(struct cn_l3e *l3e, const u8 *mac)
+{
+	u32 action, refreshed;
+
+	if (cortina_ni_l2fe_fdb_lookup_idx(l3e->ne_base, mac, l3e->ni->fdb_key_scind, NULL) < 0)
+		return;		/* gone: the client's next frame learns it again */
+	action = readl(l3e->ne_base + CA_NI_L2FE_FDB_DATA0);
+	refreshed = cortina_ni_l2fe_fdb_action_refresh(action);
+	if (refreshed != action && cn_fdb_cmd(l3e, mac, refreshed, CA_NI_L2FE_FDB_OP_APPEND))
+		pr_warn_ratelimited("cortina-l3fe: FDB refresh of %pM failed\n", mac);
 }
 
 /* A re-armed entry seen by either reader of the ages (the sweep, /proc): the read consumes the re-arm. */
@@ -2883,15 +2982,12 @@ static int cn_l3e_init(struct cn_l3e *l3e)
 	/* ★ Divergence B+C (gated OFF by default): steer routed ...
 	 * dev/MEASURED-cortina-ni-flowoffload.c.md sec 146. */
 	if (hw_l3_fwd) {
-		ret = cortina_l3fe_hw_l3_forward_enable(l3e->ne_base,
-							l3e->router_mac_valid ?
-							l3e->router_mac : NULL,
-							l3e->ni->fdb_key_scind);
+		ret = cortina_l3fe_hw_l3_forward_enable(l3e->ne_base);
+		if (!ret)
+			ret = cn_router_macs_write(l3e);
 		dev_info(l3e->dev,
-			 "l3fe: HW L3-forwarding %s (miss->CPU, mac-cam %s, 5-tuple mask %d)\n",
-			 ret ? "enable FAILED" : "ENABLED",
-			 l3e->router_mac_valid ? "committed" : "SKIPPED (no netdev MAC)",
-			 CN_L3E_WAN_MASK_ID);
+			 "l3fe: HW L3-forwarding %s (miss->CPU, 5-tuple mask %d)\n",
+			 ret ? "enable FAILED" : "ENABLED", CN_L3E_WAN_MASK_ID);
 		/* A2: program the IPoE egress L3-IF entry (idx 2, an_sel 2 = our
 		 * WAN MAC via the my-MAC CAM) once, so an offloaded IPoE flow gets
 		 * its source MAC rewritten to the WAN MAC on egress.  Gate
@@ -2939,6 +3035,8 @@ void cortina_ni_flowoffload_quiesce(void)
 {
 	/* ⚠ THREE PHASES, AND THE LOCK IS HELD FOR TWO OF THEM. ...
 	 * dev/MEASURED-cortina-ni-flowoffload.c.md sec 103. */
+	unregister_netdevice_notifier(&cn_router_macs_nb);	/* -ENOENT the second time */
+
 	mutex_lock(&cn_flow_offload_mutex);
 	cn_flow_table_ready = false;		/* nothing new gets past here */
 	mutex_unlock(&cn_flow_offload_mutex);
@@ -3951,12 +4049,7 @@ int cortina_ni_flowoffload_probe(struct cortina_ni *ni)
 	spin_lock_init(&l3e->reg_lock);
 	spin_lock_init(&l3e->aft_lock);
 
-	/* router MAC for the my-MAC FIELD-CAM commit (same source + fallback
-	 * as the RX steer init); WAN MAC is derived as base+1 in the enable */
-	if (ni->tx && ni->tx->netdev) {
-		ether_addr_copy(l3e->router_mac, ni->tx->netdev->dev_addr);
-		l3e->router_mac_valid = true;
-	}
+	cn_router_macs_read(l3e, &l3e->macs);
 
 	/* one coherent carve: key table then FIB (stock places the FIB at
 	 * key base + 0x40000 the same way) */
@@ -3984,11 +4077,20 @@ int cortina_ni_flowoffload_probe(struct cortina_ni *ni)
 	cn_l3e_hdri_live_test(l3e);
 
 	ret = cn_flowoffload_init();
+	if (!ret) {
+		ret = register_netdevice_notifier(&cn_router_macs_nb);
+		if (ret)
+			cortina_ni_flowoffload_quiesce();	/* stops the sweep just scheduled */
+	}
 	if (ret) {
 		cn_l3e = NULL;
 		cn_l3e_free_shadow(l3e);
 		goto err_free_carve;
 	}
+
+	mutex_lock(&cn_flow_offload_mutex);
+	cn_router_macs_update();	/* gpon0 may have come since the read above */
+	mutex_unlock(&cn_flow_offload_mutex);
 
 	/* the state dump + the manual-install control are published from
 	 * cortina_ni_debugfs_init(), which runs at the end of probe */

@@ -2302,6 +2302,7 @@ enum cortina_ni_win {
 #define  CA_NI_L2FE_FDB_OP_INIT		0x00		/* one-time hash-table init */
 #define  CA_NI_L2FE_FDB_OP_READ		0x04		/* look up (status=HIT on found) */
 #define  CA_NI_L2FE_FDB_OP_APPEND	0x45		/* add a static entry */
+#define  CA_NI_L2FE_FDB_OP_DELETE	0x85		/* drop the key's entry (stock aal_fdb_entry_del) */
 #define CA_NI_L2FE_FDB_DATA3		0x1ca4
 #define CA_NI_L2FE_FDB_DATA2		0x1ca8
 #define CA_NI_L2FE_FDB_DATA1		0x1cac
@@ -2312,6 +2313,7 @@ enum cortina_ni_win {
 #define  CA_NI_L2FE_FDB_DA_PERMIT	BIT(20)		/* mandatory or DA-hit won't fwd */
 #define  CA_NI_L2FE_FDB_SA_PERMIT	BIT(21)
 #define CA_NI_L2FE_FDB_CMD_RETURN	0x1c2c		/* status[3:0]; 0x5 = HIT (appended) */
+#define  CA_NI_L2FE_FDB_STATUS_ADDED	0x4
 #define  CA_NI_L2FE_FDB_STATUS_HIT	0x5
 /* ★ MYMAC own-MAC->CPU trap via the L3FE (tier-1: L2FE 0x1150 is a mask, and the
  * rtl8277c STG0-SPB 0x3440 is an UNMAPPED HOLE on Elnath - STG0 ends at LPB_IDX

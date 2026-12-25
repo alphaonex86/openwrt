@@ -11,11 +11,11 @@
 #include <linux/io.h>
 #include <linux/delay.h>
 #include <linux/errno.h>
+#include <linux/etherdevice.h>
 #include <linux/string.h>
 #include <linux/types.h>
 
 #include "cortina-l3fe.h"
-#include "cortina_ni_rx_logic.h"	/* the shared FDB key pack + action word */
 #include "cortina-l3fe-regs.h"	/* the L3FE registers more than one file needs */
 #include "cortina-l3fe-tunnel.h"	/* the classifier rows its tunnels own */
 
@@ -99,17 +99,7 @@
  * dev/MEASURED-cortina-l3fe.c.md sec 6. */
 #define L3FE_AGING_GRAN_SLOW		0x08000000u
 
-/* L2FE FDB engine (direct regs, NE window; same protocol as ...
- * dev/MEASURED-cortina-l3fe.c.md sec 7. */
-#define L3FE_FDB_CMD_RETURN		0x1c2c
-#define L3FE_FDB_ACCESS			0x1ca0
-#define L3FE_FDB_OP_APPEND		0x45
-#define L3FE_FDB_DATA3			0x1ca4
-#define L3FE_FDB_DATA2			0x1ca8
-#define L3FE_FDB_DATA1			0x1cac
-#define L3FE_FDB_DATA0			0x1cb0
-/* The five FDB FIELD bits were removed 2026-09-03: a second, ...
- * dev/MEASURED-cortina-l3fe.c.md sec 8. */
+/* L2FE ARB LDPID->PDPID map (indirect) */
 #define L3FE_L2FE_PDPID_MAP_ACCESS	0x166c
 #define L3FE_L2FE_PDPID_MAP_DATA	0x1670
 #define L3FE_PDPID_IDX_DBUF		BIT(6)
@@ -126,7 +116,7 @@
 #define L3FE_CAM_MAC_DA_VLD		BIT(16)	/* in data word1 */
 
 /* The two router-MAC CAM entries this port provisions: entry 0 = the LAN
- * gateway MAC, entry 1 = the WAN MAC (= base + 1).  The PP stamps
+ * gateway MAC, entry 1 = the WAN MAC (gpon0's).  The PP stamps
  * HDR_I.mac_da_an_sel = entry + 1 on a DA hit (0 = not a router MAC). */
 #define L3FE_AN_IDX_LAN			0
 #define L3FE_AN_IDX_WAN			1
@@ -398,7 +388,7 @@ static int l3fe_cls_fib_write(void __iomem *ne, u16 idx, const u32 w[L3FE_CLS_FI
 	return l3fe_access_wait(ne, L3FE_CLS_FIB_ACCESS, L3FE_GO);
 }
 
-/* Commit one PP FIELD-CAM MAC-DA entry (proper ACCESS commit - see the
+/* Commit one PP FIELD-CAM MAC-DA entry, invalid for an all-zero MAC (proper ACCESS commit - see the
  * block comment at the register defines). */
 static int l3fe_mac_da_cam_set(void __iomem *ne, u32 idx, const u8 *mac)
 {
@@ -407,7 +397,7 @@ static int l3fe_mac_da_cam_set(void __iomem *ne, u32 idx, const u8 *mac)
 
 	writel(((u32)mac[2] << 24) | ((u32)mac[3] << 16) |
 	       ((u32)mac[4] << 8) | mac[5], ne + L3FE_PP_FIELD_CAM_DATA(0));
-	writel(L3FE_CAM_MAC_DA_VLD | ((u32)mac[0] << 8) | mac[1],
+	writel((is_zero_ether_addr(mac) ? 0 : L3FE_CAM_MAC_DA_VLD) | ((u32)mac[0] << 8) | mac[1],
 	       ne + L3FE_PP_FIELD_CAM_DATA(1));
 	writel(0, ne + L3FE_PP_FIELD_CAM_DATA(2));
 	writel(0, ne + L3FE_PP_FIELD_CAM_DATA(3));
@@ -460,21 +450,16 @@ static const struct { u16 idx; u32 w[L3FE_CLS_FIB_WORDS]; }
 	  { 0, 0, 0, 0, 0x1C000000, 0x01C00004, 0x00000200 } },
 };
 
-int cortina_l3fe_intf_add(void __iomem *ne, const u8 *lan_mac)
+int cortina_l3fe_intf_add(void __iomem *ne, const struct l3fe_router_macs *macs)
 {
-	u8 wan_mac[6];
 	int ret;
-
-	if (!lan_mac)
-		return -EINVAL;
-	l3fe_wan_mac_derive(lan_mac, wan_mac);
 
 	/* 1. Router MACs into the PP FIELD-CAM MAC-DA table: the PP then
 	 * stamps HDR_I.mac_da_an_sel = idx+1 on every frame to that MAC. */
-	ret = l3fe_mac_da_cam_set(ne, L3FE_AN_IDX_LAN, lan_mac);
+	ret = l3fe_mac_da_cam_set(ne, L3FE_AN_IDX_LAN, macs->lan);
 	if (ret)
 		return ret;
-	ret = l3fe_mac_da_cam_set(ne, L3FE_AN_IDX_WAN, wan_mac);
+	ret = l3fe_mac_da_cam_set(ne, L3FE_AN_IDX_WAN, macs->wan);
 	if (ret)
 		return ret;
 
@@ -491,27 +476,7 @@ static int l3fe_pdpid_map_set(void __iomem *ne, u32 idx, u32 pdpid)
 	return l3fe_access_wait(ne, L3FE_L2FE_PDPID_MAP_ACCESS, L3FE_GO);
 }
 
-/* APPEND one static L2FE FDB entry {mac} -> {ldpid, valid, ...
- * dev/MEASURED-cortina-l3fe.c.md sec 42. */
-static int l3fe_fdb_static_add(void __iomem *ne, const u8 *mac, bool scind, u32 ldpid)
-{
-	/* ★ THE KEY PACK AND THE ACTION WORD ARE THE COMMON LAYER'S, ...
-	 * dev/MEASURED-cortina-l3fe.c.md sec 28. */
-	u32 d3, d2, d1;
-	u32 d0 = cortina_ni_l2fe_fdb_action(ldpid);
-
-	cortina_ni_l2fe_fdb_key(mac, scind, &d3, &d2, &d1);
-
-	writel(0, ne + L3FE_FDB_CMD_RETURN);
-	writel(d3, ne + L3FE_FDB_DATA3);
-	writel(d2, ne + L3FE_FDB_DATA2);
-	writel(d1, ne + L3FE_FDB_DATA1);
-	writel(d0, ne + L3FE_FDB_DATA0);
-	writel(L3FE_GO | L3FE_FDB_OP_APPEND, ne + L3FE_FDB_ACCESS);
-	return l3fe_access_wait(ne, L3FE_FDB_ACCESS, L3FE_GO);
-}
-
-int cortina_l3fe_hw_l3_forward_enable(void __iomem *ne, const u8 *router_mac, bool fdb_key_scind)
+int cortina_l3fe_hw_l3_forward_enable(void __iomem *ne)
 {
 	int i, ret;
 
@@ -569,23 +534,6 @@ int cortina_l3fe_hw_l3_forward_enable(void __iomem *ne, const u8 *router_mac, bo
 			  ((i & 2) ? L3FE_PDPID_IDX_MYMAC : 0);
 
 		ret = l3fe_pdpid_map_set(ne, idx, L3FE_PDPID_L3_WAN);
-		if (ret)
-			return ret;
-	}
-
-	/* 4. INGRESS ADMISSION, my-MAC recognition + the T2 admission ...
-	 * dev/MEASURED-cortina-l3fe.c.md sec 35. */
-	if (router_mac) {
-		u8 wan_mac[6];
-
-		ret = cortina_l3fe_intf_add(ne, router_mac);
-		if (ret)
-			return ret;
-		l3fe_wan_mac_derive(router_mac, wan_mac);
-
-		/* 5. ★ THE terminating DS-WAN delivery: static FDB entry {WAN ...
-		 * dev/MEASURED-cortina-l3fe.c.md sec 36. */
-		ret = l3fe_fdb_static_add(ne, wan_mac, fdb_key_scind, L3FE_LDPID_L3_WAN);
 		if (ret)
 			return ret;
 	}

@@ -467,10 +467,10 @@ void cortina_ni_flowoffload_quiesce(void);
  * succeeded; the GPON driver keys the DS data-GEM PDC route on it (LDPID
  * L3_WAN into the L3FE vs the proven CPU_0 + FE-bypass delivery). */
 bool cortina_ni_hw_l3_fwd_active(void);
-/* per-L3-interface T2 admission (CAM + LPB an-mask + pri-6 routed CLS rules,
- * cortina-l3fe.c); re-applied from the link-up cls_init re-run under the
- * hw_l3_fwd gate because the my-MAC/STG0 re-init rewrites the LPB words. */
-int cortina_l3fe_intf_add(void __iomem *ne, const u8 *lan_mac);
+/* Write the router MACs' CAM rows and static FDB entries, again at each link-up; the old MACs' entries stay */
+int cortina_ni_router_macs_apply(void);
+/* gpon0, whose MAC is the WAN router MAC (NULL = it goes away) */
+void cortina_ni_router_wan_set(struct net_device *ndev);
 /* LIVE PON data-path identity push (GPON -> offload backend): ...
  * dev/MEASURED-cortina-ni.h.md sec 21. */
 void cortina_ni_gpon_data_path_set(u16 gem_id, u8 tcont_idx);
@@ -485,10 +485,6 @@ int cortina_ni_wan_pppoe_session_set(u16 session);
 extern bool cortina_ni_pppoe_punt_check;
 #define cortina_ni_pppoe_punt_armed()	READ_ONCE(cortina_ni_pppoe_punt_check)
 void cortina_ni_pppoe_punt_inspect(const u8 *f, unsigned int len);
-/* refresh the backend's probe-time router-MAC shadow when the netdev MAC
- * changes (the HW consumers - FDB/comparator/FIELD-CAM - are re-programmed
- * by cortina_ni_rx_mac_rearm, which is the only caller) */
-void cortina_ni_flowoffload_router_mac_set(const u8 *mac);
 /* The offload engine's countable quantities, for `ethtool ...
  * dev/MEASURED-cortina-ni.h.md sec 25. */
 enum cortina_ni_l3fe_stat {
@@ -528,9 +524,12 @@ static inline bool cortina_ni_hw_l3_fwd_active(void)
 {
 	return false;
 }
-static inline int cortina_l3fe_intf_add(void __iomem *ne, const u8 *lan_mac)
+static inline int cortina_ni_router_macs_apply(void)
 {
 	return 0;
+}
+static inline void cortina_ni_router_wan_set(struct net_device *ndev)
+{
 }
 static inline void cortina_ni_gpon_data_path_set(u16 gem_id, u8 tcont_idx)
 {
@@ -550,18 +549,12 @@ static inline void cortina_ni_pppoe_punt_inspect(const u8 *f, unsigned int len)
  * dev/MEASURED-cortina-ni.h.md sec 26. */
 static inline void cortina_ni_flowoffload_exit(void) { }
 static inline void cortina_ni_flowoffload_quiesce(void) { }
-
-static inline void cortina_ni_flowoffload_router_mac_set(const u8 *mac)
-{
-}
 #endif
 void cortina_ni_rx_open(struct cortina_ni *ni);
 void cortina_ni_rx_stop(struct cortina_ni *ni);
 void cortina_ni_rx_link_up(struct cortina_ni *ni);	/* phylib link-up hook */
-/* re-key the MAC-keyed admission/offload tables (L2FE FDB, my-MAC comparator,
- * PP FIELD-CAM, offload router-MAC shadow) from the current dev_addr; called
- * from .ndo_set_mac_address (netifd applies the factory MAC after the last
- * link-up re-arm).  hw_l3_fwd-gated no-op otherwise. */
+/* re-arm the my-MAC comparator from the current dev_addr, from .ndo_set_mac_address; the router MACs'
+ * tables follow by the netdev notifier of cortina-ni-flowoffload.c */
 void cortina_ni_rx_mac_rearm(struct cortina_ni *ni);
 /* internal-GPHY SRAM firmware patch + uC resume; called at link-up (the uC is
  * only held/writable then, not at probe) */

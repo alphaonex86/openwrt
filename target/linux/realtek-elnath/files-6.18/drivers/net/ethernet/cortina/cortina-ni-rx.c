@@ -6,7 +6,6 @@
 #include <linux/bitfield.h>
 #include "cortina_ni_rx_logic.h"	/* hoisted logic */
 #include "cortina_ni_rx_geom.h"	/* RX pool ownership + PON punt, host-tested */
-#include "cortina_l3fe_logic.h"	/* l3fe_wan_mac_derive(): the ONE WAN-MAC = LAN-MAC + 1 */
 #include "gpon_omci_vlan.h"	/* gpon_vlan_census_note(), gpon_vlan_frame_vid() */
 #include "eth_init_table.h"	/* eth_reg_runs_dt(): a SoC's stock table from its DT */
 #include <linux/crc32.h>	/* ★ TEMP DIAG rx_frag_tap - revert with it */
@@ -355,6 +354,7 @@ EXPORT_SYMBOL_GPL(cortina_vlan_census);
 void cortina_ni_pon_wan_ndev_set(struct net_device *ndev)
 {
 	WRITE_ONCE(cortina_ni_pon_wan_ndev, ndev);
+	cortina_ni_router_wan_set(ndev);
 }
 EXPORT_SYMBOL_GPL(cortina_ni_pon_wan_ndev_set);
 
@@ -1923,21 +1923,11 @@ static void cortina_ni_rx_fdb_add_cpu(struct cortina_ni *ni)
 	if (ret)
 		dev_warn(ni->dev, "fdb-add: engine INIT GO stuck\n");
 
-	/* (1) router (LAN) MAC -> L3_LAN (0x19): stock's my-MAC route */
-	cortina_ni_rx_fdb_append(ni, mac, CA_NI_RX_L3LAN_LDPID);
-
-	/* (2) ★ WAN MAC (= base+1, the stock-confirmed per-board ...
-	 * dev/MEASURED-cortina-ni-rx.c.md sec 63. */
-	if (cortina_ni_hw_l3_fwd_active()) {
-		u8 wan_mac[ETH_ALEN];
-
-			/* REBASED, not re-spelled: flowcore's l3fe_wan_mac_derive()
-			 * is the ONE copy of the 48-bit +1-with-carry.  (With
-			 * CONFIG_CORTINA_NI_FLOWOFFLOAD unset the gate above folds to
-			 * constant false and the call is compiled out.) */
-		l3fe_wan_mac_derive(mac, wan_mac);
-		cortina_ni_rx_fdb_append(ni, wan_mac, CA_NI_RX_L3WAN_LDPID);
-	}
+	/* (1) router MACs -> L3_LAN (0x19) / L3_WAN (0x18): stock's my-MAC route */
+	if (cortina_ni_hw_l3_fwd_active())
+		cortina_ni_router_macs_apply();
+	else
+		cortina_ni_rx_fdb_append(ni, mac, CA_NI_RX_L3LAN_LDPID);
 }
 
 /* The L3 CAM MAC-DA entry of DT cortina,my-mac-cam <access entry>, as stock's aal_l3_cam_mac_da_set leaves it:
@@ -2063,8 +2053,7 @@ static void cortina_ni_rx_mymac_trap(struct cortina_ni *ni)
 		 readl(ni_base(ni) + CA_NI_L3FE_STG0_LDPID_MAP));
 }
 
-/* ★ Re-key every MAC-keyed admission/offload table from the ...
- * dev/MEASURED-cortina-ni-rx.c.md sec 67. */
+/* eth0's MAC changed: the my-MAC comparator follows it. */
 void cortina_ni_rx_mac_rearm(struct cortina_ni *ni)
 {
 	if (!ni->rx || !ni->tx || !ni->tx->netdev)
@@ -2075,13 +2064,7 @@ void cortina_ni_rx_mac_rearm(struct cortina_ni *ni)
 		return;
 	}
 
-	cortina_ni_flowoffload_router_mac_set(ni->tx->netdev->dev_addr);
-	cortina_ni_rx_fdb_add_cpu(ni);
-	cortina_ni_rx_mymac_trap(ni);
-	cortina_l3fe_intf_add(ni_base(ni), ni->tx->netdev->dev_addr);
-	dev_info(ni->dev,
-		 "MAC-keyed admission re-armed for %pM (FDB + my-MAC + router-CAM)\n",
-		 ni->tx->netdev->dev_addr);
+	cortina_ni_rx_mymac_trap(ni);	/* the FDB and the router CAM follow by the netdev notifier */
 }
 
 /* Program one REDIR_LDPID_CONFIG entry: idx (a redir-LDPID) -> real dest LDPID.
@@ -2943,8 +2926,7 @@ static void cortina_ni_rx_cls_init(struct cortina_ni *ni)
 	/* ★ Tier-1 stock-diff (2026-07-23, live devmem on stock ...
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 85. */
 	if (cortina_ni_hw_l3_fwd_active() && ni->tx && ni->tx->netdev) {
-		int ret = cortina_l3fe_intf_add(ni_base(ni),
-						ni->tx->netdev->dev_addr);
+		int ret = cortina_ni_router_macs_apply();
 
 		dev_info(ni->dev, "cls: PP MAC-DA router-CAM re-applied %s\n",
 			 ret ? "FAILED" : "ok");

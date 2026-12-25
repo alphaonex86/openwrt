@@ -10,6 +10,8 @@
 #include <linux/types.h>
 #include <linux/dma-mapping.h>
 
+#include "cortina_l3fe_logic.h"
+
 /* DDR tables the engine DMA-reads (one contiguous ... -- dev/MEASURED-cortina-l3fe.h.md sec 1. */
 #define CN_L3E_KEY_TBL_BYTES	0x40000		/* 64K x u32 CRC32 */
 #define CN_L3E_FIB_TBL_BYTES	0x200000	/* 64K x 32 B actions */
@@ -31,11 +33,11 @@ int cortina_l3fe_classify_setup(void __iomem *ne);
 
 /* ★ Divergence B - enable HW L3-forwarding into the main hash ...
  * dev/MEASURED-cortina-l3fe.h.md sec 4. */
-int cortina_l3fe_hw_l3_forward_enable(void __iomem *ne, const u8 *router_mac, bool fdb_key_scind);
+int cortina_l3fe_hw_l3_forward_enable(void __iomem *ne);
 
 /* ★ The per-L3-interface T2 ADMISSION (stock ca_l3_intf_add ...
  * dev/MEASURED-cortina-l3fe.h.md sec 5. */
-int cortina_l3fe_intf_add(void __iomem *ne, const u8 *lan_mac);
+int cortina_l3fe_intf_add(void __iomem *ne, const struct l3fe_router_macs *macs);
 
 /* HS_SWO on-chip CRC engine: feed @nwords key words (HDR_I ...
  * dev/MEASURED-cortina-l3fe.h.md sec 6. */

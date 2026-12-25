@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* TIER: CORE */
 /* eth_flower_l2.h -- bridged MAC pairs offloaded from tc flower (OpenWrt bridger) to a socket accelerator: a rule
- * matching one exact unicast MAC pair (its indev, if any, the socket itself) with one redirect to another socket
- * becomes one hardware entry per ethertype the hardware keys, kept under the rule's cookie. A hit since the last stats
- * call counts one packet (a lower bound: no per-flow counter is assumed) and refreshes lastused, so bridger deletes an
- * idle flow. Rule changes only: nothing here runs per packet. */
+ * matching one exact unicast MAC pair (its indev, if any, this socket) with one redirect to another socket becomes one
+ * hardware entry per ethertype the hardware keys, kept under the rule's cookie. A netdev stacked on a socket counts as
+ * that socket (eth_l2_port_of). A hit since the last stats call counts one packet (a lower bound: no per-flow counter
+ * is assumed) and refreshes lastused, so bridger deletes an idle flow. Rule changes only: nothing here runs per
+ * packet. */
 #ifndef _ETH_FLOWER_L2_H
 #define _ETH_FLOWER_L2_H
 
@@ -63,17 +64,32 @@ static inline void eth_l2_offload_release(struct eth_l2_offload *o)
 	INIT_LIST_HEAD(&o->flows);
 }
 
+/* The socket whose wire carries @dev's frames as they are: @dev, or the one it is stacked on. A VLAN or a bridge on a
+ * socket has another path type: no socket. */
 static inline int eth_l2_port_of(const struct eth_port_set *set, const struct net_device *dev)
 {
+	static const u8 any[ETH_ALEN];	/* only a bridge's path depends on the address */
+	struct net_device_path_stack stack;
 	unsigned int id;
+	int i, ret;
 
+	rcu_read_lock();
+	ret = dev_fill_forward_path(dev, any, &stack);
+	rcu_read_unlock();
+	if (ret < 0)
+		return -ENODEV;
+	for (i = 0; i < stack.num_paths; i++) {
+		if (stack.path[i].type != DEV_PATH_ETHERNET)
+			return -ENODEV;
+		dev = stack.path[i].dev;
+	}
 	for (id = 0; id < ETH_PORT_SLOTS; id++)
 		if (set->port[id] && set->port[id]->ndev == dev)
 			return id;
 	return -ENODEV;
 }
 
-/* flower's indev (bridger sets it): only the socket itself, nothing else of the meta key */
+/* flower's indev (bridger sets it): only this socket or a netdev stacked on it, nothing else of the meta key */
 static inline bool eth_l2_indev_ok(const struct eth_port_set *set, unsigned int port, struct flow_rule *rule)
 {
 	struct flow_match_meta meta;

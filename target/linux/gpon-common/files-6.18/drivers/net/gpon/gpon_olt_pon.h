@@ -37,10 +37,13 @@ struct gpon_olt_pon_chip {
 	int (*module_read)(void *chip, unsigned int link, u8 addr, u8 off, u8 *buf, unsigned int len);
 };
 
-/* The CPU data path of the host's one PON link, both halves. xmit sends @skb and consumes it whatever it answers (0, else
- * the frame is counted as dropped); registered gives the link's netdev, which the caller hands the received frames. */
+/* The CPU data path of the host's one PON link, complete. xmit sends @skb and consumes it whatever it answers (0, else
+ * the frame is counted as dropped); lower gives the netdev whose wire carries the link's frames as they are, so its
+ * hardware offloads the link's flows (NULL: not there yet; called under RTNL or RCU); registered gives the link's
+ * netdev, which the caller hands the received frames. */
 struct gpon_olt_pon_path {
 	int (*xmit)(struct sk_buff *skb);
+	struct net_device *(*lower)(void);
 	void (*registered)(struct net_device *ndev);
 };
 

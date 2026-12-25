@@ -80,10 +80,40 @@ static netdev_tx_t pon_xmit(struct sk_buff *skb, struct net_device *ndev)
 	return NETDEV_TX_OK;
 }
 
+static int pon_setup_tc(struct net_device *ndev, enum tc_setup_type type, void *type_data)
+{
+	struct net_device *lower = pon_path->lower();
+
+	if (!lower || !lower->netdev_ops->ndo_setup_tc)
+		return -EOPNOTSUPP;
+	return lower->netdev_ops->ndo_setup_tc(lower, type, type_data);
+}
+
+static int pon_fill_forward_path(struct net_device_path_ctx *ctx, struct net_device_path *path)
+{
+	struct net_device *lower = pon_path->lower();
+
+	if (!lower)
+		return -ENODEV;
+	path->type = DEV_PATH_ETHERNET;
+	path->dev = ctx->dev;
+	ctx->dev = lower;
+	return 0;
+}
+
 static const struct net_device_ops pon_netdev_ops = {
 	.ndo_open = pon_open,
 	.ndo_stop = pon_stop,
 	.ndo_start_xmit = pon_xmit,
+};
+
+/* with a CPU data path: the lower netdev's hardware offloads the link's flows */
+static const struct net_device_ops pon_path_netdev_ops = {
+	.ndo_open = pon_open,
+	.ndo_stop = pon_stop,
+	.ndo_start_xmit = pon_xmit,
+	.ndo_setup_tc = pon_setup_tc,
+	.ndo_fill_forward_path = pon_fill_forward_path,
 };
 
 static int pon_get_link_ksettings(struct net_device *ndev, struct ethtool_link_ksettings *ks)
@@ -222,8 +252,8 @@ int gpon_olt_pon_register(struct device *dev, const struct gpon_olt_pon_chip *pc
 
 	if (!pc || !pc->link_up || !pc->stats || !pc->n_stats || !pc->read_stats || (pc->n_regs && (!pc->rd || !pc->regs)))
 		return dev_err_probe(dev, -EINVAL, "a PON netdev needs its link state and counters, and a read for its registers\n");
-	if (pon_path && (!pon_path->xmit || !pon_path->registered || n_links != 1))
-		return dev_err_probe(dev, -EINVAL, "a CPU data path has both its halves and carries one PON link\n");
+	if (pon_path && (!pon_path->xmit || !pon_path->lower || !pon_path->registered || n_links != 1))
+		return dev_err_probe(dev, -EINVAL, "a CPU data path is complete and carries one PON link\n");
 	for (i = 0; i < n_links; i++) {
 		laser = devm_gpiod_get_index_optional(dev, "tx-disable", i, GPIOD_OUT_LOW);
 		if (IS_ERR(laser))
@@ -247,6 +277,9 @@ int gpon_olt_pon_register(struct device *dev, const struct gpon_olt_pon_chip *pc
 		ndev->netdev_ops = &pon_netdev_ops;
 		ndev->ethtool_ops = &pon_ethtool_ops;
 		if (pon_path) {		/* a software port: the queue is the lower netdev's */
+			ndev->netdev_ops = &pon_path_netdev_ops;
+			ndev->hw_features |= NETIF_F_HW_TC;
+			ndev->features |= NETIF_F_HW_TC;
 			ndev->lltx = true;
 			ndev->priv_flags |= IFF_NO_QUEUE;
 			ndev->pcpu_stat_type = NETDEV_PCPU_STAT_TSTATS;

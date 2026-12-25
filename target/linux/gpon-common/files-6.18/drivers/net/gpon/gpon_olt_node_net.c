@@ -279,12 +279,19 @@ static int node_pon_xmit(struct sk_buff *skb)
 	return net_xmit_eval(rc);
 }
 
+static struct net_device *node_pon_lower(void)
+{
+	return READ_ONCE(nd.dev);
+}
+
 static void node_pon_registered(struct net_device *ndev)
 {
 	WRITE_ONCE(nd.pon, ndev);
 }
 
-static const struct gpon_olt_pon_path node_pon_path = { .xmit = node_pon_xmit, .registered = node_pon_registered };
+static const struct gpon_olt_pon_path node_pon_path = {
+	.xmit = node_pon_xmit, .lower = node_pon_lower, .registered = node_pon_registered,
+};
 
 static void node_tick(struct timer_list *t)
 {

@@ -9,15 +9,19 @@
 #                   storm_ifg (0|1: the 20-byte preamble + gap counted); mac_limit (dynamic MACs, then the port is locked),
 #                   mac_auth (0|1: locked, only its static MACs pass), mac_flapping (0|1: a MAC moving to/from it is
 #                   logged by olt-fdbwatch); prio (0..7: the 802.1p of its untagged frames, filtered); igmp_router (0|1: static multicast router port), igmp_fast_leave (0|1)
+#   port <netdev>   also: rate_ingress, rate_egress (64..10240000 kbit/s of all it receives / sends), refused by a port
+#                   whose hardware has no limiter
 #   protocol_vlan <any>  port, ethertype (0x0600..0xffff), vid, prio (0..7): the port's untagged frames of that type in vid
 #   igmp igmp       snooping, querier (0|1), aging, last_member_interval (s), last_member_count, unknown (flood|drop)
 #   mdb <any>       group (IPv4/IPv6 multicast address), port, vid: a static group member
 # netifd keeps what survives a reboot (bridge-vlan sections, bonding devices, STP); the isolation flags, VLAN 1 on the
-# ports leaving it, the mirror, the storm/protocol VLAN filters, the port locks and the IGMP timers are runtime, applied again by /etc/init.d/olt-port when the bridge comes up.
+# ports leaving it, the mirror, the port rates, the storm/protocol VLAN filters, the port locks and the IGMP timers are runtime, applied again by /etc/init.d/olt-port when the bridge comes up.
 OLT_MIRROR_STATE=${OLT_MIRROR_STATE:-/var/run/olt/mirror}	# "<dev> <ingress|egress> <dest>": the mirror filters ours
+OLT_RATE_STATE=${OLT_RATE_STATE:-/var/run/olt/rate}	# "<dev> <ingress|egress> <kbit/s>": the rate filters ours
 OLT_SWITCH_LOCK=${OLT_SWITCH_LOCK:-/var/lock/olt_switch.lock}	# rpcd's commit and olt-port's reload apply one at a time
 OLT_PORT_TC_STATE=${OLT_PORT_TC_STATE:-/var/run/olt/port_tc}	# "<dev> <pref> <protocol> <flower...>": olt_port_tc_apply's
 OLT_MDB_STATE=${OLT_MDB_STATE:-/var/run/olt/mdb}	# "<port> <group> <vid>": the static groups olt_igmp_runtime added
+OLT_RATE_PREF=32698	# in the port's hardware, the CPU's filters never see it
 OLT_MIRROR_PREF=32699	# first: a frame is mirrored before a storm drop or a protocol VLAN
 OLT_PORT_PREF=32700	# storm control and protocol VLANs up to 32767, before olt_l2_apply's (OLT_TC_PREF) and bridger's
 OLT_BR_OPTS="ports vlan_filtering stp stp_proto priority hello_time max_age forward_delay igmp_snooping multicast_querier"
@@ -164,6 +168,10 @@ olt_port_ctl_check() {
 				{ echo "port $s: $o 16 kbit/s at least" >&2; err=1; }
 		done
 		case "$(uci -q get "olt.$s.storm_unit")" in ''|kbps|pps) ;; *) echo "port $s: storm_unit kbps or pps" >&2; err=1 ;; esac
+		for o in rate_ingress rate_egress; do
+			v=$(uci -q get "olt.$s.$o") || continue
+			olt_num_in "$v" 64 10240000 || { echo "port $s: $o 64..10240000 kbit/s, not '$v'" >&2; err=1; }
+		done
 		for o in storm_ifg mac_auth mac_flapping igmp_router igmp_fast_leave; do
 			case "$(uci -q get "olt.$s.$o")" in ''|0|1) ;; *) echo "port $s: $o 0 or 1" >&2; err=1 ;; esac
 		done
@@ -312,7 +320,7 @@ olt_switch_settle() {
 }
 
 # olt_switch_runtime <mode> <br>: what netifd does not keep: each port's isolation flag, VLAN 1 off the ports whose pvid
-# is another and back on the others, the mirror
+# is another and back on the others, the mirror, the port rates
 olt_switch_runtime() {
 	local mode=$1 br=$2 p want err= d
 	for d in /sys/class/net/$br/brif/*; do
@@ -330,6 +338,7 @@ olt_switch_runtime() {
 		fi
 	done
 	olt_mirror_apply || err=1
+	olt_rate_apply || err=1
 	olt_port_tc_apply "$mode" "$br" || err=1
 	olt_igmp_runtime "$br" || err=1
 	for d in /sys/class/net/$br/brif/*; do
@@ -464,32 +473,54 @@ olt_mirror_add() {
 		tc filter add dev "$1" "$2" pref "$OLT_MIRROR_PREF" matchall action mirred egress mirror dev "$3"
 }
 
-# olt_mirror_apply: the mirror (UCI olt.mirror) as tc matchall + mirred filters, rewritten only on a change
+# olt_rate_add <dev> <ingress|egress> <kbit/s>: by the port's hardware only (a flow it forwards never reaches the CPU)
+olt_rate_add() {
+	tc filter add dev "$1" "$2" pref "$OLT_RATE_PREF" matchall skip_sw action police rate "${3}kbit" burst 64k conform-exceed drop
+}
+
+# olt_matchall_apply <mirror|rate> <state file> <pref> <"dev direction argument "...>: these filters, each added by
+# olt_<mirror|rate>_add, in place of the ones the state file lists; rewritten only on a change
+olt_matchall_apply() {
+	local what=$1 state=$2 pref=$3 want=$4 have= dev dir arg err=
+	mkdir -p "${state%/*}" || return 1
+	[ -f "$state" ] && have=$(tr '\n' ' ' < "$state")
+	[ "$want" = "$have" ] && return 0
+	[ -f "$state" ] && while read -r dev dir arg; do
+		[ -e "/sys/class/net/$dev" ] || continue
+		tc filter del dev "$dev" "$dir" pref "$pref" || { echo "$what: $dev $dir not removed" >&2; err=1; }
+	done < "$state"
+	: > "$state" || return 1
+	set -- $want
+	while [ $# -ge 3 ]; do
+		dev=$1 dir=$2 arg=$3
+		shift 3
+		tc qdisc show dev "$dev" | grep -q clsact || tc qdisc add dev "$dev" clsact ||
+			{ echo "$what: no clsact on $dev" >&2; err=1; continue; }
+		"olt_${what}_add" "$dev" "$dir" "$arg" || { echo "$what: $dev $dir $arg refused" >&2; err=1; continue; }
+		echo "$dev $dir $arg" >> "$state"
+	done
+	[ -z "$err" ]
+}
+
+# olt_mirror_apply: the mirror (UCI olt.mirror) as tc matchall + mirred filters
 olt_mirror_apply() {
-	local want= have= dest p dir dev err=
-	mkdir -p "${OLT_MIRROR_STATE%/*}" || return 1
+	local want= dest p
 	if dest=$(uci -q get olt.mirror.dest); then
 		for p in $(uci -q get olt.mirror.ingress); do want="$want$p ingress $dest "; done
 		for p in $(uci -q get olt.mirror.egress); do want="$want$p egress $dest "; done
 	fi
-	[ -f "$OLT_MIRROR_STATE" ] && have=$(tr '\n' ' ' < "$OLT_MIRROR_STATE")
-	[ "$want" = "$have" ] && return 0
-	[ -f "$OLT_MIRROR_STATE" ] && while read -r dev dir dest; do
-		[ -e "/sys/class/net/$dev" ] || continue
-		tc filter del dev "$dev" "$dir" pref "$OLT_MIRROR_PREF" || { echo "mirror: $dev $dir not removed" >&2; err=1; }
-	done < "$OLT_MIRROR_STATE"
-	: > "$OLT_MIRROR_STATE" || return 1
-	set -- $want
-	while [ $# -ge 3 ]; do
-		dev=$1 dir=$2 dest=$3
-		shift 3
-		tc qdisc show dev "$dev" | grep -q clsact || tc qdisc add dev "$dev" clsact ||
-			{ echo "mirror: no clsact on $dev" >&2; err=1; continue; }
-		olt_mirror_add "$dev" "$dir" "$dest" ||
-			{ echo "mirror: $dev $dir to $dest refused" >&2; err=1; continue; }
-		echo "$dev $dir $dest" >> "$OLT_MIRROR_STATE"
+	olt_matchall_apply mirror "$OLT_MIRROR_STATE" "$OLT_MIRROR_PREF" "$want"
+}
+
+# olt_rate_apply: the ports' rates (UCI olt.<port>.rate_ingress, rate_egress) as tc matchall + police filters
+olt_rate_apply() {
+	local want= p dir v
+	for p in $(olt_sections port); do
+		for dir in ingress egress; do
+			v=$(uci -q get "olt.$p.rate_$dir") && want="$want$p $dir $v "
+		done
 	done
-	[ -z "$err" ]
+	olt_matchall_apply rate "$OLT_RATE_STATE" "$OLT_RATE_PREF" "$want"
 }
 
 # olt_locked <function> [<arg>...]: runs it holding the lock that serialises rpcd's commits and olt-port's reloads

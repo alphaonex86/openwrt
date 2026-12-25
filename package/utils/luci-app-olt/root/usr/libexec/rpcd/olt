@@ -211,7 +211,7 @@ switch_read() {
 		esac
 		json_add_string stp_state "$v"
 		bridge -d link show dev "$p" | grep -q "locked on" && json_add_boolean locked 1 || json_add_boolean locked 0
-		for key in $SWITCH_PORT_CTL; do
+		for key in rate_ingress rate_egress $SWITCH_PORT_CTL; do
 			v=$(uci -q get "olt.$p.$key") && json_add_string "$key" "$v"
 		done
 		json_close_object
@@ -278,7 +278,7 @@ SWITCH_PORT_CTL="storm_broadcast storm_multicast storm_unit storm_ifg prio mac_l
 switch_opts() {
 	case "$1" in
 	vlan) echo "vid name" ;;
-	port) echo "pvid untagged tagged isolate $SWITCH_PORT_CTL" ;;
+	port) echo "pvid untagged tagged isolate rate_ingress rate_egress $SWITCH_PORT_CTL" ;;
 	lag) echo "ports mode hash" ;;
 	stp) echo "enabled priority hello_time max_age forward_delay" ;;
 	mirror) echo "dest ingress egress" ;;

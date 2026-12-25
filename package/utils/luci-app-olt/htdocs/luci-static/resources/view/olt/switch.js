@@ -45,6 +45,8 @@ return view.extend({
 		vidList(s.option(form.DynamicList, 'untagged', _('Untagged VLANs')));
 		vidList(s.option(form.DynamicList, 'tagged', _('Tagged VLANs')));
 		s.option(form.Flag, 'isolate', _('Isolated'), _('Reaches only the ports that are not isolated'));
+		s.option(form.Value, 'rate_ingress', _('Ingress rate (kbit/s)')).datatype = 'range(64,10240000)';
+		s.option(form.Value, 'rate_egress', _('Egress rate (kbit/s)')).datatype = 'range(64,10240000)';
 		o = s.option(form.Value, 'prio', _('802.1p of untagged frames'));
 		o.datatype = 'range(0,7)';
 		o = s.option(form.ListValue, 'storm_unit', _('Storm control unit'));

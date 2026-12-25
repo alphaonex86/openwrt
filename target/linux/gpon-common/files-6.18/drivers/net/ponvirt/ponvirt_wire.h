@@ -46,13 +46,28 @@ static inline bool pv_ds_los(bool lit, uint32_t now, uint32_t *heard_ms, uint32_
 	return !lit || now - *heard_ms > PV_LOS_MS;
 }
 
-/* The OLT's LOSi twin: a tick later than PV_LOSI_MS means the VM did not run, so the wire went unobserved, not dark. */
-static inline bool pv_tick_unobserved(uint32_t now, uint32_t *tick_ms)
+/*
+ * The OLT's LOSi twin counts only observed silence: a tick later than PV_LIGHT_MS means the VM did not run, so the wire
+ * went unobserved, not dark. -> that time in ms, 0 for a tick on time.
+ */
+static inline uint32_t pv_unobserved_ms(uint32_t now, uint32_t *tick_ms)
 {
-	bool late = *tick_ms && now - *tick_ms > PV_LOSI_MS;
+	uint32_t gap = *tick_ms ? now - *tick_ms : 0;
 
 	*tick_ms = now;
-	return late;
+	return gap > PV_LIGHT_MS ? gap : 0;
+}
+
+/* The unobserved time is no silence of a light last seen at *lit_ms (0: never seen). */
+static inline void pv_light_excuse(uint32_t now, uint32_t unobserved, uint32_t *lit_ms)
+{
+	if (*lit_ms)
+		*lit_ms = now - *lit_ms < unobserved ? now : *lit_ms + unobserved;
+}
+
+static inline bool pv_losi(uint32_t now, uint32_t lit_ms)
+{
+	return lit_ms && now - lit_ms > PV_LOSI_MS;
 }
 
 #endif

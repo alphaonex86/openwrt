@@ -60,7 +60,7 @@ struct pvo {
 	struct { u8 mac[ETH_ALEN]; u8 slot; bool used; u32 seen_ms; } mac[PVO_MACS];
 	u32 lit_ms[GPON_OLT_PON_ONUS];	/* per slot, when its light was last seen; 0 = never (LOSi unarmed) */
 	u64 us_frames, ds_frames, wire_drop;
-	u32 tick_ms;			/* the last tick: a late one re-arms LOSi (pv_tick_unobserved) */
+	u32 tick_ms;			/* the last tick: LOSi leaves out the time before a late one */
 	u64 tick_late;			/* ticks the host ran too late to observe the wire */
 	bool dark;			/* the downstream laser is off: nothing reaches the ODN */
 };
@@ -357,7 +357,7 @@ static void pvo_losi(u32 now)
 	unsigned int i;
 
 	for (i = 0; i < GPON_OLT_PON_ONUS; i++)
-		if (pvo->lit_ms[i] && now - pvo->lit_ms[i] > PV_LOSI_MS) {
+		if (pv_losi(now, pvo->lit_ms[i])) {
 			pvo->lit_ms[i] = 0;
 			gpon_olt_pon_los(&pvo->port.pon, gpon_olt_onu_id(i), now);
 		}
@@ -365,15 +365,15 @@ static void pvo_losi(u32 now)
 
 static void pvo_tick(struct timer_list *t)
 {
-	u32 now = pvo_now();
+	u32 now = pvo_now(), unobserved;
 	unsigned int i;
 
 	spin_lock_bh(&pvo->lock);
-	if (pv_tick_unobserved(now, &pvo->tick_ms)) {
+	unobserved = pv_unobserved_ms(now, &pvo->tick_ms);
+	if (unobserved) {
 		pvo->tick_late++;
 		for (i = 0; i < GPON_OLT_PON_ONUS; i++)
-			if (pvo->lit_ms[i])
-				pvo->lit_ms[i] = now;
+			pv_light_excuse(now, unobserved, &pvo->lit_ms[i]);
 	}
 	pvo_losi(now);
 	gpon_olt_port_tick(&pvo->port, pvo_now());

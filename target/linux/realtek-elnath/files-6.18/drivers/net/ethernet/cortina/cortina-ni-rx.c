@@ -1947,7 +1947,6 @@ static void cortina_ni_rx_my_mac_cam(struct cortina_ni *ni, const u8 *mac)
  * dev/MEASURED-cortina-ni-rx.c.md sec 64. */
 static void cortina_ni_rx_mymac_trap(struct cortina_ni *ni)
 {
-	bool l2_trap = !cortina_ni_hw_l3_fwd_active();
 	u32 det, ctrl, hi_p0;
 	unsigned int p;
 	const u8 *mac;
@@ -1960,32 +1959,22 @@ static void cortina_ni_rx_mymac_trap(struct cortina_ni *ni)
 	}
 	mac = ni->tx->netdev->dev_addr;
 
-	/* (A) NI-global my-MAC: CFG0=bytes0-3, CFG1[7:0]=byte4, ...
-	 * dev/MEASURED-cortina-ni-rx.c.md sec 65. */
+	/* (A) stock's aal_ni_set_mac_address: CFG0 = bytes 0-3, CFG1[7:0] = byte 4, byte 5 on each port MAC.
+	 * Armed as on stock: a routed frame still hits its L3FE flow (measured on the X400AXF, 2026-12-24). */
 	dev_emerg(ni->dev, "MYMAC 1: comparator A (0xa024/a028/a5c0)\n");
-	if (l2_trap) {
-		writel(((u32)mac[0] << 24) | ((u32)mac[1] << 16) |
-		       ((u32)mac[2] << 8) | mac[3],
-		       ni_base(ni) + CA_NI_L3FE_NI_MAC_CFG0);
-		ni_rmw(ni, CA_NI_L3FE_NI_MAC_CFG1, CA_NI_L3FE_NI_MAC_BYTE4,
-		       mac[4]);
-	} else {
-		writel(0, ni_base(ni) + CA_NI_L3FE_NI_MAC_CFG0);
-		ni_rmw(ni, CA_NI_L3FE_NI_MAC_CFG1, CA_NI_L3FE_NI_MAC_BYTE4, 0);
-	}
-	for (p = 0; p < CA_NI_MY_MAC_PORTS; p++)
-		ni_rmw(ni, CA_NI_PORT_STATIC_CFG(p), CA_NI_L3FE_PT_MAC_BYTE5,
-		       FIELD_PREP(CA_NI_L3FE_PT_MAC_BYTE5, l2_trap ? mac[5] : 0));
+	writel(((u32)mac[0] << 24) | ((u32)mac[1] << 16) | ((u32)mac[2] << 8) | mac[3],
+	       ni_base(ni) + CA_NI_L3FE_NI_MAC_CFG0);
+	ni_rmw(ni, CA_NI_L3FE_NI_MAC_CFG1, CA_NI_L3FE_NI_MAC_BYTE4, mac[4]);
+	for (p = 0; p < CA_NI_PORT_COUNT; p++)
+		if (CA_NI_MY_MAC_PORTS & BIT(p))
+			ni_rmw(ni, CA_NI_PORT_STATIC_CFG(p), CA_NI_L3FE_PT_MAC_BYTE5,
+			       FIELD_PREP(CA_NI_L3FE_PT_MAC_BYTE5, mac[5]));
 
 	/* enable my-MAC detection (0x3400 b21 chk_mymac_for_lan left 0 = stock).
 	 * Unconditional - kept SET under hw_l3_fwd too (stock keeps it set;
 	 * clearing it broke GPON/OMCI - see the block comment above). */
 	dev_emerg(ni->dev, "MYMAC 2: my_mac_enable (0x3218 bit2)\n");
 	ni_rmw(ni, CA_NI_L3FE_SPCL_PKT_DET_CFG, 0, CA_NI_L3FE_MY_MAC_EN);
-
-	if (!l2_trap)
-		dev_info(ni->dev,
-			 "mymac-trap: comparator A cleared under hw_l3_fwd (0x3218 my_mac_enable kept stock/set) -> transit rides FDB into L3FE\n");
 
 	if (!ni->ne_stock) {	/* else the LPB profiles are stock's, applied from DT */
 		/* ★ match stock STG0 LPB profiles + ldpid_map (tier-1; ours ...

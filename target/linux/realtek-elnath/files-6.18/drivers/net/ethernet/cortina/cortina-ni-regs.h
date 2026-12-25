@@ -832,7 +832,7 @@ enum cortina_ni_win {
  * ca_ni_cpu_tag_init enables this ONLY on RTK_NI_PORT_4 (the external RTL-switch
  * uplink), never the internal GPHY ports - so wiring it on port 0 is a clean-
  * room design extension, not stock behaviour. */
-/* full stock-measured value (all ports read 0xCB000200 live on stock): low word
+/* full stock-measured value (ports 0-4 and 6 read 0xCB000200 live on stock, port 5 0x00000200): low word
  * int_cfg=0/phy_mode=0/lpbk=0 + bit9, and [31:24] = mac_addr6, the last byte of the
  * unit's MAC (CA_NI_L3FE_PT_MAC_BYTE5), not a datapath enable. */
 #define CA_NI_PORT_GLB_CFG(p)		(0xa5c4 + (p) * CA_NI_PORT_STRIDE)
@@ -2328,7 +2328,7 @@ enum cortina_ni_win {
 #define  CA_NI_L3FE_NI_MAC_BYTE4	GENMASK(7, 0)
 #define CA_NI_L3FE_PT_PORT_STATIC_CFG	0xa5c0		/* [31:24] = MAC byte5 (port 0) */
 #define  CA_NI_L3FE_PT_MAC_BYTE5	GENMASK(31, 24)
-#define CA_NI_MY_MAC_PORTS		1		/* port MACs from 0 holding that byte */
+#define CA_NI_MY_MAC_PORTS		0x5f		/* bitmap: the port MACs stock gives that byte, 0-4 and 6 */
 /* enable (0x3400 bit21 chk_mymac_for_lan deliberately NOT set - stock has it 0) */
 #define CA_NI_L3FE_SPCL_PKT_DET_CFG	0x3218
 #define  CA_NI_L3FE_MY_MAC_EN		BIT(2)

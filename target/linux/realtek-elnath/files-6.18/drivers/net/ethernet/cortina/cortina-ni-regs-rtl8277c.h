@@ -333,7 +333,7 @@
 #define CA_NI_PORT_MAC_COUNT	6
 /* stock aal_ni_set_mac_address per port; the real unit holds the MAC byte on port 4, 0 on port 5 */
 #undef CA_NI_MY_MAC_PORTS
-#define CA_NI_MY_MAC_PORTS	5
+#define CA_NI_MY_MAC_PORTS	0x1f
 
 /* 0x2f04/0x2f08 are a performance monitor here (L2TE_PM_EVENT_CFG_0, L2TE_PM_STS), not a port map */
 #undef CA_NI_UNDECODED_WORDS

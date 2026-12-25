@@ -17,7 +17,7 @@ enum { LOCAL_PLAN = 1, LOCAL_GRAPH, LOCAL_ACS_DONE, LOCAL_ONLINE, LOCAL_WIFI_DON
 #define F_ACS		0x04	/* part of the TR-069 push */
 #define F_TABLE		0x08	/* a Set of one table row, read back by Get next */
 #define F_AUDIT		0x10	/* a mismatch re-provisions instead of failing */
-#define F_OPTIONAL	0x20	/* a Get whose failure leaves its values unread, never fails the ONU */
+#define F_OPTIONAL	0x20	/* its failure leaves that Get or ME missing, never fails the ONU */
 #define F_WIFI		0x40	/* part of the WiFi push: a failure fails only it */
 #define F_BAD		0x80	/* the builder could not lay the step out */
 
@@ -31,6 +31,8 @@ enum { LOCAL_PLAN = 1, LOCAL_GRAPH, LOCAL_ACS_DONE, LOCAL_ONLINE, LOCAL_WIFI_DON
 #define OLT_ADDRESS	1
 #define OLT_TD		1
 #define OLT_MAPPER	1	/* ME 130 instance of the first VLAN group */
+#define OLT_BCAST	0x0101	/* ME 268 and 281 of the broadcast GEM, past the service GEMs' */
+#define OLT_BCAST_PORT	0xffff	/* its ME 47, as the stock G01's */
 
 #define GET_VALUES	25	/* Get response value octets 11..35 */
 #define NEXT_VALUES	29	/* Get next response value octets 11..39 */
@@ -228,6 +230,10 @@ static void fault(struct gpon_olt_omci *o, u8 why, u8 attr, u32 want, u32 got)
 	o->sub = SUB_NONE;
 	if (s->flags & F_OPTIONAL) {
 		o->optional_miss++;
+		if (s->mt != OMCI_MT_GET) {
+			o->readback_diff++;
+			o->readback_last = f;
+		}
 		o->cur++;
 		return;
 	}
@@ -603,8 +609,8 @@ const char *gpon_olt_gems_check(const struct gpon_olt_profile *p)
 	if (pl.too_many_tconts)
 		return "too many T-CONTs";
 	for (i = 0; i < pl.n; i++) {
-		if (!pl.g[i].gem || pl.g[i].gem > 0xfff || !pl.g[i].alloc || pl.g[i].alloc > 0xfff)
-			return "a GEM port or Alloc-ID out of 1..4095";
+		if (!pl.g[i].gem || pl.g[i].gem >= GPON_MCAST_GEM_PORT || !pl.g[i].alloc || pl.g[i].alloc > 0xfff)
+			return "a GEM port out of 1..4094 (4095: broadcast) or an Alloc-ID out of 1..4095";
 		if (pl.g[i].vlan > 4094)
 			return "a VLAN out of 0..4094";
 		if (!pl.g[i].pbits)
@@ -793,6 +799,24 @@ static u16 group_tci(const struct gpon_olt_profile *p, const struct olt_plan *pl
 	return (u16)((vlan == p->vlan ? p->pbit << 13 : 0) | vlan);
 }
 
+/* Downstream broadcast and multicast: GEM port 4095 into the bridge, the stock G01's four messages.  Created once after
+ * the MIB reset: a live ONU answered a delete and re-create with 0 and passed no broadcast until its reboot. */
+static void plan_broadcast(struct gpon_olt_omci *o)
+{
+	static const u8 every_group[12] = { GPON_MCAST_GEM_PORT >> 8, GPON_MCAST_GEM_PORT & 0xff, 0, 0,
+					    224, 0, 0, 0, 239, 255, 255, 255 };
+	struct gpon_olt_step *s = create(o, OMCI_ME_GEM_CTP, OLT_BCAST, F_OPTIONAL);
+
+	put_num(s, 1, GPON_MCAST_GEM_PORT);
+	put_num(s, 2, 0);
+	put_num(s, 3, GPON_GEM_DS);
+	put_num(create(o, OMCI_ME_MCAST_GEM_IW_TP, OLT_BCAST, F_OPTIONAL), 1, OLT_BCAST);
+	s = add(o, GPON_OLT_PH_PROVISION, OMCI_MT_SET, OMCI_ME_MCAST_GEM_IW_TP, OLT_BCAST, F_MDS | F_OPTIONAL);
+	put_str(s, 9, every_group, sizeof(every_group));
+	bridge_port(create(o, OMCI_ME_MAC_BRIDGE_PORT, OLT_BCAST_PORT, F_OPTIONAL), 0xff, OMCI_BRIDGE_TP_MCAST_GEM_IW,
+		    OLT_BCAST, 0);
+}
+
 static void plan_service(struct gpon_olt_omci *o)
 {
 	const struct gpon_olt_profile *p = &o->prof;
@@ -884,6 +908,7 @@ static void plan_service(struct gpon_olt_omci *o)
 			put_num(s, 3, 1);
 		}
 	}
+	plan_broadcast(o);
 
 	get(o, GPON_OLT_PH_VERIFY, OMCI_ME_ONU_DATA, 0, OMCI_ATTR_BIT(1), 0);
 	add(o, GPON_OLT_PH_VERIFY, OMCI_MT_MIB_UPLOAD, OMCI_ME_ONU_DATA, 0, 0);

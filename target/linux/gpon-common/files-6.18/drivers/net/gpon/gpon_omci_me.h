@@ -163,6 +163,8 @@ struct omci_slot {
 #define OMCI_BRIDGE_TP_GEM_IW 5
 /* ... and on an 802.1p mapper service profile (ME 130) */
 #define OMCI_BRIDGE_TP_PBIT_MAPPER 3
+/* ... and on a multicast GEM interworking TP (ME 281) */
+#define OMCI_BRIDGE_TP_MCAST_GEM_IW 6
 
 /* ME 131 OLT-G as the OLT last wrote it: vendor (4), equipment ID (20),
  * version (14), time of day (14). */

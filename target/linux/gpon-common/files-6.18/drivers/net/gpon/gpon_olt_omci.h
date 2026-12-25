@@ -253,7 +253,7 @@ struct gpon_olt_omci {
 	u32 upload_opaque;
 	u32 upload_suspect;
 	u32 upload_disagree;
-	u32 readback_diff;	/* values the ONU reads back otherwise than a Create/Set it answered 0 for */
+	u32 readback_diff;	/* values read back otherwise than provisioned, and refused optional steps */
 	struct gpon_olt_fail readback_last;	/* the last of them: class, instance, attribute, want, got */
 	u32 resyncs;
 	u32 starts;

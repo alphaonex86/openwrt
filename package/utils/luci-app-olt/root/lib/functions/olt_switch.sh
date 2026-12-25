@@ -457,6 +457,13 @@ olt_port_lock() {
 	bridge link set dev "$p" locked "$want" || { echo "mac limit: $p refused locked $want" >&2; return 1; }
 }
 
+# olt_mirror_add <dev> <ingress|egress> <dest>: by the switch when it can (a flow it forwards never reaches the CPU), else
+# by the CPU
+olt_mirror_add() {
+	tc filter add dev "$1" "$2" pref "$OLT_MIRROR_PREF" matchall skip_sw action mirred egress mirror dev "$3" 2>/dev/null ||
+		tc filter add dev "$1" "$2" pref "$OLT_MIRROR_PREF" matchall action mirred egress mirror dev "$3"
+}
+
 # olt_mirror_apply: the mirror (UCI olt.mirror) as tc matchall + mirred filters, rewritten only on a change
 olt_mirror_apply() {
 	local want= have= dest p dir dev err=
@@ -478,7 +485,7 @@ olt_mirror_apply() {
 		shift 3
 		tc qdisc show dev "$dev" | grep -q clsact || tc qdisc add dev "$dev" clsact ||
 			{ echo "mirror: no clsact on $dev" >&2; err=1; continue; }
-		tc filter add dev "$dev" "$dir" pref "$OLT_MIRROR_PREF" matchall action mirred egress mirror dev "$dest" ||
+		olt_mirror_add "$dev" "$dir" "$dest" ||
 			{ echo "mirror: $dev $dir to $dest refused" >&2; err=1; continue; }
 		echo "$dev $dir $dest" >> "$OLT_MIRROR_STATE"
 	done

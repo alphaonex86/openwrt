@@ -411,6 +411,7 @@ void cortina_ni_xfi_pause_get(struct cortina_ni *ni, bool *tx, bool *rx);
 void cortina_ni_xfi_pause_set(struct cortina_ni *ni, bool tx, bool rx);
 extern const struct eth_reg_range cortina_ni_xfi_regs[];
 int cortina_ni_rate_limit(void *owner, unsigned int port, bool egress, u32 kbps);
+int cortina_ni_mirror(void *owner, unsigned int port, bool egress, unsigned int dest, bool on);
 /* RTL8277C: tc flower MAC pairs to the L3FE main hash (cortina-ni-l2flow.c) */
 int cortina_ni_l2flow_probe(struct cortina_ni *ni);
 int cortina_ni_l2flow(void *owner, unsigned int port, struct flow_cls_offload *f);

@@ -471,6 +471,17 @@ static_assert(CA_NI_RX_CPU_POOL_PHYS >= 0x09240000u + 0x295d * 2048u, "the CPU p
 #undef CA_NI_QM_EPP64_INT_EN2_STOCK
 #define CA_NI_QM_EPP64_INT_EN2_STOCK	0x000000f0u	/* EQ refill enables, EQ4..EQ7; no handler of ours */
 
+/* The mirror engine (MIRE): CA_MIRE_SESSIONS, each a rule and an action word */
+#define CA_MIRE_RULE(s)		(0x1f04 + 4 * (s))
+#define  CA_MIRE_LDPID		GENMASK(15, 10)	/* the port it leaves by, CA_MIRE_BY_LDPID */
+#define  CA_MIRE_LSPID		GENMASK(21, 16)	/* the port it came by, CA_MIRE_BY_LSPID */
+#define  CA_MIRE_MODE		GENMASK(24, 22)	/* 0: the session is off */
+#define  CA_MIRE_BY_LSPID	1
+#define  CA_MIRE_BY_LDPID	2
+#define CA_MIRE_ACT(s)		(0x1f14 + 4 * (s))
+#define  CA_MIRE_TO_LDPID	GENMASK(15, 10)
+#define CA_MIRE_SESSIONS	4
+
 /* the socket rate limits (cortina-ni-te.c): L2TE port policer (ingress) and port shaper (egress), stock's
  * aal_l2_te_policer_port_cfg_set/_profile_set and aal_l2_te_shaper_port_tbc_set */
 #define CA_TE_POL_CFG(p)	(0x255c + 4 * (p))

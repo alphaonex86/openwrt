@@ -50,6 +50,9 @@ struct eth_port_ops {
 	unsigned int	(*regs)(void *owner, unsigned int port, bool xge, u32 *pairs);
 	/* tc matchall + police offload: the socket's ingress or egress rate in kbps, 0 = unlimited (NULL: none) */
 	int		(*rate_limit)(void *owner, unsigned int port, bool egress, u32 kbps);
+	/* tc matchall + mirred mirror offload: socket @dest gets a copy of what the socket receives (@egress: is sent),
+	 * the frames the CPU never sees included; @on false ends it (NULL: none) */
+	int		(*mirror)(void *owner, unsigned int port, bool egress, unsigned int dest, bool on);
 	/* tc flower offload on the socket's ingress: @f's command for frames entering @port (NULL: none) */
 	int		(*flower)(void *owner, unsigned int port, struct flow_cls_offload *f);
 	const char	*driver;
@@ -69,6 +72,7 @@ struct eth_port {
 	bool			registered;
 	bool			pause_forced, pause_tx, pause_rx;	/* ethtool -A, replayed at an XFI link-up */
 	unsigned long		rate_cookie[2];	/* the matchall each direction's rate came from (ingress, egress) */
+	unsigned long		mirror_cookie[2];	/* and its mirror */
 	struct phylink		*pl;		/* serdes: phylink drives it (CONFIG_PHYLINK) */
 	struct phylink_config	pl_cfg;
 	struct phylink_pcs	pcs;
@@ -416,14 +420,57 @@ static inline int eth_port_rate(struct eth_port *p, bool egress, struct tc_cls_m
 	return ret;
 }
 
-static inline int eth_port_rate_cb(enum tc_setup_type type, void *data, void *priv, bool egress)
+/* One mirror per direction, to another socket of the same switch; skip_sw only, or the CPU would copy its frames again. */
+static inline int eth_port_mirror(struct eth_port *p, bool egress, struct tc_cls_matchall_offload *f)
+{
+	struct netlink_ext_ack *extack = f->common.extack;
+	const struct net_device *dest;
+	const struct eth_port *to;
+	int ret;
+
+	if (f->command == TC_CLSMATCHALL_DESTROY) {
+		ret = p->ops->mirror(p->owner, p->id, egress, 0, false);
+		if (!ret)
+			p->mirror_cookie[egress] = 0;
+		return ret;
+	}
+	if (p->mirror_cookie[egress]) {
+		NL_SET_ERR_MSG_MOD(extack, "this direction already has its mirror");
+		return -EBUSY;
+	}
+	dest = f->rule->action.entries[0].dev;
+	to = dest && dest->netdev_ops == p->ndev->netdev_ops ? netdev_priv(dest) : NULL;
+	if (!f->common.skip_sw || !flow_offload_has_one_action(&f->rule->action) || !to || to->owner != p->owner ||
+	    to == p) {
+		NL_SET_ERR_MSG_MOD(extack, "skip_sw and one mirror to another socket only");
+		return -EOPNOTSUPP;
+	}
+	ret = p->ops->mirror(p->owner, p->id, egress, to->id, true);
+	if (ret)
+		NL_SET_ERR_MSG_MOD(extack, "no mirror session left");
+	else
+		p->mirror_cookie[egress] = f->cookie;
+	return ret;
+}
+
+static inline bool eth_port_is_mirror(const struct eth_port *p, bool egress, const struct tc_cls_matchall_offload *f)
+{
+	if (f->command == TC_CLSMATCHALL_REPLACE)
+		return flow_action_has_entries(&f->rule->action) &&
+		       f->rule->action.entries[0].id == FLOW_ACTION_MIRRED;
+	return f->command == TC_CLSMATCHALL_DESTROY && p->mirror_cookie[egress] == f->cookie;
+}
+
+static inline int eth_port_matchall_cb(enum tc_setup_type type, void *data, void *priv, bool egress)
 {
 	struct tc_cls_matchall_offload *f = data;
 	struct eth_port *p = priv;
 
-	if (type != TC_SETUP_CLSMATCHALL || f->common.chain_index || !p->ops->rate_limit)
+	if (type != TC_SETUP_CLSMATCHALL || f->common.chain_index)
 		return -EOPNOTSUPP;
-	return eth_port_rate(p, egress, f);
+	if (eth_port_is_mirror(p, egress, f))
+		return p->ops->mirror ? eth_port_mirror(p, egress, f) : -EOPNOTSUPP;
+	return p->ops->rate_limit ? eth_port_rate(p, egress, f) : -EOPNOTSUPP;
 }
 
 static inline int eth_port_in_cb(enum tc_setup_type type, void *data, void *priv)
@@ -433,12 +480,12 @@ static inline int eth_port_in_cb(enum tc_setup_type type, void *data, void *priv
 
 	if (type == TC_SETUP_CLSFLOWER)
 		return p->ops->flower && !f->common.chain_index ? p->ops->flower(p->owner, p->id, f) : -EOPNOTSUPP;
-	return eth_port_rate_cb(type, data, priv, false);
+	return eth_port_matchall_cb(type, data, priv, false);
 }
 
-static inline int eth_port_rate_out_cb(enum tc_setup_type type, void *data, void *priv)
+static inline int eth_port_out_cb(enum tc_setup_type type, void *data, void *priv)
 {
-	return eth_port_rate_cb(type, data, priv, true);
+	return eth_port_matchall_cb(type, data, priv, true);
 }
 
 static inline int eth_port_setup_tc(struct net_device *ndev, enum tc_setup_type type, void *type_data)
@@ -448,13 +495,12 @@ static inline int eth_port_setup_tc(struct net_device *ndev, enum tc_setup_type 
 	struct flow_block_offload *f = type_data;
 	bool egress;
 
-	if (type != TC_SETUP_BLOCK || (!p->ops->rate_limit && !p->ops->flower))
+	if (type != TC_SETUP_BLOCK || (!p->ops->rate_limit && !p->ops->mirror && !p->ops->flower))
 		return -EOPNOTSUPP;
 	egress = f->binder_type == FLOW_BLOCK_BINDER_TYPE_CLSACT_EGRESS;
 	if (!egress && f->binder_type != FLOW_BLOCK_BINDER_TYPE_CLSACT_INGRESS)
 		return -EOPNOTSUPP;
-	return flow_block_cb_setup_simple(f, &block_cbs, egress ? eth_port_rate_out_cb : eth_port_in_cb, p, p,
-					  false);
+	return flow_block_cb_setup_simple(f, &block_cbs, egress ? eth_port_out_cb : eth_port_in_cb, p, p, false);
 }
 
 /* The tables live in the one function that hands them out: only the translation unit calling it holds a copy. */

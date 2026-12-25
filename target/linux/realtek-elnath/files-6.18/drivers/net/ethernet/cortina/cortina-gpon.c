@@ -52,8 +52,14 @@
 #include "gpon_omci_mic.h"	/* G.984.4 MIC dialect: gpon_omci_mic_conv() */
 #include "gpon_gem_us.h"	/* upstream GEM/T-CONT mapping + bind verdict */
 #include "gpon_data_plan.h"	/* armed-vs-provisioned reconcile + undo verdict */
+#include "gpon_log.h"	/* the protocol log: gpon_log_raw() */
+#include "gpon_mon.h"	/* the control plane as packets, gponmon0 */
+#include "gpon_timing.h"	/* /proc/gpon_timing */
 
 #define DRV_NAME		"cortina-gpon"
+
+/* The protocol's events; dmesg (dev_*) keeps the device's own. */
+#define cg_log(fmt, ...)	gpon_log_raw(DRV_NAME ": " fmt, ##__VA_ARGS__)
 
 /* PON register window (from the DT reg entry ): phys 0x4_F5500000, 48 KiB. */
 #define CG_PON_WINDOW_PHYS	0x4f5500000ULL
@@ -432,6 +438,7 @@ static_assert(GPON_GEM_US_RANGE_OK(CG_DATA_GEM_IDX, CG_PUC_QUEUE_PER_TCONT,
 #define CG_EVT_OMCI_LIMIT 16 /* reserve the original sixteen IRQ slots */
 struct cg_evt {
 	u8 type;
+	u64 rx_ns;			/* CG_EVT_OMCI: when the request arrived */
 	union {
 		struct {
 			u32 intr;
@@ -479,6 +486,8 @@ struct cortina_gpon {
 	u32 ingress_generation; /* rejects a producer delayed across identity reset */
 	bool ingress_open;
 	u32 omci_queue_drop;
+	struct gpon_marks marks;	/* the activation timeline */
+	struct gpon_lat turnaround;	/* OMCI request in -> response handed to TX, under omci_lock */
 	struct work_struct isr_work;
 	u32 irq_count;			/* ISR entries that found PON work */
 	u32 evt_drop;			/* events lost to a full ring */
@@ -1358,7 +1367,7 @@ static void cg_frame_var_update(struct cortina_gpon *cg)
 	if ((us & 0x1ff) == fv)
 		return;
 	writel((us & ~0x1ffu) | fv, cg->mac + CG_REG_US);
-	dev_info(cg->dev, "us.frame_var = 0x%03x (t3_preamble 0x%08x)\n", fv, t3);
+	cg_log("us.frame_var = 0x%03x (t3_preamble 0x%08x)\n", fv, t3);
 }
 
 static inline u32 cg_mac_rd(struct cortina_gpon *cg, u32 off)
@@ -1439,6 +1448,11 @@ static u32 cg_now_ms(void)
 	return jiffies_to_msecs(jiffies);
 }
 
+static void cg_mark(u32 *m)
+{
+	gpon_mark(m, (u32)div_u64(ktime_get_boottime_ns(), NSEC_PER_MSEC));
+}
+
 static void cg_reroll(struct cortina_gpon *cg)
 {
 	cg_ingress_stop(cg);
@@ -1488,9 +1502,9 @@ static void cg_coldstart_work(struct work_struct *work)
 		cg->coldstart_tries = 0;	/* fresh episode = fresh fast budget */
 		if (dwell_over) {
 			cg->coldstart_rolls++;
-			dev_warn(cg->dev, "O%u held past the dwell rule (O3 %u ms, O4 %u ms) - re-roll #%u\n",
-				 state + 1, GPON_DWELL_O3_TICKS * GPON_DWELL_TICK_MS,
-				 GPON_DWELL_TO1_TICKS * GPON_DWELL_TICK_MS, cg->coldstart_rolls);
+			cg_log("O%u held past the dwell rule (O3 %u ms, O4 %u ms) - re-roll #%u\n",
+			       state + 1, GPON_DWELL_O3_TICKS * GPON_DWELL_TICK_MS,
+			       GPON_DWELL_TO1_TICKS * GPON_DWELL_TICK_MS, cg->coldstart_rolls);
 			cg_reroll(cg);
 			cg_sched(cg, &cg->coldstart_work, 5 * HZ);
 			goto out;
@@ -1651,7 +1665,7 @@ static int cg_tcont_unbind(struct cortina_gpon *cg, u32 alloc,
 			     NULL, write_issued))	/* both callers dev_err on the
 							 * failure themselves */
 		return -ETIMEDOUT;
-	dev_info(cg->dev, "T-CONT CAM[alloc %u] invalidated (stale)\n", alloc);
+	cg_log("T-CONT CAM[alloc %u] invalidated (stale)\n", alloc);
 	return 0;
 }
 
@@ -1711,7 +1725,7 @@ static int cg_omcc_tcont_bind(struct cortina_gpon *cg, u32 alloc_id)
 					 * succeeded: a bind that timed out leaves
 					 * the shadow invalid, so the post-O5
 					 * supervisor retries it on the next tick */
-	dev_info(cg->dev, "OMCC: T-CONT[0] bound to alloc-id %u\n", cg->omcc_alloc);
+	cg_log("OMCC: T-CONT[0] bound to alloc-id %u\n", cg->omcc_alloc);
 	return 0;
 }
 
@@ -1726,8 +1740,8 @@ static int cg_omcc_gem_bind(struct cortina_gpon *cg, u32 gem_id)
 		return -ETIMEDOUT;
 
 	cg->omcc_gem = gpon_gem_us_port_id(gem_id);
-	dev_info(cg->dev, "OMCC: us-gem 0..%d bound to GEM port-id %u\n",
-		 CG_OMCC_US_GEM_IDX_NUM - 1, cg->omcc_gem);
+	cg_log("OMCC: us-gem 0..%d bound to GEM port-id %u\n",
+	       CG_OMCC_US_GEM_IDX_NUM - 1, cg->omcc_gem);
 	return 0;
 }
 
@@ -1962,11 +1976,10 @@ static void cg_data_try_install(struct cortina_gpon *cg,
 		us_slots = &ride;
 		us_tcont = CG_OMCC_TCONT_IDX;
 		rides_omcc = true;
-		dev_info(cg->dev,
-			 "data alloc %u == OMCC alloc: single-alloc OLT, data RIDES the OMCC T-CONT %u (US VoQ %u..%u; OMCI keeps the top %u by strict priority)\n",
-			 alloc, us_tcont, ride.base,
-			 ride.base + ride.count - 1,
-			 GPON_GEM_US_OMCI_RESERVED_SLOTS);
+		cg_log("data alloc %u == OMCC alloc: single-alloc OLT, data RIDES the OMCC T-CONT %u (US VoQ %u..%u; OMCI keeps the top %u by strict priority)\n",
+		       alloc, us_tcont, ride.base,
+		       ride.base + ride.count - 1,
+		       GPON_GEM_US_OMCI_RESERVED_SLOTS);
 		break;
 	case GPON_GEM_US_BIND_TCONT:
 		/* NULL label: this function gives up SILENTLY on a table ...
@@ -2019,18 +2032,16 @@ static void cg_data_try_install(struct cortina_gpon *cg,
 
 		cg_pdc_map_entry(idx, CG_OMCC_US_GEM_IDX_NUM, &d0, &d1);
 		if (i == 0 && cortina_ni_hw_l3_fwd_active() && cg_hw_l3_ds) {
-			dev_info(cg->dev,
-				 "PDC: data GEM idx %u -> L3_WAN (HW L3-forward DS armed)\n",
-				 idx);
+			cg_log("PDC: data GEM idx %u -> L3_WAN (HW L3-forward DS armed)\n",
+			       idx);
 		} else {
 			d0 = CG_PDC_D0_LDPID(CG_LPORT_CPU_0) |
 			     CG_PDC_D0_LSPID(CG_LPORT_PON) |
 			     CG_PDC_D0_FE_BYPASS | CG_PDC_D0_NO_DROP;
 			if (i == 0)
-				dev_info(cg->dev,
-					 "PDC: data GEM idx %u -> CPU_0 + FE_BYPASS (hw_l3_fwd=%d hw_l3_ds=%d) - DS frames BYPASS the L3FE, so no DS HW-flow entry can be hit; set cortina_gpon.hw_l3_ds=1 to route DS into the L3FE\n",
-					 idx, cortina_ni_hw_l3_fwd_active(),
-					 cg_hw_l3_ds);
+				cg_log("PDC: data GEM idx %u -> CPU_0 + FE_BYPASS (hw_l3_fwd=%d hw_l3_ds=%d) - DS frames BYPASS the L3FE, so no DS HW-flow entry can be hit; set cortina_gpon.hw_l3_ds=1 to route DS into the L3FE\n",
+				       idx, cortina_ni_hw_l3_fwd_active(),
+				       cg_hw_l3_ds);
 		}
 		if (cg_pdc_map_write(cg, idx, d0, d1))
 			return;
@@ -2045,6 +2056,7 @@ static void cg_data_try_install(struct cortina_gpon *cg,
 		return;
 
 	cg->data_installed = true;
+	cg_mark(&cg->marks.data_ms);
 	cg->data_rides_omcc = rides_omcc;
 	/* the TX header's ldpid and policer id must target the SAME T-CONT, or
 	 * the frames are queued where no grant ever arrives */
@@ -2056,11 +2068,10 @@ static void cg_data_try_install(struct cortina_gpon *cg,
 	/* report the LIVE data-path identity to the L3FE offload backend (the
 	 * US hit-action's mcgid/T-CONT source - never a compiled-in constant) */
 	cortina_ni_gpon_data_path_set(cg->hw_data_gem, (u8)us_tcont);
-	dev_info(cg->dev,
-		 "DATA path UP%s: alloc %u -> T-CONT %u, gem %u (US VoQ %u, DS idx %u), bcast %u -> idx %u\n",
-		 rides_omcc ? " (riding the OMCC T-CONT)" : "",
-		 alloc, us_tcont, gem, gpon_gem_us_index(us_slots, 0),
-		 CG_DATA_GEM_IDX, CG_MCAST_GEM_ID, CG_MCAST_GEM_IDX);
+	cg_log("DATA path UP%s: alloc %u -> T-CONT %u, gem %u (US VoQ %u, DS idx %u), bcast %u -> idx %u\n",
+	       rides_omcc ? " (riding the OMCC T-CONT)" : "",
+	       alloc, us_tcont, gem, gpon_gem_us_index(us_slots, 0),
+	       CG_DATA_GEM_IDX, CG_MCAST_GEM_ID, CG_MCAST_GEM_IDX);
 	if (cg->wan_ndev)
 		netif_carrier_on(cg->wan_ndev);
 }
@@ -2092,7 +2103,7 @@ static void cg_datapath_reset(struct cortina_gpon *cg)
 	 * -- the watchdog would inherit what remained of the supervisor's 30 s deadline
 	 * and could re-roll the SerDes in the middle of a healthy Deactivate re-range. */
 	cg_sched_mod(cg, &cg->coldstart_work, 15 * HZ);
-	dev_warn(cg->dev, "O5 exit: datapath reset (OMCC + data down, CAM shadow kept)\n");
+	cg_log("O5 exit: datapath reset (OMCC + data down, CAM shadow kept)\n");
 }
 
 /* Try to bring the OMCC link up: needs O5 + HW-filled omci_port.en. */
@@ -2152,8 +2163,8 @@ static void cg_omcc_try_up(struct cortina_gpon *cg, u8 state)
 	if (!(omci_port & CG_OMCI_PORT_EN)) {
 		/* an en=0 Configure_Port-ID transient: write NOTHING and keep the
 		 * link -- the following en=1 re-latch binds the final id */
-		dev_info(cg->dev, "O5 but omci_port not enabled yet (0x%08x)\n",
-			 omci_port);
+		cg_log("O5 but omci_port not enabled yet (0x%08x)\n",
+		       omci_port);
 		return;
 	}
 	want = CG_OMCI_PORT_ID(omci_port);
@@ -2175,9 +2186,8 @@ static void cg_omcc_try_up(struct cortina_gpon *cg, u8 state)
 				want, cg->omcc_gem);
 			return;
 		}
-		dev_info(cg->dev,
-			 "OMCC gem re-assigned mid-O5 -> %u (transport rebound; responder session kept)\n",
-			 cg->omcc_gem);
+		cg_log("OMCC gem re-assigned mid-O5 -> %u (transport rebound; responder session kept)\n",
+		       cg->omcc_gem);
 		return;
 	case GPON_OMCC_INSTALL:
 		break;
@@ -2192,8 +2202,8 @@ static void cg_omcc_try_up(struct cortina_gpon *cg, u8 state)
 		return;
 	}
 	cg->omcc_up = true;
-	dev_info(cg->dev, "OMCC link UP (alloc %u, gem %u) - ready for OMCI\n",
-		 cg->omcc_alloc, cg->omcc_gem);
+	cg_log("OMCC link UP (alloc %u, gem %u) - ready for OMCI\n",
+	       cg->omcc_alloc, cg->omcc_gem);
 
 	/* Stage C: arm the G.988 responder on a fresh MIB. The ME-256 ...
 	 * dev/MEASURED-cortina-gpon.c.md sec 93. */
@@ -2216,8 +2226,8 @@ static void cg_omcc_try_up(struct cortina_gpon *cg, u8 state)
 		cg->veip_avc_retry_ms = 0;
 		cg_sched(cg, &cg->veip_avc_work, 31 * HZ);
 		gpon_sn_format(cg->sn, sn_str);
-		dev_info(cg->dev, "OMCI responder armed (%u MIB rows, mds seed 200, sn %s)\n",
-			 cg->omci->nrows, sn_str);
+		cg_log("OMCI responder armed (%u MIB rows, mds seed 200, sn %s)\n",
+		       cg->omci->nrows, sn_str);
 	}
 }
 
@@ -2229,6 +2239,7 @@ static int cg_omci_tx(struct cortina_gpon *cg, const u8 *pdu48)
 {
 	int ret = -ENODEV;
 
+	gpon_mon_frame(GPON_MON_OMCI, 1, pdu48, OMCI_LEN);
 	if (IS_REACHABLE(CONFIG_CORTINA_NI))
 		ret = cortina_ni_pon_tx(pdu48, OMCI_LEN);
 	if (ret) {
@@ -2388,7 +2399,7 @@ static void cg_veip_avc_work(struct work_struct *work)
 
 	if (!cg_omci_tx(cg, frame)) {
 		cg->veip_avc_retry_ms = 0;
-		dev_info(cg->dev, "VEIP oper-up AVC emitted (~31s post-O5)\n");
+		cg_log("VEIP oper-up AVC emitted (~31s post-O5)\n");
 		goto out;
 	}
 
@@ -2554,7 +2565,7 @@ static void cg_omci_trace_one(struct cortina_gpon *cg, const u8 *pdu,
 		return;
 	gpon_omci_diag_line(pdu, len, n == OMCI_LEN ? resp : NULL, n,
 			    line, sizeof(line));
-	dev_info(cg->dev, "OMCI DS: %s\n", line);
+	cg_log("OMCI DS: %s\n", line);
 }
 
 /* DS OMCI receive: the NI CPU-RX hook hands us each OMCI PDU ...
@@ -2572,7 +2583,7 @@ static void cg_rx_omci(const u8 *pdu, unsigned int len)
 	generation = READ_ONCE(cg->ingress_generation);
 	if (len < 8) {
 		cg->omci_rx_short++;
-		return;
+		goto refused;
 	}
 	cg->omci_rx++;
 
@@ -2584,7 +2595,7 @@ static void cg_rx_omci(const u8 *pdu, unsigned int len)
 		/* ★ THE DECODE IS THE CORE'S (gpon_omci_describe), ...
 		 * dev/MEASURED-cortina-gpon.c.md sec 100. */
 		gpon_omci_describe(pdu, len, det, sizeof(det));
-		dev_info(cg->dev, "DS OMCI #%u: %s\n", cg->omci_rx, det);
+		cg_log("DS OMCI #%u: %s\n", cg->omci_rx, det);
 	}
 
 	/* DS MIC self-check on the first PDUs: decides the CRC-32 ...
@@ -2600,8 +2611,8 @@ static void cg_rx_omci(const u8 *pdu, unsigned int len)
 		else
 			cg->omci_ds_crc_bad++;
 		if (cg->omci_rx <= 4)
-			dev_info(cg->dev, "DS OMCI MIC self-check: %s (want %08x be %08x le %08x)\n",
-				 gpon_mic_conv_name(conv), want, be, le);
+			cg_log("DS OMCI MIC self-check: %s (want %08x be %08x le %08x)\n",
+			       gpon_mic_conv_name(conv), want, be, le);
 	}
 
 	/* ★★★ THE MIC GATE, BEFORE STAGE D. The self-check above is ...
@@ -2612,7 +2623,7 @@ static void cg_rx_omci(const u8 *pdu, unsigned int len)
 			"DS OMCI: MIC does not verify (len %u, mt 0x%02x) -- frame DISCARDED, "
 			"acting on nothing in it; the OLT's AR retransmit is the recovery\n",
 			len, mt & 0x1f);
-		return;
+		goto refused;
 	}
 
 	/* Admission precedes common acceptance; AR retransmission can retry a
@@ -2623,6 +2634,7 @@ static void cg_rx_omci(const u8 *pdu, unsigned int len)
 		struct cg_evt *ev = &cg->evt[cg->evt_head % CG_EVT_RING_SZ];
 
 		ev->type = CG_EVT_OMCI;
+		ev->rx_ns = ktime_get_ns();
 		memcpy(ev->pdu, pdu, OMCI_LEN);
 		cg->evt_head++;
 		queued = true;
@@ -2630,8 +2642,13 @@ static void cg_rx_omci(const u8 *pdu, unsigned int len)
 		cg->omci_queue_drop++;
 	}
 	spin_unlock_irqrestore(&cg->evt_lock, flags);
-	if (queued)
-		cg_sched_now(cg, &cg->isr_work);
+	if (!queued)
+		goto refused;
+	cg_mark(&cg->marks.omci_ms);
+	cg_sched_now(cg, &cg->isr_work);
+	return;
+refused:	/* an admitted PDU reaches the monitor beside its answer, in cg_omci_process */
+	gpon_mon_frame(GPON_MON_OMCI, 0, pdu, len);
 }
 
 /* Bottom half: drain the event ring and run the FSM tracker + ...
@@ -2803,7 +2820,16 @@ static void cg_owed_avc_send(struct cortina_gpon *cg, const u8 *owed)
 	spin_unlock_bh(&cg->omci_lock);
 }
 
-static void cg_omci_process(struct cortina_gpon *cg, const u8 *pdu)
+static void cg_omci_turnaround(struct cortina_gpon *cg, u64 rx_ns)
+{
+	u64 us = div_u64(ktime_get_ns() - rx_ns, NSEC_PER_USEC);
+
+	spin_lock_bh(&cg->omci_lock);
+	gpon_lat_add(&cg->turnaround, (u32)min_t(u64, us, U32_MAX));
+	spin_unlock_bh(&cg->omci_lock);
+}
+
+static void cg_omci_process(struct cortina_gpon *cg, const u8 *pdu, u64 rx_ns)
 {
 	struct omci_accepted accepted = { .kind = OMCI_ACCEPT_NONE };
 	struct omci_data_binding binding;
@@ -2811,6 +2837,7 @@ static void cg_omci_process(struct cortina_gpon *cg, const u8 *pdu)
 	bool uni_pending = false;
 	int n = 0, m = 0;
 
+	gpon_mon_frame(GPON_MON_OMCI, 0, pdu, OMCI_LEN);
 	spin_lock_bh(&cg->omci_lock);
 	if (cg->omci_active) {
 		n = omci_onu_input_ex(cg->omci, pdu, OMCI_LEN, resp, &accepted);
@@ -2829,8 +2856,10 @@ static void cg_omci_process(struct cortina_gpon *cg, const u8 *pdu)
 		cg_data_try_install(cg, &binding);
 	if (accepted.kind == OMCI_ACCEPT_RESET)
 		cg_sched(cg, &cg->veip_avc_work, 31 * HZ);
-	if (n == OMCI_LEN)
+	if (n == OMCI_LEN) {
 		cg_omci_tx(cg, resp);
+		cg_omci_turnaround(cg, rx_ns);
+	}
 	if (m)
 		cg_owed_avc_send(cg, owed);
 	cg_selftest_answer(cg);
@@ -2846,6 +2875,25 @@ static void cg_omci_process(struct cortina_gpon *cg, const u8 *pdu)
 				  n == OMCI_LEN ? resp : NULL, n);
 	spin_unlock_bh(&cg->omci_lock);
 #endif
+}
+
+/* G.984.3 numbering, 1 = O1; 0 = a value the MAC does not name. */
+static unsigned int cg_ostate(u8 state)
+{
+	return state < 7 ? state + 1 : 0;
+}
+
+static void cg_state_note(struct cortina_gpon *cg, u8 state, u8 id)
+{
+	if (cg->last_state != state)
+		cg_log("ONU state O%u -> O%u (onu-id %u)\n", cg_ostate(cg->last_state),
+		       cg_ostate(state), id);
+	/* also in the kernel log: a saved console must show that this ONU lost its OLT */
+	if (cg->last_state == CG_STATE_OPERATION && state != CG_STATE_OPERATION)
+		dev_warn(cg->dev, "PON lost: O5 -> O%u (onu-id %u)\n", cg_ostate(state), id);
+	if (state == CG_STATE_OPERATION)
+		cg_mark(&cg->marks.o5_ms);
+	cg->last_state = state;
 }
 
 static void cg_isr_work(struct work_struct *work)
@@ -2874,22 +2922,18 @@ static void cg_isr_work(struct work_struct *work)
 		spin_unlock_irqrestore(&cg->evt_lock, flags);
 
 		if (ev.type == CG_EVT_OMCI) {
-			cg_omci_process(cg, ev.pdu);
+			cg_omci_process(cg, ev.pdu, ev.rx_ns);
 			mutex_unlock(&cg->sn_lock);
 			continue;
 		}
 		if (ev.intr & CG_INT_ONU_ST_CHG) {
 			u8 last = cg->last_state;
 
-			if (last != ev.state)
-				dev_info(cg->dev, "FSM %s -> %s (onu-id %u)\n",
-					 cg_state_name[last & 7],
-					 cg_state_name[ev.state & 7], ev.id);
+			cg_state_note(cg, ev.state, ev.id);
 			/* O5 exit = link down (vendor condition): leaving Operation ...
 			 * dev/MEASURED-cortina-gpon.c.md sec 105. */
 			if (cg_link_down_transition(last, ev.state))
 				cg_datapath_reset(cg);
-			cg->last_state = ev.state;
 		}
 
 		if ((ev.intr & CG_INT_ONU_ID) && ev.id != CG_ONU_ID_NONE)
@@ -2899,10 +2943,10 @@ static void cg_isr_work(struct work_struct *work)
 					ev.id);
 
 		if (ev.intr & CG_INT_DACT)
-			dev_warn(cg->dev, "Deactivate_ONU-ID received\n");
+			cg_log("Deactivate_ONU-ID received\n");
 
 		if (ev.intr & CG_INT_KSW)
-			dev_info(cg->dev, "Key_Switching_Time (AES rekey = next phase, no AES keys in use)\n");
+			cg_log("Key_Switching_Time (AES rekey = next phase, no AES keys in use)\n");
 
 		/* stock recomputes frame_var on every DS PLOAM (Extended_
 		 * Burst_Length may arrive/change any time in O2+) */
@@ -2934,12 +2978,11 @@ static void cg_isr_work(struct work_struct *work)
 
 		if (live == CG_STATE_OPERATION) {
 			if (cg->last_state != CG_STATE_OPERATION) {
-				dev_info(cg->dev,
-					 "reconcile: live FSM is %s while the tracker says %s (%u events dropped) - replaying from the register\n",
-					 cg_state_name[CG_STATE_OPERATION],
-					 cg_state_name[cg->last_state & 7],
-					 cg->evt_drop);
-				cg->last_state = CG_STATE_OPERATION;
+				cg_log("reconcile: live FSM is %s while the tracker says %s (%u events dropped) - replaying from the register\n",
+				       cg_state_name[CG_STATE_OPERATION],
+				       cg_state_name[cg->last_state & 7],
+				       cg->evt_drop);
+				cg_state_note(cg, CG_STATE_OPERATION, id);
 			}
 			/* A lost Assign_ONU-ID leaves the OMCC T-CONT unbound, so the ...
 			 * dev/MEASURED-cortina-gpon.c.md sec 108. */
@@ -3299,9 +3342,24 @@ static int cg_health_show(struct seq_file *s, void *v)
 		   "onu_state: %u\nlos: -1\noptics_backend: GN25L95\n",
 		   !cg->stopping, cg->activated && !cg->stopping,
 		   cg->optical_init_error,
-		   state < 7 ? state + 1 : 0);
+		   cg_ostate(state));
 	mutex_unlock(&cg->sn_lock);
 	return 0;
+}
+
+/* This MAC runs the activation FSM and PLOAM in silicon: no tick and no drain to time. */
+static int cg_timing_show(struct seq_file *s, void *v)
+{
+	struct cortina_gpon *cg = s->private;
+	const struct gpon_timing t = {
+		.marks = cg->marks,
+		.fsm_tick_ms = GPON_TIMING_NA,
+		.ds_irqs = GPON_TIMING_NA,
+		.ds_unsignalled = GPON_TIMING_NA,
+		.ds_parks = GPON_TIMING_NA,
+	};
+
+	return gpon_timing_render(s, &t, &cg->turnaround, &cg->omci_lock);
 }
 
 static int cg_proc_show(struct seq_file *m, void *v)
@@ -3700,6 +3758,7 @@ static int cortina_gpon_probe(struct platform_device *pdev)
 	unsigned int k;
 	char vendor[5];
 	u32 onu;
+	int ret;
 
 	cg = devm_kzalloc(dev, sizeof(*cg), GFP_KERNEL);
 	if (!cg)
@@ -3847,6 +3906,12 @@ static int cortina_gpon_probe(struct platform_device *pdev)
 		if (!cg->user_text_proc[k])
 			dev_err(dev, "/proc/%s could not be created\n", omci_user_texts[k].name);
 	}
+	if (!proc_create_single("gpon_log", 0444, NULL, gpon_log_show) ||
+	    !proc_create_single_data("gpon_timing", 0444, NULL, cg_timing_show, cg))
+		dev_err(dev, "/proc/gpon_log or /proc/gpon_timing could not be created\n");
+	ret = gpon_mon_register();
+	if (ret)
+		dev_err(dev, "gponmon netdev not registered (%d) -- no control-plane capture\n", ret);
 	platform_set_drvdata(pdev, cg);
 	dev_info(dev, "cortina-gpon phase-0 probe complete (/proc/gpon)\n");
 	return 0;
@@ -3865,6 +3930,8 @@ static void cortina_gpon_remove(struct platform_device *pdev)
 
 	proc_remove(cg->health_proc);
 	cg->health_proc = NULL;
+	remove_proc_entry("gpon_log", NULL);
+	remove_proc_entry("gpon_timing", NULL);
 	/*  2. /proc, which is a producer in its own right through sn_set */
 	if (cg->proc) {
 		proc_remove(cg->proc);
@@ -3920,6 +3987,7 @@ static void cortina_gpon_remove(struct platform_device *pdev)
 	 *    Nothing here holds sn_lock, which the work itself takes. */
 	cancel_delayed_work_sync(&cg->uni_apply_work);
 	cancel_delayed_work_sync(&cg->uni_link_work);
+	gpon_mon_unregister();
 	if (cg_singleton == cg)
 		cg_singleton = NULL;
 	cg_bosa_release();

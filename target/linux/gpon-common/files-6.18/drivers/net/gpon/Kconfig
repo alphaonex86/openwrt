@@ -207,6 +207,15 @@ config GPON_REGSEQ
 	  The register-sequence interpreter (gpon_regseq.c), selected by each
 	  family whose bring-up is written as a table.
 
+config GPON_ONU_LOG
+	bool
+	depends on GPON_CORE && NET
+	help
+	  What an ONU shell shows of its control plane, selected by each driver
+	  that calls it: the protocol log out of printk (/proc/gpon_log), the
+	  activation and OMCI timing record (/proc/gpon_timing) and the PLOAM
+	  and OMCI PDUs as packets (gponmon0). RAM: the 32768-byte log ring.
+
 config GPON_SOFT_WAN
 	bool
 	depends on GPON_CORE

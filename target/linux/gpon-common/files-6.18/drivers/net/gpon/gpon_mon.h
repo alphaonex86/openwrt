@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* TIER: CORE, header-only and pure: no MMIO, no allocator, no clock.
+/* TIER: CORE -- the encapsulation is pure and host-tested; gpon_mon.c owns the netdev.
  *
  * One PLOAM or OMCI PDU as an Ethernet frame, so a monitor netdev hands the GPON
  * control plane to packet sockets: tcpdump and Wireshark instead of printk. The
@@ -43,5 +43,10 @@ static inline unsigned int gpon_mon_encap(u8 *out, enum gpon_mon_proto proto, in
 		out[GPON_MON_HDR + i] = pdu[i];
 	return GPON_MON_HDR + len;
 }
+
+/* gponmon0, one per ONU: gpon_mon_frame() is safe from any context, registered or not. */
+int gpon_mon_register(void);
+void gpon_mon_unregister(void);
+void gpon_mon_frame(enum gpon_mon_proto proto, int upstream, const u8 *pdu, int len);
 
 #endif /* GPON_MON_H */

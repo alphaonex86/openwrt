@@ -4,61 +4,11 @@
 
 #include "luna_gpon_priv.h"
 
-/* The GPON/protocol log: a ring read at /proc/gpon_log, never printk (operator,
- * 2026-10-07: dmesg is for the device itself). Protocol events run in the FSM
- * timer, where a console line cost the production OLT's Password deadline.
- * Lines keep the dmesg spelling, so a reader only changes its source. */
-#define LUNA_LOG_BYTES	(32 * 1024)
-static char luna_log_buf[LUNA_LOG_BYTES];
-static unsigned int luna_log_head;
-static DEFINE_SPINLOCK(luna_log_lock);
-
-__printf(1, 2) void luna_log_raw(const char *fmt, ...)
-{
-	u64 ns = local_clock();
-	u32 us = do_div(ns, NSEC_PER_SEC) / NSEC_PER_USEC;
-	unsigned long flags;
-	char line[320];
-	va_list ap;
-	int n, i;
-
-	n = scnprintf(line, sizeof(line), "[%5llu.%06u] ", ns, us);
-	va_start(ap, fmt);
-	n += vscnprintf(line + n, sizeof(line) - n, fmt, ap);
-	va_end(ap);
-	spin_lock_irqsave(&luna_log_lock, flags);
-	for (i = 0; i < n; i++)
-		luna_log_buf[luna_log_head++ % LUNA_LOG_BYTES] = line[i];
-	spin_unlock_irqrestore(&luna_log_lock, flags);
-}
-
-#define GPON_UNSUP_LOG		luna_log_raw
+#define GPON_UNSUP_LOG		gpon_log_raw
 
 /* Anything this driver receives and cannot place leaves through ONE spelling. */
 #define GPON_UNSUP_SUBSYS	"luna-gpon"
 #include "gpon_unsup.h"		/* shared: the UNSUP report + its rate limit */
-
-static int luna_log_show(struct seq_file *s, void *v)
-{
-	char *snap = kvmalloc(LUNA_LOG_BYTES, GFP_KERNEL);
-	unsigned int head, len, i, start = 0;
-	unsigned long flags;
-
-	if (!snap)
-		return -ENOMEM;
-	spin_lock_irqsave(&luna_log_lock, flags);
-	head = luna_log_head;
-	len = min_t(unsigned int, head, LUNA_LOG_BYTES);
-	for (i = 0; i < len; i++)
-		snap[i] = luna_log_buf[(head - len + i) % LUNA_LOG_BYTES];
-	spin_unlock_irqrestore(&luna_log_lock, flags);
-	if (head > LUNA_LOG_BYTES)	/* the oldest line was overwritten in part */
-		while (start < len && snap[start++] != '\n')
-			;
-	seq_write(s, snap + start, len - start);
-	kvfree(snap);
-	return 0;
-}
 
 #define GPON_PHYS_BASE	0x1b700000u
 
@@ -138,76 +88,6 @@ static bool luna_omci_id_dirty;
 struct gpon_ploam luna_ploam;
 static u8 gpon_sn_bytes[8];		/* defined here for the same reason */
 
-/* gponmon0: every PLOAM and OMCI PDU as an Ethernet frame for packet sockets
- * (tcpdump, Wireshark), never printk. Down by default; while down a PDU costs
- * one flag test. Control plane only: the GEM data path never passes here. */
-static struct net_device *luna_mon;
-
-static netdev_tx_t luna_mon_xmit(struct sk_buff *skb, struct net_device *dev)
-{
-	dev_kfree_skb_any(skb);
-	return NETDEV_TX_OK;
-}
-
-static const struct net_device_ops luna_mon_ops = {
-	.ndo_start_xmit = luna_mon_xmit,
-};
-
-static void luna_mon_setup(struct net_device *dev)
-{
-	ether_setup(dev);
-	dev->netdev_ops = &luna_mon_ops;
-	/* Receive-only: no ARP, no IPv6 address, no multicast report of its own,
-	 * so a capture holds the control plane and nothing else. */
-	dev->flags = (dev->flags | IFF_NOARP) & ~IFF_MULTICAST;
-	dev->priv_flags |= IFF_NO_QUEUE | IFF_NO_ADDRCONF;
-}
-
-static void luna_mon_frame(enum gpon_mon_proto proto, int upstream, const u8 *pdu, int len)
-{
-	struct net_device *dev = READ_ONCE(luna_mon);
-	struct sk_buff *skb;
-
-	if (!dev || !netif_running(dev) || !pdu || len <= 0)
-		return;
-	skb = netdev_alloc_skb(dev, GPON_MON_HDR + len);
-	if (!skb) {
-		dev_core_stats_rx_dropped_inc(dev);
-		return;
-	}
-	gpon_mon_encap(skb_put(skb, GPON_MON_HDR + len), proto, upstream, pdu, len);
-	skb->protocol = eth_type_trans(skb, dev);
-	netif_rx(skb);
-}
-
-static void luna_mon_register(void)
-{
-	struct net_device *dev = alloc_netdev(0, "gponmon%d", NET_NAME_ENUM, luna_mon_setup);
-
-	if (!dev) {
-		pr_err("luna-gpon: gponmon netdev not allocated -- no control-plane capture\n");
-		return;
-	}
-	eth_hw_addr_random(dev);
-	if (register_netdev(dev)) {
-		pr_err("luna-gpon: gponmon netdev not registered -- no control-plane capture\n");
-		free_netdev(dev);
-		return;
-	}
-	WRITE_ONCE(luna_mon, dev);
-}
-
-static void luna_mon_unregister(void)
-{
-	struct net_device *dev = luna_mon;
-
-	if (!dev)
-		return;
-	WRITE_ONCE(luna_mon, NULL);
-	unregister_netdev(dev);
-	free_netdev(dev);
-}
-
 #ifdef CONFIG_GPON_OLT_DIAG
 /* The PLOAM half of the far end's conversation: the OMCI ring's codec and
  * clock, in a ring of its own because the OMCI burst alone overflows that one. */
@@ -235,7 +115,7 @@ static void luna_ploam_capture(enum gpon_olt_dir dir, const u8 *m, unsigned int 
 			     (u8)luna_ploam.state, dir, m, len);
 	spin_unlock_irqrestore(&luna_ploam_cap_lock, flags);
 #endif
-	luna_mon_frame(GPON_MON_PLOAM, dir == GPON_OLT_US, m, len);
+	gpon_mon_frame(GPON_MON_PLOAM, dir == GPON_OLT_US, m, len);
 }
 
 static int onu_sn_set(const char *val, const struct kernel_param *kp)
@@ -3151,17 +3031,11 @@ static int gpon_install_omcc(u16 gem)
 
 /* Install the WAN data GEM (the OLT's wire gem-port-id) on GPON_DATA_FLOW as a BRIDGED, non-OMCI
  * datapath -- the clean-room nas0 equivalent. */
-/* The activation timeline of this boot, ms since boot, 0 = not yet: the first O5,
- * the first OMCI request, the data GEM installed. Benchmarks read it from
- * /proc/gpon_timing; a re-range keeps the first values. */
-static struct {
-	u32 o5_ms, omci_ms, data_ms;
-} luna_marks;
+static struct gpon_marks luna_marks;	/* the activation timeline, /proc/gpon_timing */
 
 static void luna_mark(u32 *m)
 {
-	if (!*m)
-		*m = luna_now_ms();
+	gpon_mark(m, luna_now_ms());
 }
 
 static void luna_omci_turnaround(u64 rx_ns);
@@ -3675,7 +3549,7 @@ static int luna_omci_send(const u8 *msg, int n)
 {
 	int ret;
 
-	luna_mon_frame(GPON_MON_OMCI, 1, msg, n);
+	gpon_mon_frame(GPON_MON_OMCI, 1, msg, n);
 	ret = luna_omci.tx(luna_omci.cookie, msg, n);
 
 	if (ret) {
@@ -4222,7 +4096,7 @@ static void luna_omci_poll(void)
 					   GPON_MCAST_GEM, &luna_omci.binding);
 		}
 		spin_unlock_irqrestore(&luna_omci_lock, flags);
-		luna_mon_frame(GPON_MON_OMCI, 0, frame.msg, frame.len);
+		gpon_mon_frame(GPON_MON_OMCI, 0, frame.msg, frame.len);
 		if (n > 0) {
 			luna_omci_send(response, n);
 			luna_omci_turnaround(rx_ns);
@@ -4390,8 +4264,6 @@ static void luna_omci_turnaround(u64 rx_ns)
 	spin_unlock_irqrestore(&luna_omci_lock, flags);
 }
 
-/* /proc/gpon_timing: this boot's activation timeline and the OMCI turnaround,
- * read by the suite's gpon_timing benchmark. */
 struct gpon_vlan_census luna_vlan_census;
 EXPORT_SYMBOL(luna_vlan_census);
 u8 luna_mcast_ds_control;
@@ -4437,31 +4309,16 @@ static int gpon_user_text_show(struct seq_file *s, void *v)
 
 static int luna_timing_show(struct seq_file *s, void *v)
 {
-	struct {
-		struct gpon_lat lat;
-		u32 out[GPON_LAT_RING];
-	} *t = kmalloc(sizeof(*t), GFP_KERNEL);
-	unsigned long flags;
-	unsigned int i, n;
+	const struct gpon_timing t = {
+		.marks = luna_marks,
+		.fsm_tick_ms = gpon_fsm_ticks > 1 ?
+			(luna_now_ms() - luna_fsm_first_ms) / (gpon_fsm_ticks - 1) : 0,
+		.ds_irqs = luna_ds_irqs,
+		.ds_unsignalled = luna_ds_unsignalled,
+		.ds_parks = luna_ds_parks,
+	};
 
-	if (!t)
-		return -ENOMEM;
-	spin_lock_irqsave(&luna_omci_lock, flags);
-	t->lat = luna_omci.turnaround;
-	spin_unlock_irqrestore(&luna_omci_lock, flags);
-	n = gpon_lat_samples(&t->lat, t->out);
-	seq_printf(s, "fsm_tick_ms %u\no5_ms %u\nomci_first_ms %u\ndata_ms %u\n",
-		   gpon_fsm_ticks > 1 ? (luna_now_ms() - luna_fsm_first_ms) / (gpon_fsm_ticks - 1) : 0,
-		   luna_marks.o5_ms, luna_marks.omci_ms, luna_marks.data_ms);
-	seq_printf(s, "ds_ploam irq=%u unsignalled=%u parked=%u\n", luna_ds_irqs, luna_ds_unsignalled,
-		   luna_ds_parks);
-	seq_printf(s, "omci_turnaround_us n=%u max=%u sum=%llu\nomci_turnaround_ring",
-		   t->lat.n, t->lat.max_us, t->lat.sum_us);
-	for (i = 0; i < n; i++)
-		seq_printf(s, " %u", t->out[i]);
-	seq_putc(s, '\n');
-	kfree(t);
-	return 0;
+	return gpon_timing_render(s, &t, &luna_omci.turnaround, &luna_omci_lock);
 }
 
 /* The OMCI identity stock's omci_app takes from the unit's MIB; gpon_provision
@@ -6788,9 +6645,11 @@ skip_bosa_init:
 		if (!proc_create_single_data(omci_user_texts[i].name, 0400, NULL, gpon_user_text_show,
 					     (void *)&omci_user_texts[i]))
 			pr_err("luna-gpon: /proc/%s could not be created\n", omci_user_texts[i].name);
-	proc_create_single("gpon_log", 0444, NULL, luna_log_show);
+	proc_create_single("gpon_log", 0444, NULL, gpon_log_show);
 	proc_create_single("gpon_timing", 0444, NULL, luna_timing_show);
-	luna_mon_register();
+	ret = gpon_mon_register();
+	if (ret)
+		pr_err("luna-gpon: gponmon netdev not registered (%d) -- no control-plane capture\n", ret);
 	proc_create_single("bosadump", 0444, NULL, bosadump_proc_show);
 	proc_create_single("pidump", 0444, NULL, pidump_proc_show);
 	proc_create_single("swdump", 0444, NULL, swdump_proc_show);
@@ -6988,7 +6847,7 @@ static void __exit rtl9602c_gpon_exit(void)
 	remove_proc_entry("gpon", NULL);
 	remove_proc_entry("gpon_log", NULL);
 	remove_proc_entry("gpon_timing", NULL);
-	luna_mon_unregister();
+	gpon_mon_unregister();
 	remove_proc_entry("bosadump", NULL);
 	remove_proc_entry("pidump", NULL);
 	remove_proc_entry("swdump", NULL);

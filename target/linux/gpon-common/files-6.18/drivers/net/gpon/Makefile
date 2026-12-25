@@ -21,6 +21,9 @@ obj-$(CONFIG_GPON_OMCI_DIAG) += gpon_omci_diag.o
 obj-$(CONFIG_GPON_GEM_DIAG) += gpon_gem_diag.o
 obj-$(CONFIG_GPON_OLT_DIAG) += gpon_olt_diag.o
 
+# What an ONU shell shows of its control plane: /proc/gpon_log, /proc/gpon_timing, gponmon0.
+obj-$(CONFIG_GPON_ONU_LOG) += gpon_log.o gpon_mon.o gpon_timing.o
+
 # G.984.3 PLOAM activation FSM (O1..O7).
 obj-y += gpon_ploam.o
 

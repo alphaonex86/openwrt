@@ -76,6 +76,7 @@ config LUNA_GPON
 	tristate "Realtek Luna GPON MAC"
 	depends on REALTEK_LUNA
 	select GPON_CORE	# shared core: drivers/net/gpon/Kconfig
+	select GPON_ONU_LOG
 	select GPON_REGSEQ	# luna_ponmac
 	default y
 	help

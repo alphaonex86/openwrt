@@ -98,6 +98,7 @@ config CORTINA_GPON
 	depends on HAS_IOMEM
 	select CRC32
 	select GPON_CORE	# shared core: drivers/net/gpon/Kconfig
+	select GPON_ONU_LOG
 	#: ★ THIS board has a flow accelerator (the L3FE), so it takes the
 	#: shared TC-offload lifecycle too.  A family without an engine simply
 	#: does not select this and carries none of it -- the operator's

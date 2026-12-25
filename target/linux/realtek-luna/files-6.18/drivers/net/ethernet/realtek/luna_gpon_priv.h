@@ -52,7 +52,8 @@
 #include "gpon_gem_diag.h"
 #include "gpon_olt_diag.h"	/* the far-end capture: replayed off the board */
 #include "gpon_mon.h"		/* the control plane as Ethernet frames for gponmon0 */
-#include "gpon_lat.h"
+#include "gpon_log.h"
+#include "gpon_timing.h"
 #include <linux/etherdevice.h>
 #include "luna_gpon_nic.h"
 #include "luna_gpon_cam.h"
@@ -452,7 +453,7 @@ enum {
 
 #define BOSA_RX_CDBM_NA		S32_MIN
 
-#define luna_log(fmt, ...)	luna_log_raw("luna-gpon: " fmt, ##__VA_ARGS__)
+#define luna_log(fmt, ...)	gpon_log_raw("luna-gpon: " fmt, ##__VA_ARGS__)
 
 void gpon_led_pon_set(u8 st);
 void gpon_led_los_set(bool los);
@@ -531,7 +532,6 @@ void gpon_optical_work_fn(struct work_struct *w);
 extern const struct hwio sw_io;
 void pi_field(u32 off, unsigned int msb, unsigned int lsb, u32 val);
 extern unsigned int table_engine_ok;
-__printf(1, 2) void luna_log_raw(const char *fmt, ...);
 void pi_wr(u32 off, u32 v);
 void pi_packed_set(u32 base, unsigned int idx, unsigned int bits, u32 val);
 extern bool luna_activation_ready;

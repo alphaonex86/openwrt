@@ -99,7 +99,7 @@ olt_oplog_call() {
 			jsonfilter -e '@.values.username' 2>/dev/null)
 		[ -n "$user" ] || user=-
 	fi
-	args=$(echo "$input" | sed 's/, *"ubus_rpc_session": *"[0-9a-f]*"//; s/"ubus_rpc_session": *"[0-9a-f]*", *//; s/"ubus_rpc_session": *"[0-9a-f]*"//; s/"password": *"[^"]*"/"password": "***"/')
+	args=$(echo "$input" | sed 's/, *"ubus_rpc_session": *"[0-9a-f]*"//; s/"ubus_rpc_session": *"[0-9a-f]*", *//; s/"ubus_rpc_session": *"[0-9a-f]*"//; s/"password": *"\(\\.\|[^"\\]\)*"/"password": "***"/')
 	logger -t olt-oplog -p authpriv.notice -- "$user ($source): $method $args"
 	oplog_line="$(date +%s) $user $source $method $args"
 	olt_oplog_told "$method" "$input" || { olt_oplog_flash "$oplog_line"; oplog_line=; }

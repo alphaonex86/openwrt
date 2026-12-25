@@ -122,6 +122,64 @@ onu_wifi() {
 	json_close_array
 }
 
+# onu_hgu: a routing ONU's stored settings, each with what became of it on the ONU; never a password
+# onu_hgu_set: one of them replaced (settings empty: cleared), kept for the next boot only when the kernel takes it; an
+# empty password keeps the stored one
+hgu_call() {
+	local sn item settings password err= owner line
+	json_get_var sn sn
+	json_get_var item item
+	json_get_var settings settings
+	json_get_var password password
+	json_init
+	case "$sn" in ''|*[!A-Za-z0-9]*) err="sn: letters and digits only" ;; esac
+	if [ "$1" = onu_hgu ]; then
+		[ -z "$err" ] || json_add_string error "$err"
+		json_add_array items
+		[ -z "$err" ] && [ -r "$OLT_HGU" ] && while read -r owner item settings; do
+			[ "$owner" = "$sn" ] || continue
+			json_add_object
+			json_add_string item "$item"
+			json_add_string settings "$(echo "$settings" | sed 's/ password=[^ ]*$//')"
+			set -- $(awk -v sn="$sn" -v item="$item" '$1 == "onu" { id = $4 == sn ? $2 : "" }
+				$1 == "hgu" && id != "" && $2 == id && $3 == item {
+				got = ""
+				for (i = 12; i <= NF; i++) if ($i ~ /^got_/) got = got " " substr($i, 5)
+				print $5, $7, $9, $11 got }' "$(olt_hgu_table)" 2>/dev/null)
+			json_add_string state "${1:-offline}"
+			[ "$1" = fail ] && { json_add_string why "$2"; json_add_int me "$3"; json_add_int result "$4"; }
+			[ $# -gt 4 ] && shift 4 && json_add_string got "$*"
+			json_close_object
+		done < "$OLT_HGU"
+		json_close_array
+		json_dump
+		return
+	fi
+	case "$item" in wan[0-7]|acl|lan|user|admin) ;; *) err="item: wan0 to wan7, acl, lan, user or admin" ;; esac
+	case " $settings" in
+	*[!\ -~]*) err="settings: <key>=<value> separated by spaces" ;;
+	*" password="*) err="the password goes in its own argument" ;;
+	esac
+	case "$password" in *[!!-~]*) err="password: printable characters without spaces" ;; esac
+	[ -z "$err" ] && [ -e "$OLT_TABLE" ] && ! uci -q get "olt.onu_$sn" >/dev/null &&
+		err="add $sn first: its settings are kept with it"
+	line=$settings	# the password last: a value may hold "password=", never a space
+	case "$item $settings " in user*=*|admin*=*|*" mode=pppoe "*)
+		[ -n "$password" ] || password=$(olt_hgu_kept "$sn" "$item" | sed -n 's/.* password=//p')
+		line="$settings password=$password"
+		;;
+	esac
+	[ -n "$err" ] || err=$(olt_onu_hgu "$sn" "$item" "${line:-clear}" 2>&1)
+	if [ -n "$err" ]; then
+		json_add_string error "$err"
+	elif olt_hgu_keep "$sn" "$item" "${line:-clear}"; then
+		json_add_boolean ok 1
+	else
+		json_add_string error "$item of $sn applied, but not saved in $OLT_HGU"
+	fi
+	json_dump
+}
+
 # wire <dev> us <n> ds <n> drop <n> pon0 rx <n> tx <n>
 port_fields() {
 	json_add_string wire "$2"
@@ -449,6 +507,7 @@ list)
 		'"profile_set": { "kind": "", "id": 1, "name": "", "pbit": 0, "us_mbps": 0, "cir_mbps": 0, "cbs": 0, "pbs": 0, "uni": "", "mac_limit": 0, "uni_mac_limit": 0, "gems": "" },' \
 		'"profile_delete": { "kind": "", "id": 1 },' \
 		'"onu_wifi_set": { "port": "", "sn": "", "band": 0, "ssid": "", "key": "", "enabled": true },' \
+		'"onu_hgu": { "port": "", "sn": "" }, "onu_hgu_set": { "port": "", "sn": "", "item": "", "settings": "", "password": "" },' \
 		'"onu_reboot": { "port": "", "sn": "" }, "onu_activate": { "port": "", "sn": "", "active": true },' \
 		'"service_ports": {}, "service_port_set": { "id": 1, "name": "", "dev": "", "vlan": 1, "mode": "", "svlan": 1 },' \
 		'"service_port_delete": { "id": 1 }, "mac_table": { "port": "" },' \
@@ -475,6 +534,11 @@ call)
 		exit 0
 	fi
 	TABLE=$OLT_TABLE
+	case "$2" in onu_hgu|onu_hgu_set)	# an OLT whose PON is a node has them without an ONU table
+		hgu_call "$2"
+		exit 0
+		;;
+	esac
 	[ -r "$TABLE" ] || no_table
 	case "$2" in
 	ports)
@@ -905,7 +969,8 @@ EOF
 		*)
 			if err=$(olt_onu_delete "$sn" 2>&1); then
 				if olt_uci_drop "olt.onu_$sn" && olt_file_drop "$OLT_BASELINE" "$sn" &&
-					olt_file_drop "$OLT_BASELINE_RUN" "$sn" && olt_file_drop "$OLT_WIFI_KEYS" "$sn"; then
+					olt_file_drop "$OLT_BASELINE_RUN" "$sn" && olt_file_drop "$OLT_WIFI_KEYS" "$sn" &&
+					olt_file_drop "$OLT_HGU" "$sn"; then
 					json_add_boolean ok 1
 				else
 					json_add_string error "$sn withdrawn, but not removed from /etc/config/olt or /etc/olt"

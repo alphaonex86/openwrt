@@ -18,7 +18,7 @@ enum { LOCAL_PLAN = 1, LOCAL_GRAPH, LOCAL_ACS_DONE, LOCAL_ONLINE, LOCAL_WIFI_DON
 #define F_TABLE		0x08	/* a Set of one table row, read back by Get next */
 #define F_AUDIT		0x10	/* a mismatch re-provisions instead of failing */
 #define F_OPTIONAL	0x20	/* its failure leaves that Get or ME missing, never fails the ONU */
-#define F_WIFI		0x40	/* part of the WiFi push: a failure fails only it */
+#define F_WIFI		0x40	/* part of the WiFi push, or of the HGU item in flight: a failure fails only it */
 #define F_BAD		0x80	/* the builder could not lay the step out */
 
 /* Instances the OLT creates: one service per ONU. */
@@ -77,6 +77,28 @@ static u8 extra_size(u16 class_id, u8 attr)
 		return attr == 1 ? 1 : attr <= 5 ? GPON_OLT_PART_LEN : 0;
 	case OMCI_ME_NET_ADDR:
 		return attr <= 2 ? 2 : 0;
+	case OMCI_ME_HGU_WAN_PROFILE: {
+		static const u8 size[] = { 1, 1, 1, 2, 1, 2, 1, 2, 2 };
+
+		return attr && attr <= sizeof(size) ? size[attr - 1] : 0;
+	}
+	case OMCI_ME_HGU_WAN_DATA: {
+		static const u8 size[] = { 1, 1, 1, 4, 4, 4, 1, 4, 4, 1, 24, 24, 1, 24 };
+
+		return attr && attr <= sizeof(size) ? size[attr - 1] : 0;
+	}
+	case OMCI_ME_HGU_WAN_IPV6: {
+		static const u8 size[] = { 1, 1, 16, 1, 16, 1, 16, 16 };
+
+		return attr && attr <= sizeof(size) ? size[attr - 1] : 0;
+	}
+	case OMCI_ME_HGU_WAN_PPPOE:
+		return attr <= 4 ? 24 : 0;
+	case OMCI_ME_HGU_LAN_DHCP: {
+		static const u8 size[] = { 4, 4, 4, 1, 4, 4, 4, 4, 20, 1, 4, 4 };
+
+		return attr && attr <= sizeof(size) ? size[attr - 1] : 0;
+	}
 	}
 	return 0;
 }
@@ -250,8 +272,14 @@ static void fault(struct gpon_olt_omci *o, u8 why, u8 attr, u32 want, u32 got)
 		return;
 	}
 	if (s->flags & F_WIFI) {
-		o->wifi = GPON_OLT_CHECK_FAIL;
-		o->wifi_fail = f;
+		if (o->hgu.sending) {
+			o->hgu.check[o->hgu.sending - 1] = GPON_OLT_CHECK_FAIL;
+			o->hgu.fail[o->hgu.sending - 1] = f;
+			o->hgu.sending = 0;
+		} else {
+			o->wifi = GPON_OLT_CHECK_FAIL;
+			o->wifi_fail = f;
+		}
 		while (o->cur < o->nsteps && (o->step[o->cur].flags & F_WIFI))
 			o->cur++;
 		return;
@@ -780,6 +808,273 @@ void gpon_olt_omci_wifi(struct gpon_olt_omci *o, unsigned int band, const struct
 	o->prof.wifi[band] = *w;
 	o->wifi = GPON_OLT_CHECK_NONE;
 	o->wifi_due = true;
+}
+
+/* ---- the routing ONU's settings (gpon_olt_hgu.h), one item per plan, as the stock G01 lays them out ---- */
+
+enum { LOCAL_HGU_DONE = 0x100 };	/* past the LOCAL_* above */
+
+/* what each routed WAN got from its network (ME 249 #3 status, #4-#6 address, mask, gateway), read with the optics */
+static void plan_wan_status(struct gpon_olt_omci *o)
+{
+	unsigned int i;
+
+	for (i = 0; i < GPON_OLT_HGU_WANS; i++)
+		if (o->hgu.on_onu[1] & (1u << i) && (o->hgu.conf.wan[i].mode == GPON_OLT_WAN_DHCP ||
+						     o->hgu.conf.wan[i].mode == GPON_OLT_WAN_PPPOE))
+			get(o, GPON_OLT_PH_ONLINE, OMCI_ME_HGU_WAN_DATA, (u16)i, OMCI_ATTR_BIT(3) | OMCI_ATTR_BIT(4) |
+			    OMCI_ATTR_BIT(5) | OMCI_ATTR_BIT(6), F_OPTIONAL);
+}
+
+static struct gpon_olt_step *hgu_step(struct gpon_olt_omci *o, u8 mt, u16 class_id, u16 inst)
+{
+	return add(o, GPON_OLT_PH_ONLINE, mt, class_id, inst, F_MDS | F_WIFI);
+}
+
+/* @s, or a new Set of the same ME when attribute @attr does not fit in it */
+static struct gpon_olt_step *room(struct gpon_olt_omci *o, struct gpon_olt_step *s, u8 attr)
+{
+	return s->blen + attr_size(s->class_id, attr) <= sizeof(s->body) ? s : hgu_step(o, OMCI_MT_SET, s->class_id, s->inst);
+}
+
+static void hgu_num(struct gpon_olt_omci *o, struct gpon_olt_step **s, u8 attr, u32 v)
+{
+	*s = room(o, *s, attr);
+	put_num(*s, attr, v);
+}
+
+static void hgu_bytes(struct gpon_olt_omci *o, struct gpon_olt_step **s, u8 attr, const void *v, unsigned int n)
+{
+	*s = room(o, *s, attr);
+	put_str(*s, attr, v, n);
+}
+
+/* characters @from.. of the text @v, as many as the attribute holds */
+static void hgu_text(struct gpon_olt_omci *o, struct gpon_olt_step **s, u8 attr, const char *v, unsigned int from)
+{
+	unsigned int n = text_len(v, GPON_OLT_HGU_PPPOE_LEN);
+
+	hgu_bytes(o, s, attr, v + (from < n ? from : n), from < n ? n - from : 0);
+}
+
+static void plan_wan_ipv6(struct gpon_olt_omci *o, u16 inst, const struct gpon_olt_wan *w)
+{
+	static const u8 none[16];
+	bool dns = memcmp(w->dns6[0], none, sizeof(none)) != 0;
+	struct gpon_olt_step *s;
+
+	hgu_step(o, OMCI_MT_CREATE, OMCI_ME_HGU_WAN_IPV6, inst);
+	s = hgu_step(o, OMCI_MT_SET, OMCI_ME_HGU_WAN_IPV6, inst);
+	hgu_num(o, &s, 1, w->ip6);
+	hgu_num(o, &s, 2, 1);	/* request options */
+	hgu_bytes(o, &s, 3, w->addr6, 16);
+	hgu_num(o, &s, 4, w->prefix6);
+	hgu_bytes(o, &s, 5, w->gw6, 16);
+	hgu_num(o, &s, 6, !dns);	/* DNS servers: asked, or the two below */
+	if (dns) {
+		hgu_bytes(o, &s, 7, w->dns6[0], 16);
+		hgu_bytes(o, &s, 8, w->dns6[1], 16);
+	}
+}
+
+/* a changed WAN is deleted and created again; #13 of ME 249, last, makes the ONU apply it */
+static void plan_wan(struct gpon_olt_omci *o, u16 inst)
+{
+	const struct gpon_olt_wan *w = &o->hgu.conf.wan[inst];
+	static const u8 none[4];
+	u8 attr;
+	u16 bit = (u16)(1u << inst);
+	bool v6 = w->mode != GPON_OLT_WAN_BRIDGE && (w->proto & GPON_OLT_WAN_IPV6);
+	struct gpon_olt_step *s;
+
+	for (attr = 3; attr <= 6; attr++)	/* what the WAN had got */
+		mib_put(o, OMCI_ME_HGU_WAN_DATA, inst, attr, none, attr_size(OMCI_ME_HGU_WAN_DATA, attr));
+	if (o->hgu.on_onu[1] & bit)
+		hgu_step(o, OMCI_MT_DELETE, OMCI_ME_HGU_WAN_DATA, inst);
+	if (o->hgu.on_onu[0] & bit)
+		hgu_step(o, OMCI_MT_DELETE, OMCI_ME_HGU_WAN_PROFILE, inst);
+	if (o->hgu.on_onu[2] & bit)
+		hgu_step(o, OMCI_MT_DELETE, OMCI_ME_HGU_WAN_IPV6, inst);
+	if (!(o->hgu.conf.set & bit))
+		return;
+	s = hgu_step(o, OMCI_MT_CREATE, OMCI_ME_HGU_WAN_PROFILE, inst);
+	put_num(s, 1, w->mode != GPON_OLT_WAN_BRIDGE);
+	put_num(s, 2, w->type);
+	put_num(s, 3, w->vlan != 0);
+	put_num(s, 4, w->vlan);
+	put_num(s, 5, w->pri);
+	put_num(s, 6, w->mtu);
+	put_num(s, 7, w->igmp);
+	put_num(s, 8, (w->ports & 0xff) | (w->ports << 1 & 0x1e00));	/* the second radio's SSIDs start at bit 9 */
+	put_num(s, 9, w->mvlan);
+	s = hgu_step(o, OMCI_MT_CREATE, OMCI_ME_HGU_WAN_DATA, inst);
+	put_num(s, 1, w->mode == GPON_OLT_WAN_BRIDGE ? 0 : w->mode);
+	put_num(s, 2, w->proto);
+	s = hgu_step(o, OMCI_MT_SET, OMCI_ME_HGU_WAN_DATA, inst);
+	switch (w->mode) {
+	case GPON_OLT_WAN_STATIC:
+		hgu_num(o, &s, 4, w->ip);
+		hgu_num(o, &s, 5, w->mask);
+		hgu_num(o, &s, 6, w->gw);
+		hgu_num(o, &s, 8, w->dns[0]);
+		hgu_num(o, &s, 9, w->dns[1]);
+		break;
+	case GPON_OLT_WAN_DHCP:
+		hgu_num(o, &s, 7, w->dns[0] != 0);
+		hgu_num(o, &s, 8, w->dns[0]);
+		hgu_num(o, &s, 9, w->dns[1]);
+		break;
+	case GPON_OLT_WAN_PPPOE:
+		hgu_num(o, &s, 10, w->auth);
+		hgu_text(o, &s, 11, w->user, 0);
+		hgu_text(o, &s, 12, w->password, 0);
+		if (w->service[0])
+			hgu_bytes(o, &s, 14, w->service, text_len(w->service, GPON_OLT_HGU_SERVICE_LEN));
+		if (text_len(w->user, 25) > 24 || text_len(w->password, 25) > 24) {
+			s = hgu_step(o, OMCI_MT_SET, OMCI_ME_HGU_WAN_PPPOE, inst);
+			hgu_text(o, &s, 1, w->user, 24);
+			hgu_text(o, &s, 2, w->user, 48);
+			hgu_text(o, &s, 3, w->password, 24);
+			hgu_text(o, &s, 4, w->password, 48);
+		}
+		break;
+	}
+	if (v6)
+		plan_wan_ipv6(o, inst, w);
+	if (w->mode != GPON_OLT_WAN_BRIDGE)
+		s = hgu_step(o, OMCI_MT_SET, OMCI_ME_HGU_WAN_DATA, inst);
+	hgu_num(o, &s, 13, 1);
+}
+
+static void plan_acl(struct gpon_olt_omci *o)
+{
+	const struct gpon_olt_hgu_acl *a = &o->hgu.conf.acl;
+	const u16 port[] = { a->telnet, a->http, a->https };
+	struct gpon_olt_step *s;
+	unsigned int i;
+
+	hgu_step(o, OMCI_MT_CREATE, OMCI_ME_HSGQ_WAN_ACL, 0);
+	s = hgu_step(o, OMCI_MT_SET, OMCI_ME_HSGQ_WAN_ACL, 0);
+	for (i = 0; i < ARRAY_SIZE(port); i++) {
+		hgu_num(o, &s, (u8)(2 * i + 1), port[i] != 0);
+		if (port[i])
+			hgu_num(o, &s, (u8)(2 * i + 2), port[i]);
+	}
+	hgu_num(o, &s, 7, a->icmp);
+}
+
+static void plan_lan(struct gpon_olt_omci *o)
+{
+	const struct gpon_olt_hgu_lan *l = &o->hgu.conf.lan;
+	struct gpon_olt_step *s = hgu_step(o, OMCI_MT_SET, OMCI_ME_HGU_LAN_DHCP, 0);
+
+	hgu_num(o, &s, 1, l->ip);
+	hgu_num(o, &s, 2, l->mask);
+	if (l->dhcp == GPON_OLT_LAN_DHCP_SERVER)
+		hgu_num(o, &s, 3, l->gw ? l->gw : l->ip);
+	hgu_num(o, &s, 4, l->dhcp);
+	if (l->dhcp == GPON_OLT_LAN_DHCP_RELAY)
+		hgu_num(o, &s, 5, l->relay);
+	if (l->dhcp != GPON_OLT_LAN_DHCP_SERVER)
+		return;
+	hgu_num(o, &s, 6, l->start);
+	hgu_num(o, &s, 7, l->end);
+	hgu_num(o, &s, 8, l->lease);
+	hgu_bytes(o, &s, 9, l->domain, text_len(l->domain, GPON_OLT_HGU_NAME_LEN));
+	hgu_num(o, &s, 10, l->dns[0] != 0);
+	if (l->dns[0]) {
+		hgu_num(o, &s, 11, l->dns[0]);
+		hgu_num(o, &s, 12, l->dns[1]);
+	}
+}
+
+static void plan_account(struct gpon_olt_omci *o, u8 rights)
+{
+	const struct gpon_olt_hgu_account *a = &o->hgu.conf.account[rights];
+	struct gpon_olt_step *s;
+
+	hgu_step(o, OMCI_MT_CREATE, OMCI_ME_HGU_ACCOUNT, 1);
+	s = hgu_step(o, OMCI_MT_SET, OMCI_ME_HGU_ACCOUNT, 1);
+	hgu_num(o, &s, 7, rights);
+	hgu_bytes(o, &s, 8, a->name, text_len(a->name, GPON_OLT_HGU_NAME_LEN));
+	hgu_bytes(o, &s, 9, a->password, text_len(a->password, GPON_OLT_HGU_NAME_LEN));
+}
+
+/* A stock ONU answers result 0 for an ME it does not have: only a Get tells, its mask is then empty. One attribute of
+ * each ME the item wrote, its value not compared */
+static void plan_hgu_proof(struct gpon_olt_omci *o)
+{
+	unsigned int i, n = o->nsteps;
+	u16 last = 0;
+
+	for (i = 0; i < n; i++) {
+		const struct gpon_olt_step *s = &o->step[i];
+
+		if (s->mt == OMCI_MT_DELETE || s->class_id == last)
+			continue;
+		last = s->class_id;
+		get(o, GPON_OLT_PH_ONLINE, last, s->inst, OMCI_ATTR_BIT(last == OMCI_ME_HGU_ACCOUNT ? 7 : 1), F_WIFI);
+	}
+}
+
+/* the first item due; one cleared leaves nothing to send but a WAN's deletion */
+static void plan_hgu(struct gpon_olt_omci *o)
+{
+	unsigned int item = 0;
+
+	while (!(o->hgu.due & (1u << item)))
+		item++;
+	o->hgu.due &= (u16)~(1u << item);
+	o->hgu.sending = (u8)(item + 1);
+	if (item < GPON_OLT_HGU_WANS)
+		plan_wan(o, (u16)item);
+	else if (!(o->hgu.conf.set & (1u << item)))
+		;
+	else if (item == GPON_OLT_HGU_ACL)
+		plan_acl(o);
+	else if (item == GPON_OLT_HGU_LAN)
+		plan_lan(o);
+	else
+		plan_account(o, (u8)(item - GPON_OLT_HGU_USER));
+	plan_hgu_proof(o);
+	local(o, GPON_OLT_PH_ONLINE, LOCAL_HGU_DONE, F_WIFI);
+}
+
+static void hgu_done(struct gpon_olt_omci *o)
+{
+	unsigned int item = o->hgu.sending - 1u;
+	u16 bit = (u16)(1u << item);
+
+	o->hgu.sending = 0;
+	o->hgu.check[item] = o->hgu.conf.set & bit ? GPON_OLT_CHECK_PASS : GPON_OLT_CHECK_NONE;
+}
+
+/* the ONU accepted @s: a WAN ME created is ours from now, one deleted no longer */
+static void hgu_own(struct gpon_olt_omci *o, const struct gpon_olt_step *s)
+{
+	static const u16 me[] = { OMCI_ME_HGU_WAN_PROFILE, OMCI_ME_HGU_WAN_DATA, OMCI_ME_HGU_WAN_IPV6 };
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(me); i++)
+		if (s->class_id == me[i] && s->mt == OMCI_MT_CREATE)
+			o->hgu.on_onu[i] |= (u16)(1u << s->inst);
+		else if (s->class_id == me[i] && s->mt == OMCI_MT_DELETE)
+			o->hgu.on_onu[i] &= (u16)~(1u << s->inst);
+}
+
+/* what an ONU answers to an HGU step that is already as asked: an ME without create-time values exists, a deleted one is
+ * not there; and ME 65350 names the attributes it does not hold (9), which the stock G01 accepts */
+static bool hgu_accepts(const struct gpon_olt_omci *o, const struct gpon_olt_step *s, u8 rc)
+{
+	if (!o->hgu.sending || !(s->flags & F_WIFI))
+		return false;
+	switch (s->mt) {
+	case OMCI_MT_CREATE:
+		return rc == OMCI_RC_INST_EXISTS && !s->blen;
+	case OMCI_MT_DELETE:
+		return rc == OMCI_RC_UNKNOWN_INST || rc == OMCI_RC_UNKNOWN_ME;
+	}
+	return rc == OMCI_RC_ATTR_FAILED && s->class_id == OMCI_ME_HGU_WAN_IPV6;
 }
 
 bool gpon_olt_omci_reboot(struct gpon_olt_omci *o)
@@ -1366,6 +1661,14 @@ static void on_answer(struct gpon_olt_omci *o, const u8 *pdu, u32 now)
 		on_get(o, pdu, now);
 		return;
 	}
+	if (o->hgu.sending && (pdu[8] == OMCI_RC_OK || hgu_accepts(o, s, pdu[8])))
+		hgu_own(o, s);
+	if (pdu[8] != OMCI_RC_OK && hgu_accepts(o, s, pdu[8])) {
+		if (s->mt == OMCI_MT_SET)
+			mds_step(o);
+		next_step(o);
+		return;
+	}
 	if (pdu[8] != OMCI_RC_OK) {
 		fault(o, GPON_OLT_WHY_RESULT, 0, OMCI_RC_OK, pdu[8]);
 		return;
@@ -1432,6 +1735,9 @@ static void run_local(struct gpon_olt_omci *o, const struct gpon_olt_step *s,
 		break;
 	case LOCAL_WIFI_DONE:
 		o->wifi = GPON_OLT_CHECK_PASS;
+		break;
+	case LOCAL_HGU_DONE:
+		hgu_done(o);
 		break;
 	case LOCAL_REBOOT_DONE:
 		o->reboot = GPON_OLT_CHECK_PASS;
@@ -1513,6 +1819,10 @@ void gpon_olt_omci_start(struct gpon_olt_omci *o, u32 now_ms)
 	o->graph_kept = 0;
 	o->acs_fail = none;
 	o->table_fail = none;
+	o->hgu.due = o->hgu.conf.set;	/* every provisioning: the MIB reset deleted the WANs */
+	memset(o->hgu.on_onu, 0, sizeof(o->hgu.on_onu));
+	o->hgu.sending = 0;
+	memset(o->hgu.check, GPON_OLT_CHECK_NONE, sizeof(o->hgu.check));
 	o->wifi = GPON_OLT_CHECK_NONE;
 	o->wifi_fail = none;
 	o->wifi_due = true;	/* every provisioning sends the profile's WiFi again */
@@ -1614,6 +1924,10 @@ void gpon_olt_omci_tick(struct gpon_olt_omci *o, u32 now_ms)
 		o->cur = 0;
 		add(o, GPON_OLT_PH_ONLINE, OMCI_MT_REBOOT, OMCI_ME_ONU_G, 0, 0)->blen = 1;	/* type 0: unconditional */
 		local(o, GPON_OLT_PH_ONLINE, LOCAL_REBOOT_DONE, 0);
+	} else if (o->online && !o->pending && o->cur >= o->nsteps && o->hgu.due) {
+		o->nsteps = 0;
+		o->cur = 0;
+		plan_hgu(o);
 	} else if (o->online && !o->pending && o->cur >= o->nsteps && o->wifi_due) {
 		o->wifi_due = false;
 		o->nsteps = 0;
@@ -1623,12 +1937,12 @@ void gpon_olt_omci_tick(struct gpon_olt_omci *o, u32 now_ms)
 		int anig = gpon_olt_omci_anig(o);
 
 		o->optics_at = now_ms + (o->prof.optics_ms ? o->prof.optics_ms : 0xffffffffu / 2);
-		if (anig >= 0) {
-			o->nsteps = 0;
-			o->cur = 0;
+		o->nsteps = 0;
+		o->cur = 0;
+		if (anig >= 0)
 			get(o, GPON_OLT_PH_ONLINE, OMCI_ME_ANI_G, (u16)anig,
 			    OMCI_ATTR_BIT(10) | OMCI_ATTR_BIT(14), F_OPTIONAL);
-		}
+		plan_wan_status(o);
 	}
 	advance(o, now_ms);
 }

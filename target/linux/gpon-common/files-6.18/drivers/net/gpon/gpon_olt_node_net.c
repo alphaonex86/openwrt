@@ -16,13 +16,16 @@
 #include <linux/wait.h>
 #include <linux/seq_file.h>
 #include <linux/skbuff.h>
+#include <linux/slab.h>
 #include <linux/spinlock.h>
+#include <linux/string.h>
 #include <linux/timer.h>
 #include <linux/vmalloc.h>
 #include <linux/workqueue.h>
 
 #include "eth_stat_table.h"
 #include "gpon_olt_node.h"
+#include "gpon_sn.h"
 #include "gpon_olt_omci.h"
 #include "gpon_olt_pon.h"
 
@@ -82,8 +85,69 @@ static bool node_admit(void *sh, const u8 sn[8])
 	return true;
 }
 
+/* The routing ONUs' settings (gpon_olt_hgu.h) by serial: they outlive the engine, and the index the node gives. */
+struct node_hgu {
+	struct node_hgu *next;
+	u8 sn[8];
+	struct gpon_olt_hgu_conf conf;
+};
+
+static struct node_hgu *node_hgus;	/* under nd.lock */
+
+/* -> the link pointing at @sn's settings, or at the list's end */
+static struct node_hgu **node_hgu_find(const u8 *sn)
+{
+	struct node_hgu **p = &node_hgus;
+
+	while (*p && memcmp((*p)->sn, sn, 8))
+		p = &(*p)->next;
+	return p;
+}
+
+/* index @index's engine takes what @sn was set to */
+static void node_hgu_load(unsigned int index, const u8 *sn)
+{
+	const struct node_hgu *h = *node_hgu_find(sn);
+
+	if (nd.onu[index].eng)
+		gpon_olt_omci_hgu_load(nd.onu[index].eng, h ? &h->conf : NULL);
+}
+
+/* "<item> clear" | "<item> <key>=<value> ...": kept for @sn, and sent when it is up. @fresh, zeroed, is taken when the
+ * serial had none; the caller frees what comes back in it -> 0 or -EINVAL */
+static int node_hgu_set(const u8 *sn, char *args, struct node_hgu **fresh)
+{
+	struct node_hgu **at, *h;
+	unsigned int i;
+	bool changed;
+	int item;
+
+	spin_lock_bh(&nd.lock);
+	at = node_hgu_find(sn);
+	if (!*at) {
+		memcpy((*fresh)->sn, sn, 8);
+		*at = *fresh;
+		*fresh = NULL;
+	}
+	h = *at;
+	item = gpon_olt_hgu_parse(&h->conf, args, &changed);
+	for (i = 0; item >= 0 && i < GPON_OLT_NODE_ONUS; i++)
+		if (nd.onu[i].up && nd.onu[i].eng && !memcmp(nd.link.sn[i], sn, 8)) {
+			gpon_olt_omci_hgu_load(nd.onu[i].eng, &h->conf);
+			gpon_olt_omci_hgu_ask(nd.onu[i].eng, (unsigned int)item, changed);
+		}
+	if (!h->conf.set) {	/* nothing left to keep */
+		*at = h->next;
+		h->next = *fresh;
+		*fresh = h;
+	}
+	spin_unlock_bh(&nd.lock);
+	return item < 0 ? item : 0;
+}
+
 static void node_onu_up(void *sh, u16 index, const u8 sn[8])
 {
+	node_hgu_load(index, sn);	/* an engine kept across a quick down and up */
 	nd.onu[index].up = true;
 	pr_info("gpon_olt_node: ONU %4phN%4phN up at index %u\n", sn, sn + 4, index);
 	if (nd.onu[index].eng)	/* down and up before the work ran: a new ONU-ID or another serial */
@@ -142,6 +206,7 @@ static void node_eng_work(struct work_struct *w)
 			gpon_olt_omci_init(e, &eng_ops, NULL, (u8)i, &prof);
 			nd.onu[i].eng = e;
 			e = NULL;
+			node_hgu_load(i, nd.link.sn[i]);
 			gpon_olt_omci_start(nd.onu[i].eng, now_ms());
 		}
 		spin_unlock_bh(&nd.lock);
@@ -446,6 +511,70 @@ static const struct kernel_param_ops laser_ops = { .set = laser_set, .get = lase
 module_param_cb(laser, &laser_ops, NULL, 0644);
 MODULE_PARM_DESC(laser, "the PON laser: write 1 on, 0 off (every ONU loses the light); reads the state the node accepted");
 
+/* /proc/gpon_olt_hgu: each ONU up, then its settings (gpon_olt_omci_hgu_show()) */
+static int hgu_show(struct seq_file *s, void *v)
+{
+	static char line[GPON_OLT_HGU_LINE];	/* under nd.lock */
+	char sn[GPON_SN_TEXT_SIZE];
+	unsigned int i, k;
+
+	for (i = 0; i < GPON_OLT_NODE_ONUS; i++) {
+		spin_lock_bh(&nd.lock);
+		gpon_sn_format(nd.link.sn[i], sn);
+		if (nd.onu[i].up)
+			seq_printf(s, "onu %u sn %s\n", i, sn);
+		for (k = 0; nd.onu[i].up && nd.onu[i].eng && k < GPON_OLT_HGU_ITEMS; k++)
+			if (gpon_olt_omci_hgu_show(nd.onu[i].eng, i, k, line, sizeof(line)))
+				seq_puts(s, line);
+		spin_unlock_bh(&nd.lock);
+	}
+	return 0;
+}
+
+/* "hgu <SN> <item> ...", kept for a serial that is not up yet too */
+static ssize_t hgu_write(struct file *f, const char __user *ubuf, size_t len, loff_t *off)
+{
+	struct node_hgu *fresh, *next;
+	char *buf, *sn_word, *args;
+	u8 sn[8];
+	int rc = -EINVAL;
+
+	if (len >= GPON_OLT_HGU_LINE)
+		return -EINVAL;
+	buf = memdup_user_nul(ubuf, len);
+	if (IS_ERR(buf))
+		return PTR_ERR(buf);
+	fresh = kzalloc(sizeof(*fresh), GFP_KERNEL);
+	args = buf;
+	args[strcspn(args, "\n")] = 0;
+	if (!fresh) {
+		rc = -ENOMEM;
+	} else if (!strncmp(args, "hgu ", 4)) {
+		args += 4;
+		sn_word = strsep(&args, " ");
+		if (args && !gpon_sn_parse(sn_word, sn))
+			rc = node_hgu_set(sn, args, &fresh);
+	}
+	for (; fresh; fresh = next) {
+		next = fresh->next;
+		kfree_sensitive(fresh);
+	}
+	kfree_sensitive(buf);
+	if (rc)
+		pr_info("gpon_olt_node: ONU setting refused (%d)\n", rc);	/* not the line: it may hold a password */
+	return rc ? rc : (ssize_t)len;
+}
+
+static int hgu_open(struct inode *inode, struct file *f)
+{
+	return single_open(f, hgu_show, NULL);
+}
+
+static const struct proc_ops hgu_proc_ops = {
+	.proc_open = hgu_open, .proc_read = seq_read, .proc_lseek = seq_lseek, .proc_release = single_release,
+	.proc_write = hgu_write,
+};
+
 static const char *const module_state[] = { "unknown", "inserted", "removed" };
 static const char *const link_state[] = { "seeking", "configuring", "ready" };
 
@@ -525,6 +654,8 @@ int gpon_olt_node_net_start(const char *name, const struct gpon_olt_node_step *s
 		pr_err("gpon_olt_node: /proc/gpon_olt_node not created\n");
 		return -ENOMEM;
 	}
+	if (!proc_create("gpon_olt_hgu", 0600, NULL, &hgu_proc_ops))
+		pr_err("gpon_olt_node: /proc/gpon_olt_hgu not created: no routing ONU can be set\n");
 	dev_add_pack(&node_pt);
 	if (IS_ENABLED(CONFIG_PON_VIRT_OLT))	/* the olt-vm variant: pon0 is the virtual PON MAC's */
 		pr_info("gpon_olt_node: pon0 left to the virtual OLT PON MAC\n");

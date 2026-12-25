@@ -335,6 +335,7 @@ int gpon_olt_port_delete(struct gpon_olt_port *port, const u8 sn[8], u32 now_ms)
 	if (assigned(r))
 		gpon_olt_pon_deactivate(&port->pon, gpon_olt_onu_id((unsigned int)slot), now_ms);
 	r->authorized = false;	/* its next serial puts it in the autofind table (auth auto adds it again) */
+	gpon_olt_omci_hgu_load(&port->eng[slot], NULL);
 	memset(port->eng[slot].prof.sn, 0, 8);	/* no longer held: its slot may go to a new serial */
 	return 0;
 }
@@ -552,6 +553,25 @@ static int wifi_command(struct gpon_olt_port *port, char *p, u32 now_ms)
 	return 0;
 }
 
+/* "hgu <SN> <item> clear" | "hgu <SN> <item> <key>=<value> ..." (gpon_olt_hgu.h) */
+static int hgu_command(struct gpon_olt_port *port, char *p, u32 now_ms)
+{
+	char *sn_word = next_word(&p);
+	u8 sn[8];
+	int slot, rc;
+
+	if (gpon_sn_parse(sn_word, sn))
+		return -EINVAL;
+	slot = slot_of_sn(port, sn);
+	if (slot < 0)
+		return slot;
+	rc = gpon_olt_omci_hgu(&port->eng[slot], p);
+	if (rc < 0)
+		return rc;
+	gpon_olt_omci_tick(&port->eng[slot], now_ms);	/* an online ONU gets it now */
+	return 0;
+}
+
 /* "reboot <SN>": an OMCI Reboot to the online ONU; "disable|enable <SN>": Disable_Serial_Number holds it in O7, or
  * lets it range again; a serial already in that state is left as it is */
 static int onu_command(struct gpon_olt_port *port, const char *verb, const u8 sn[8], u32 now_ms)
@@ -574,17 +594,19 @@ static int onu_command(struct gpon_olt_port *port, const char *verb, const u8 sn
 
 int gpon_olt_port_command(struct gpon_olt_port *port, const char *line, size_t len, u32 now_ms)
 {
-	char buf[GPON_OLT_COMMAND_LEN], *w[7];
+	char *buf = port->command, *w[7];
 	unsigned int n, value;
 	u8 sn[8];
 
-	if (len >= sizeof(buf))
+	if (len >= sizeof(port->command))
 		return -EINVAL;
 	memcpy(buf, line, len);
 	buf[len] = 0;
 	buf[strcspn(buf, "\n")] = 0;
 	if (!strncmp(buf, "wifi ", 5))
 		return wifi_command(port, buf + 5, now_ms);
+	if (!strncmp(buf, "hgu ", 4))
+		return hgu_command(port, buf + 4, now_ms);
 	n = words(buf, w, 7);
 	if (n == 3 && !strcmp(w[0], "set"))
 		return number(w[2], !strcmp(w[1], "us_cbs") || !strcmp(w[1], "us_pbs") ? GPON_OLT_BURST_MAX : 0xffff, &value) ?
@@ -898,6 +920,41 @@ int gpon_olt_port_wifi_show(const struct gpon_olt_port *port, unsigned int slot,
 				       gpon_olt_onu_id(slot), b, e->prof.wifi[b].enabled,
 				       e->wifi_due ? "pending" : gpon_olt_check_name(e->wifi),
 				       gpon_olt_why_name(e->wifi_fail.why), e->prof.wifi[b].ssid);
+	return n;
+}
+
+int gpon_olt_port_hgu_show(const struct gpon_olt_port *port, unsigned int slot, unsigned int k, char *buf, size_t size)
+{
+	if (slot >= port->n_eng || !port->pon.onu[slot].used)
+		return 0;
+	return gpon_olt_omci_hgu_show(&port->eng[slot], gpon_olt_onu_id(slot), k, buf, size);
+}
+
+int gpon_olt_port_lines(const struct gpon_olt_port *port, unsigned int slot, unsigned int *next, u32 now_ms, char *buf,
+			size_t size)
+{
+	int n = 0;
+
+	while (!n && *next < 4 + GPON_OLT_HGU_ITEMS) {
+		unsigned int k = (*next)++;
+
+		switch (k) {
+		case 0:
+			n = gpon_olt_port_show(port, slot, now_ms, buf, size);
+			break;
+		case 1:
+			n = gpon_olt_port_uni_show(port, slot, buf, size);
+			break;
+		case 2:
+			n = gpon_olt_port_wifi_show(port, slot, buf, size);
+			break;
+		case 3:
+			n = gpon_olt_port_gem_show(port, slot, buf, size);
+			break;
+		default:
+			n = gpon_olt_port_hgu_show(port, slot, k - 4, buf, size);
+		}
+	}
 	return n;
 }
 

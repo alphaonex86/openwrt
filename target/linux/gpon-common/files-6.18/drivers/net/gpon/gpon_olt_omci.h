@@ -17,6 +17,7 @@
 #include <linux/types.h>
 
 #include "gpon_common.h"
+#include "gpon_olt_hgu.h"
 #include "gpon_olt_ploam.h"	/* GPON_OLT_TCONTS */
 
 #define GPON_OLT_OMCI_LEN	48
@@ -227,6 +228,14 @@ struct gpon_olt_omci {
 	u8 wifi;		/* enum gpon_olt_check */
 	bool wifi_due;		/* the profile's WiFi is sent once the ONU is online */
 	struct gpon_olt_fail wifi_fail;
+	struct {
+		struct gpon_olt_hgu_conf conf;
+		u16 due;	/* items to send once the ONU is online and idle; every provisioning sends all again */
+		u16 on_onu[3];	/* ME 248, 249, 65350: the WANs whose one the ONU accepted from us, the only ones we delete */
+		u8 sending;	/* the item in flight + 1, 0: none */
+		u8 check[GPON_OLT_HGU_ITEMS];	/* enum gpon_olt_check */
+		struct gpon_olt_fail fail[GPON_OLT_HGU_ITEMS];
+	} hgu;
 	u8 reboot;		/* enum gpon_olt_check: the last OMCI Reboot asked */
 	bool reboot_due;	/* asked, sent once the ONU is online and idle */
 
@@ -277,6 +286,15 @@ int gpon_olt_omci_anig(const struct gpon_olt_omci *o);
 
 /* Set band @band's WiFi in the profile; an online ONU gets it at its next tick. */
 void gpon_olt_omci_wifi(struct gpon_olt_omci *o, unsigned int band, const struct gpon_olt_wifi *w);
+/* One setting of the routing ONU (gpon_olt_hgu_parse() reads @args); an online ONU gets it at its next idle tick,
+ * nothing when it has it already -> the item or -EINVAL */
+int gpon_olt_omci_hgu(struct gpon_olt_omci *o, char *args);
+/* the settings a shell keeps for this ONU (NULL: none), sent by the next provisioning or gpon_olt_omci_hgu_ask() */
+void gpon_olt_omci_hgu_load(struct gpon_olt_omci *o, const struct gpon_olt_hgu_conf *c);
+void gpon_olt_omci_hgu_ask(struct gpon_olt_omci *o, unsigned int item, bool changed);
+/* the item's line: "hgu <onu> <item> state <check|pending> why <why> me <class> result <code> <key>=<value>...", what the WAN
+ * got " got_status=<ME 249 #3> got_ip= got_mask= got_gw=", "\n", never a password -> its length, 0: not set */
+int gpon_olt_omci_hgu_show(const struct gpon_olt_omci *o, unsigned int onu, unsigned int item, char *buf, size_t size);
 /* An OMCI Reboot (ONU-G, unconditional) to an online ONU; not online: false, nothing asked */
 bool gpon_olt_omci_reboot(struct gpon_olt_omci *o);
 

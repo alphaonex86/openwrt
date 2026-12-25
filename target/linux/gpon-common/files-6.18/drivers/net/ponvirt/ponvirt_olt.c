@@ -396,13 +396,7 @@ static int pvo_show(struct seq_file *m, void *v)
 	if (gpon_olt_port_settings_show(&pvo->port, line, sizeof(line)))
 		seq_puts(m, line);
 	for (i = 0; i < pvo->port.n_eng; i++) {
-		if (gpon_olt_port_show(&pvo->port, i, now, line, sizeof(line)))
-			seq_puts(m, line);
-		if (gpon_olt_port_uni_show(&pvo->port, i, line, sizeof(line)))
-			seq_puts(m, line);
-		if (gpon_olt_port_wifi_show(&pvo->port, i, line, sizeof(line)))
-			seq_puts(m, line);
-		if (gpon_olt_port_gem_show(&pvo->port, i, line, sizeof(line)))
+		for (unsigned int next = 0; gpon_olt_port_lines(&pvo->port, i, &next, now, line, sizeof(line));)
 			seq_puts(m, line);
 	}
 	/* the devices behind each ONU, learned from its upstream frames */

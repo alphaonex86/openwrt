@@ -30,6 +30,7 @@ define Package/luci-app-olt/conffiles
 /etc/config/olt
 /etc/olt/rx_baseline
 /etc/olt/wifi_keys
+/etc/olt/hgu
 endef
 
 define Build/Compile

@@ -40,6 +40,7 @@ struct gpon_olt_port {
 	struct gpon_olt_pon pon;
 	struct gpon_olt_omci *eng;	/* n_eng engines, slot k = ONU-ID k + 1 */
 	unsigned int n_eng;
+	char command[GPON_OLT_HGU_LINE];	/* the line gpon_olt_port_command() reads, off its stack */
 	struct gpon_olt_profile tmpl;	/* the service every ONU gets; its alloc_id and gem_port are the bases */
 	bool zero_touch;		/* authorize every serial heard (the operator's production flow) */
 	u8 max_distance_km;		/* the equalisation target's distance */
@@ -82,11 +83,11 @@ int gpon_olt_port_command(struct gpon_olt_port *port, const char *line, size_t l
 int gpon_olt_port_settings_show(const struct gpon_olt_port *port, char *buf, size_t size);
 /* -> the length of @slot's line in an OLT PON MAC's ONU table (one format for every MAC, newline included),
  * 0 for a slot never heard; the line is cut to @size. Its fields: docs/reference/network/OLT-MANAGEMENT.md. */
-#define GPON_OLT_SHOW_LEN	512
+#define GPON_OLT_SHOW_LEN	GPON_OLT_HGU_LINE
 #define GPON_OLT_MBPS		125000u	/* bytes/s in one Mbit/s: a line profile's upstream limit */
 #define GPON_OLT_US_MBPS_MAX	1244	/* G.984 upstream line rate */
 #define GPON_OLT_BURST_MAX	999999	/* bytes: a committed or peak burst (ME 280 #3, #4) */
-#define GPON_OLT_COMMAND_LEN	256	/* one written line: the longest is "gems" with every GEM port */
+#define GPON_OLT_COMMAND_LEN	GPON_OLT_HGU_LINE	/* one written line */
 int gpon_olt_port_show(const struct gpon_olt_port *port, unsigned int slot, u32 now_ms, char *buf, size_t size);
 
 /* -> the length of @slot's Ethernet UNI lines "uni <onu> <inst> admin <a> oper <o> config <c>\n" (G.988 9.5.1 attributes
@@ -94,6 +95,11 @@ int gpon_olt_port_show(const struct gpon_olt_port *port, unsigned int slot, u32 
 int gpon_olt_port_uni_show(const struct gpon_olt_port *port, unsigned int slot, char *buf, size_t size);
 /* "wifi <onu> <band> enabled <0|1> state <check|pending> why <why> ssid <ssid>" per band the OLT manages; never the key */
 int gpon_olt_port_wifi_show(const struct gpon_olt_port *port, unsigned int slot, char *buf, size_t size);
+/* the ONU's @k-th setting of gpon_olt_omci_hgu_show(), empty when it is not set; @k < GPON_OLT_HGU_ITEMS */
+int gpon_olt_port_hgu_show(const struct gpon_olt_port *port, unsigned int slot, unsigned int k, char *buf, size_t size);
+/* every line above of @slot, one per call from *@next = 0, what every ONU table prints -> its length, 0: no more */
+int gpon_olt_port_lines(const struct gpon_olt_port *port, unsigned int slot, unsigned int *next, u32 now_ms, char *buf,
+			size_t size);
 /* "gem <onu> <gem> alloc <alloc> tcont <t> vlan <v> pbits <hex> us_mbps <m> us_cir_mbps <c> us_cbs <b> us_pbs <b>" per GEM
  * port beyond the service's */
 int gpon_olt_port_gem_show(const struct gpon_olt_port *port, unsigned int slot, char *buf, size_t size);

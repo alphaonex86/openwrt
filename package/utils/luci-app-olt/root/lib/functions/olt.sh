@@ -10,6 +10,8 @@ OLT_TABLE0=$OLT_TABLE OLT_PON_DEV0=$OLT_PON_DEV
 OLT_BASELINE=${OLT_BASELINE:-/etc/olt/rx_baseline}
 OLT_BASELINE_RUN=${OLT_BASELINE_RUN:-/var/run/olt/rx_baseline}
 OLT_WIFI_KEYS=${OLT_WIFI_KEYS:-/etc/olt/wifi_keys}	# "<sn> <band> <key>", root only: a key is never read back
+OLT_HGU=${OLT_HGU:-/etc/olt/hgu}	# "<sn> <item> <key>=<value>...": the routing ONUs' settings, root only, passwords in it
+OLT_HGU_NODE=${OLT_HGU_NODE:-/proc/gpon_olt_hgu}	# where they go on an OLT whose PON is a node
 OLT_PORT_KEYS="max_distance_km auth vlan laser fec_ds onu_isolation uplink_vlan line_profile service_profile mac_ageing mac_learn_limit"
 OLT_TC_STATE=${OLT_TC_STATE:-/var/run/olt/tc}	# "<dev> <ingress|egress> <pref>": the tc filters olt_l2_apply owns
 OLT_FDB_STATE=${OLT_FDB_STATE:-/var/run/olt/fdb}	# "<mac> <dev> <vlan>": the static FDB entries olt_l2_apply owns
@@ -263,6 +265,48 @@ olt_onu_wifi() {
 		echo "wifi $1 band $2: refused by the PON MAC (band 0 or 1, a key of 8..24 characters without spaces, an SSID of 1..24 printable characters, a serial it heard)" >&2
 		return 1
 	}
+}
+
+# olt_hgu_table: the kernel file that takes and shows a routing ONU's settings; a PON node's ONU table takes none
+olt_hgu_table() {
+	[ -e "$OLT_HGU_NODE" ] && echo "$OLT_HGU_NODE" || echo "$OLT_TABLE"
+}
+
+# olt_onu_hgu <sn> <item> clear|"<key>=<value>...": one setting of a routing ONU (OLT-MANAGEMENT.md), sent over OMCI
+olt_onu_hgu() {
+	printf '%s\n' "hgu $1 $2 $3" 2>/dev/null > "$(olt_hgu_table)" || {
+		echo "$2 of $1: refused (a key or value it does not know, one missing for this mode, a LAN port or VLAN of another WAN, or a serial never heard)" >&2
+		return 1
+	}
+}
+
+# olt_hgu_kept <sn> <item>: the stored setting, else nothing
+olt_hgu_kept() {
+	[ -r "$OLT_HGU" ] && sed -n "s/^$1 $2 //p" "$OLT_HGU"
+}
+
+# olt_hgu_keep <sn> <item> clear|"<key>=<value>...": stored for the next boot, the file rewritten only on a change
+olt_hgu_keep() {
+	local new=$3
+	[ "$new" = clear ] && new=
+	[ "$(olt_hgu_kept "$1" "$2")" = "$new" ] && return 0
+	(
+		umask 077
+		mkdir -p "${OLT_HGU%/*}" || exit 1
+		{ [ -r "$OLT_HGU" ] && grep -v "^$1 $2 " "$OLT_HGU"; [ -z "$new" ] || printf '%s\n' "$1 $2 $new"; } > "$OLT_HGU.new" &&
+			mv "$OLT_HGU.new" "$OLT_HGU"
+	)
+}
+
+# olt_hgu_apply: every stored setting to the kernel, which sends only what an ONU does not have; why on stderr
+olt_hgu_apply() {
+	local sn item settings port err=
+	[ -r "$OLT_HGU" ] || return 0
+	while read -r sn item settings; do
+		port=$(uci -q get "olt.onu_$sn.port") || port=pon1
+		olt_use_port "$port" && olt_onu_hgu "$sn" "$item" "$settings" || err=1
+	done < "$OLT_HGU"
+	[ -z "$err" ]
 }
 
 # olt_wifi_key <sn> <band>: the stored key, else nothing

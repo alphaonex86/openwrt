@@ -26,6 +26,8 @@ var callMacDelete = rpc.declare({ object: 'olt', method: 'mac_delete', params: [
 var callOnuDelete = rpc.declare({ object: 'olt', method: 'onu_delete', params: [ 'sn' ] });
 var callOnuReboot = rpc.declare({ object: 'olt', method: 'onu_reboot', params: [ 'sn' ] });
 var callOnuActivate = rpc.declare({ object: 'olt', method: 'onu_activate', params: [ 'sn', 'active' ] });
+var callOnuHgu = rpc.declare({ object: 'olt', method: 'onu_hgu', params: [ 'port', 'sn' ] });
+var callOnuHguSet = rpc.declare({ object: 'olt', method: 'onu_hgu_set', params: [ 'port', 'sn', 'item', 'settings', 'password' ] });
 var callOnuWifiSet = rpc.declare({ object: 'olt', method: 'onu_wifi_set', params: [ 'sn', 'band', 'ssid', 'key', 'enabled' ] });
 
 /* the PON port settings (OLT-MANAGEMENT.md): key, label, the values offered as [ value, label ] */
@@ -214,6 +216,55 @@ function editWifi(onu, band, w) {
 	]);
 }
 
+/* a routing ONU's own settings, sent over OMCI (OLT-MANAGEMENT.md): the keys of each kind of item */
+var HGU_PASSWORD = [ 'password', _('Password (empty: unchanged)'), 'password' ];
+var HGU_FIELDS = {
+	wan: [ [ 'type', _('Service: internet, tr069, voice, other, internet_tr069, voice_internet, voice_tr069, voice_internet_tr069') ],
+		[ 'mode', _('Mode: dhcp, pppoe, static, bridge') ], [ 'vlan', _('VLAN (empty: untagged)') ], [ 'pri', _('802.1p priority') ],
+		[ 'mtu', _('MTU') ], [ 'ports', _('LAN ports and SSIDs (bit mask: LAN1 = 1, LAN2 = 2, first 2.4 GHz SSID = 16, first 5 GHz SSID = 256)') ],
+		[ 'proto', _('IP version: ipv4, ipv6, both') ], [ 'ip', _('IPv4 address') ], [ 'mask', _('IPv4 mask') ],
+		[ 'gw', _('IPv4 gateway') ], [ 'dns', _('IPv4 DNS (two at most, comma)') ], [ 'user', _('PPPoE user') ], HGU_PASSWORD,
+		[ 'auth', _('PPPoE authentication: auto, chap, pap') ], [ 'service', _('PPPoE service name') ],
+		[ 'ip6', _('IPv6 mode: auto, dhcpv6, static') ], [ 'addr6', _('IPv6 address') ], [ 'prefix6', _('IPv6 prefix length') ],
+		[ 'gw6', _('IPv6 gateway') ], [ 'dns6', _('IPv6 DNS (two at most, comma)') ], [ 'igmp', _('IGMP') ],
+		[ 'mvlan', _('Multicast VLAN') ] ],
+	acl: [ [ 'telnet', _('Telnet port from the WAN (0: refused)') ], [ 'http', _('HTTP port from the WAN (0: refused)') ],
+		[ 'https', _('HTTPS port from the WAN (0: refused)') ], [ 'icmp', _('Ping from the WAN (0 or 1)') ] ],
+	lan: [ [ 'ip', _('LAN address') ], [ 'mask', _('LAN mask') ], [ 'dhcp', _('DHCP: off, server, relay') ],
+		[ 'start', _('First address') ], [ 'end', _('Last address') ], [ 'gw', _('Gateway') ], [ 'dns', _('DNS') ],
+		[ 'lease', _('Lease (s)') ], [ 'domain', _('Domain') ], [ 'relay', _('DHCP relay server') ] ],
+	user: [ [ 'name', _('User name') ], HGU_PASSWORD ],
+	admin: [ [ 'name', _('User name') ], HGU_PASSWORD ]
+};
+
+function editHgu(onu, item, settings) {
+	var fields = HGU_FIELDS[item.replace(/[0-9]$/, '')], values = {};
+	settings.split(' ').forEach(function(s) {
+		var i = s.indexOf('=');
+		values[s.substring(0, i)] = s.substring(i + 1);
+	});
+	formModal(_('ONU %s: %s').format(onu.sn, item), fields, values, function(v) {
+		callOnuHguSet(onu.port, onu.sn, item, fields.filter(function(f) { return f[0] != 'password' && v(f[0]) !== ''; })
+			.map(function(f) { return f[0] + '=' + v(f[0]); }).join(' '),
+			fields.indexOf(HGU_PASSWORD) < 0 ? '' : v('password')).then(notify);
+	});
+}
+
+function hguTable(onu) {
+	var items = {};
+	((onu.hgu && onu.hgu.items) || []).forEach(function(i) { items[i.item] = i; });
+	return rowsTable([ _('Router setting'), _('Value'), _('On the ONU'), '' ],
+		[ 'wan0', 'wan1', 'wan2', 'wan3', 'wan4', 'wan5', 'wan6', 'wan7', 'lan', 'acl', 'user', 'admin' ].map(function(name) {
+			var i = items[name];
+			return [ name, i ? i.settings : _('left to the ONU'),
+				i ? i.state + (i.why ? ' (%s, ME %d, %d)'.format(i.why, i.me, i.result) : '') + (i.got ? ': ' + i.got : '') : '-', E('div', {}, [
+				E('button', { 'class': 'btn cbi-button-edit', 'click': function() { editHgu(onu, name, i ? i.settings : ''); } }, _('Edit')),
+				i ? E('button', { 'class': 'btn cbi-button-remove', 'click': function() {
+					callOnuHguSet(onu.port, onu.sn, name, '', '').then(notify);
+				} }, _('Leave to the ONU')) : '' ]) ];
+		}));
+}
+
 function tabContent(onu, tab, alarms) {
 	switch (tab[0]) {
 	case 'optics':
@@ -232,7 +283,7 @@ function tabContent(onu, tab, alarms) {
 					return [ g.gem, g.alloc, g.tcont, g.vlan, g.pbits, g.us_mbps ? '%d Mbit/s'.format(g.us_mbps) : '-',
 						g.us_cir_mbps ? '%d Mbit/s'.format(g.us_cir_mbps) : '-',
 						g.us_mbps ? '%d / %d'.format(g.us_cbs, g.us_pbs) : '-' ];
-				}), _('No GEM port beyond the service\'s')) ]);
+				}), _('No GEM port beyond the service\'s')), hguTable(onu) ]);
 	case 'wifi':
 		return wifiTab(onu);
 	case 'devices':
@@ -246,6 +297,12 @@ function tabContent(onu, tab, alarms) {
 
 function showOnu(port, id) {
 	return Promise.all([ callOnu(port, id), callAlarms() ]).then(function(r) {
+		return r[0].error ? r : callOnuHgu(port, r[0].sn).then(function(hgu) {
+			r[0].port = port;
+			r[0].hgu = hgu;
+			return r;
+		});
+	}).then(function(r) {
 		var onu = r[0], tabs;
 		if (onu.error) {
 			ui.showModal(_('ONU %d').format(id), [ E('p', {}, onu.error),
@@ -430,11 +487,11 @@ function editProfile(kind, p) {
 	]) ]);
 }
 
-/* a modal of text inputs, fields [ key, label ]; save gets a reader of them */
+/* a modal of text inputs, fields [ key, label, input type ]; save gets a reader of them */
 function formModal(title, fields, values, save) {
 	var box = E('table', { 'class': 'table' }, fields.map(function(f) {
 		return E('tr', { 'class': 'tr' }, [ E('td', { 'class': 'td left', 'width': '33%' }, f[1]),
-			E('td', { 'class': 'td left' }, E('input', { 'class': 'cbi-input-text', 'name': f[0],
+			E('td', { 'class': 'td left' }, E('input', { 'class': 'cbi-input-text', 'type': f[2] || 'text', 'name': f[0],
 				'value': values[f[0]] == null ? '' : String(values[f[0]]) })) ]);
 	}));
 	ui.showModal(title, [ box, E('div', { 'class': 'right' }, [

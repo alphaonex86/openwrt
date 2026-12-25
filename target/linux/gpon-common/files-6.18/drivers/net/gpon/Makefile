@@ -37,6 +37,7 @@ obj-$(CONFIG_GPON_REGSEQ) += gpon_regseq.o
 # The OLT role: only an OLT target selects it.
 obj-$(CONFIG_GPON_OLT_ROLE) += gpon_olt_ploam.o
 obj-$(CONFIG_GPON_OLT_ROLE) += gpon_olt_omci.o
+obj-$(CONFIG_GPON_OLT_ROLE) += gpon_olt_hgu.o
 obj-$(CONFIG_GPON_OLT_ROLE) += gpon_olt_platform.o
 obj-$(CONFIG_GPON_OLT_ROLE) += gpon_olt_port.o
 obj-$(CONFIG_GPON_OLT_MAC) += gpon_olt_mac.o

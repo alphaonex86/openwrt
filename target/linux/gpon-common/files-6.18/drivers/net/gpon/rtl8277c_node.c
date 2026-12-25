@@ -13,6 +13,8 @@ static char *netdev = "node";
 module_param(netdev, charp, 0444);
 MODULE_PARM_DESC(netdev, "the netdev cabled to the PON node (its DT label)");
 
+const u16 gpon_olt_node_laser_pin = RTL8277C_NODE_LASER_PIN;
+
 static int __init rtl8277c_node_init(void)
 {
 	return gpon_olt_node_net_start(netdev, rtl8277c_node_boot, rtl8277c_node_boot_n);

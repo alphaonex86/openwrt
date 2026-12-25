@@ -28,6 +28,7 @@ struct gpon_olt_profile;
 #define GPON_OLT_NODE_SHELL_CLASS 0x07	/* instance 0: the node shell on/off, 1: one command line (u8 length + text) */
 #define GPON_OLT_NODE_ALIVE_CLASS 0x04	/* the host's periodic Get, every GPON_OLT_NODE_ALIVE_MS */
 #define GPON_OLT_NODE_GEM_CLASS	0x5b	/* a GEM port: instance = its id */
+#define GPON_OLT_NODE_GPIO_CLASS 0x69	/* a pin: instance 0 = the optical module's presence, the chip's pin = the laser */
 #define GPON_OLT_NODE_TCONT_CLASS 0x8e	/* a T-CONT's bandwidth: instance = 0x100 + ONU index */
 #define GPON_OLT_NODE_OMCI_CLASS 0x86	/* an ONU's OMCI: host Create (instance = its ONU-ID), node AVC = its answer */
 #define GPON_OLT_NODE_EVENT_CLASS 0x87	/* the node's ONU state change: the host reads the ONU table again */
@@ -106,6 +107,18 @@ enum gpon_olt_node_state {
 	GPON_OLT_NODE_READY,		/* every boot step answered */
 };
 
+enum gpon_olt_node_module {
+	GPON_OLT_NODE_MODULE_UNKNOWN,	/* the node has not reported it */
+	GPON_OLT_NODE_MODULE_INSERTED,
+	GPON_OLT_NODE_MODULE_REMOVED,
+};
+
+enum gpon_olt_node_laser_state {
+	GPON_OLT_NODE_LASER_UNKNOWN,	/* no answer from the node yet */
+	GPON_OLT_NODE_LASER_ON,
+	GPON_OLT_NODE_LASER_OFF,
+};
+
 struct gpon_olt_node {
 	const struct gpon_olt_node_ops *ops;
 	void *sh;
@@ -139,6 +152,12 @@ struct gpon_olt_node {
 		int rc;			/* -EINPROGRESS, then the bytes read or the error */
 		u8 data[GPON_OLT_NODE_I2C_MAX];
 	} i2c;
+	u8 module;			/* the optical module, enum gpon_olt_node_module */
+	u8 laser;			/* what the node accepted last, enum gpon_olt_node_laser_state */
+	bool laser_off;			/* what the host wants: sent once ready until the node accepts or refuses it */
+	bool laser_asked;		/* queued or in flight */
+	bool laser_refused;		/* the node refused what the host wants: not asked again before a new switch */
+	u16 laser_pin;			/* 0: the host has not given it, the laser is left to the boot table */
 	const char *note;		/* an event the shell logs then clears: a refusal, a timeout, the node lost */
 	char text[GPON_OLT_NODE_TEXT];	/* the node shell's last output line, when note says so */
 };
@@ -161,6 +180,8 @@ int gpon_olt_node_i2c_read(struct gpon_olt_node *n, u8 addr, u8 off, unsigned in
 /* -> the bytes read, copied to @buf; -EINPROGRESS; or, @buf untouched, -EIO (the node refused), -EPROTO (a short
  * answer), -ENOLINK (the node lost, or no read asked) */
 int gpon_olt_node_i2c_result(const struct gpon_olt_node *n, u8 *buf);
+/* The PON laser wanted on or off, on the node's pin @pin; n->laser is what the node made of it. */
+void gpon_olt_node_laser(struct gpon_olt_node *n, u16 pin, bool on);
 /* One frame from the node (@rx, @rx_len) or a tick (@rx NULL) at @now_ms.
  * -> the length of the frame to send now into @tx, 0 for none. */
 unsigned int gpon_olt_node_poll(struct gpon_olt_node *n, const u8 *rx, unsigned int rx_len, u32 now_ms,
@@ -168,5 +189,6 @@ unsigned int gpon_olt_node_poll(struct gpon_olt_node *n, const u8 *rx, unsigned 
 
 /* The kernel shell (gpon_olt_node_net.c): the session on @netdev with the chip's boot table. */
 int gpon_olt_node_net_start(const char *netdev, const struct gpon_olt_node_step *steps, unsigned int n_steps);
+extern const u16 gpon_olt_node_laser_pin;	/* the chip file's: without it the build does not link */
 
 #endif /* GPON_OLT_NODE_H */

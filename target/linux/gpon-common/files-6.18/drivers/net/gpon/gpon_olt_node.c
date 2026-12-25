@@ -35,6 +35,9 @@
 #define NL_ROW_INDEX	8	/* an ONU table row: u16 index, u16 ONU-ID */
 #define NL_ROW_STATE	32	/* u8 state, the serial */
 #define NL_TCONT_MIN_KBPS 0x600	/* stock's floor for a profile without a fixed rate */
+#define NL_GPIO_VALUE	0x41	/* a pin event's mask: u16 pin, u32 value */
+#define NL_GPIO_LEN	10
+#define NL_LASER_LEVEL	4	/* a pin Create: u16 pin, mode, direction, its level (absent: 0) */
 #define NL_I2C_SELECT	0x0103	/* the I2C Create's word that selects offsets (0x0101 declares the address, at boot) */
 #define NL_I2C_DATA	5	/* a Get's data follow 5 bytes (the G01's module read there: its SFF-8472 checksums hold) */
 
@@ -53,6 +56,11 @@ static void put_be32(u8 *p, u32 v)
 static u16 get_be16(const u8 *p)
 {
 	return (u16)(p[0] << 8 | p[1]);
+}
+
+static u32 get_be32(const u8 *p)
+{
+	return (u32)get_be16(p) << 16 | get_be16(p + 2);
 }
 
 int gpon_olt_node_parse(const u8 *frame, unsigned int len, struct gpon_olt_node_msg *m)
@@ -150,6 +158,10 @@ static void nl_all_down(struct gpon_olt_node *n)
 	n->upload_left = 0;
 	n->upload_again = false;
 	n->cur_is_req = false;
+	n->module = GPON_OLT_NODE_MODULE_UNKNOWN;
+	n->laser = GPON_OLT_NODE_LASER_UNKNOWN;
+	n->laser_asked = false;
+	n->laser_refused = false;
 	if (n->i2c.rc == -EINPROGRESS)
 		n->i2c.rc = -ENOLINK;
 }
@@ -257,6 +269,25 @@ int gpon_olt_node_i2c_result(const struct gpon_olt_node *n, u8 *buf)
 	return n->i2c.rc;
 }
 
+void gpon_olt_node_laser(struct gpon_olt_node *n, u16 pin, bool on)
+{
+	n->laser_pin = pin;
+	n->laser_off = !on;
+	n->laser_refused = false;
+}
+
+/* Asks for the laser the host wants while the node's differs; a full queue: the next poll. */
+static void nl_laser_sync(struct gpon_olt_node *n)
+{
+	u8 c[NL_LASER_LEVEL + 1] = { 0, 0, 1, 2, !n->laser_off };	/* the pin, mode 1, direction 2 (out), its level */
+
+	if (!n->laser_pin || n->laser_asked || n->laser_refused ||
+	    n->laser == (n->laser_off ? GPON_OLT_NODE_LASER_OFF : GPON_OLT_NODE_LASER_ON))
+		return;
+	put_be16(c, n->laser_pin);
+	n->laser_asked = !nl_queue(n, GPON_OLT_NODE_CREATE, GPON_OLT_NODE_GPIO_CLASS, n->laser_pin, c, sizeof(c));
+}
+
 static unsigned int nl_send(struct gpon_olt_node *n, u32 now_ms, u8 *tx, u8 mt, u16 class_id, u16 inst,
 			    const u8 *contents, unsigned int len)
 {
@@ -286,13 +317,16 @@ static unsigned int nl_send_req(struct gpon_olt_node *n, u32 now_ms, u8 *tx)
 
 static unsigned int nl_send_step(struct gpon_olt_node *n, u32 now_ms, u8 *tx)
 {
-	const struct gpon_olt_node_step *s = &n->steps[n->step];
+	const struct gpon_olt_node_step *s;
 	u8 line[GPON_OLT_NODE_TX_LEN - NL_CONTENTS];
-	const u8 *contents = s->contents;
-	unsigned int len = s->len;
+	const u8 *contents;
+	unsigned int len;
 
-	if (n->state == GPON_OLT_NODE_READY)
+	if (n->state == GPON_OLT_NODE_READY)	/* past the table's end */
 		return nl_send_req(n, now_ms, tx);
+	s = &n->steps[n->step];
+	contents = s->contents;
+	len = s->len;
 	if (s->shell) {
 		len = strlen(s->shell);
 		line[0] = (u8)len;
@@ -443,7 +477,23 @@ static void nl_onu_state(struct gpon_olt_node *n, const u8 *c)
 	}
 }
 
-/* The node's autonomous message: an ONU's state, a PON event, an ONU's OMCI, its shell output; the rest counted. */
+/* A pin's event: only the optical module's is known (instance and pin 0; value 0 = inserted). */
+static void nl_gpio_event(struct gpon_olt_node *n, const struct gpon_olt_node_msg *m)
+{
+	u8 module;
+
+	if (m->inst || m->len < NL_GPIO_LEN || get_be32(m->contents) != NL_GPIO_VALUE || get_be16(m->contents + 4)) {
+		n->stray++;
+		return;
+	}
+	module = get_be32(m->contents + 6) ? GPON_OLT_NODE_MODULE_REMOVED : GPON_OLT_NODE_MODULE_INSERTED;
+	if (module == n->module)
+		return;
+	n->module = module;
+	n->note = module == GPON_OLT_NODE_MODULE_INSERTED ? "optical module inserted" : "optical module removed";
+}
+
+/* The node's autonomous message: an ONU's state, a PON event, an ONU's OMCI, a pin, its shell output; the rest counted. */
 static void nl_autonomous(struct gpon_olt_node *n, const struct gpon_olt_node_msg *m)
 {
 	unsigned int len;
@@ -466,6 +516,10 @@ static void nl_autonomous(struct gpon_olt_node *n, const struct gpon_olt_node_ms
 		}
 		n->omci_rx++;
 		n->ops->omci_rx(n->sh, (u16)index, m->contents, NL_OMCI_LEN);
+		return;
+	}
+	if (m->class_id == GPON_OLT_NODE_GPIO_CLASS) {
+		nl_gpio_event(n, m);
 		return;
 	}
 	if (m->class_id != GPON_OLT_NODE_SHELL_CLASS || m->inst != 1 || !m->len)
@@ -502,6 +556,20 @@ static void nl_i2c_answered(struct gpon_olt_node *n, const struct gpon_olt_node_
 	}
 }
 
+static void nl_laser_answered(struct gpon_olt_node *n, const struct gpon_olt_node_msg *m)
+{
+	bool on = n->cur.contents[NL_LASER_LEVEL];
+
+	n->laser_asked = false;
+	if (m->len && !m->contents[0]) {
+		n->laser = on ? GPON_OLT_NODE_LASER_ON : GPON_OLT_NODE_LASER_OFF;
+		return;
+	}
+	n->refused++;
+	n->laser_refused = on != n->laser_off;	/* still what the host wants */
+	n->note = on ? "node refused the laser on" : "node refused the laser off";
+}
+
 /* The answer to a request after the boot: the ONU table's upload goes on; any other refusal is counted. */
 static void nl_req_answered(struct gpon_olt_node *n, const struct gpon_olt_node_msg *m)
 {
@@ -517,6 +585,9 @@ static void nl_req_answered(struct gpon_olt_node *n, const struct gpon_olt_node_
 		n->upload_left--;
 	} else if (r->class_id == GPON_OLT_NODE_I2C_CLASS) {
 		nl_i2c_answered(n, m);
+		return;
+	} else if (r->class_id == GPON_OLT_NODE_GPIO_CLASS) {
+		nl_laser_answered(n, m);
 		return;
 	} else {
 		if (m->len && m->contents[0] && (r->mt & NL_MT_ACTION) != (GPON_OLT_NODE_GET & NL_MT_ACTION)) {
@@ -552,6 +623,9 @@ static unsigned int nl_reply(struct gpon_olt_node *n, const struct gpon_olt_node
 	    m->class_id != GPON_OLT_NODE_SHELL_CLASS) {
 		n->refused++;
 		n->note = "node refused a boot step";
+	} else if (n->steps[n->step].class_id == GPON_OLT_NODE_GPIO_CLASS && n->steps[n->step].inst) {
+		n->laser = n->steps[n->step].len > NL_LASER_LEVEL && n->steps[n->step].contents[NL_LASER_LEVEL] ?
+			   GPON_OLT_NODE_LASER_ON : GPON_OLT_NODE_LASER_OFF;
 	}
 	if (++n->step < n->n_steps)
 		return nl_send_step(n, now_ms, tx);
@@ -624,5 +698,6 @@ unsigned int gpon_olt_node_poll(struct gpon_olt_node *n, const u8 *rx, unsigned 
 		n->alive_ms = now_ms;
 		nl_queue(n, GPON_OLT_NODE_GET, GPON_OLT_NODE_ALIVE_CLASS, 0, alive, sizeof(alive));
 	}
+	nl_laser_sync(n);
 	return nl_send_req(n, now_ms, tx);
 }

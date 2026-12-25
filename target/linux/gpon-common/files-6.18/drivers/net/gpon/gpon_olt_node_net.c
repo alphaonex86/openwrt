@@ -9,6 +9,7 @@
  */
 #include <linux/etherdevice.h>
 #include <linux/jiffies.h>
+#include <linux/moduleparam.h>
 #include <linux/netdevice.h>
 #include <linux/proc_fs.h>
 #include <linux/device/faux.h>
@@ -40,6 +41,7 @@ static struct {
 	atomic64_t tx_fail;
 	const struct gpon_olt_node_step *steps;
 	unsigned int n_steps;
+	bool laser_off;			/* asked by the laser parameter */
 	struct work_struct eng_work;
 	bool served[GPON_OLT_NODE_ONUS];	/* its T-CONT and GEM port are open on the node */
 	wait_queue_head_t i2c_wq;
@@ -376,6 +378,7 @@ static int node_event(struct notifier_block *nb, unsigned long event, void *ptr)
 		WRITE_ONCE(nd.dev, dev);
 		if (gpon_olt_node_init(&nd.link, &node_ops, NULL, dev->dev_addr, nd.steps, nd.n_steps))
 			pr_err("gpon_olt_node: node link refused its ops\n");	/* a build defect: node_ops is complete */
+		gpon_olt_node_laser(&nd.link, gpon_olt_node_laser_pin, !nd.laser_off);
 		pr_info("gpon_olt_node: on %s, seeking the node\n", dev->name);
 	} else if (event == NETDEV_UNREGISTER && nd.dev == dev) {
 		unsigned int i;
@@ -398,6 +401,45 @@ static int node_event(struct notifier_block *nb, unsigned long event, void *ptr)
 
 static struct notifier_block node_nb = { .notifier_call = node_event };
 
+static const char *const laser_state[] = { "unknown", "on", "off" };
+
+/* Held here too: the link is reset when its netdev registers. */
+static int laser_set(const char *val, const struct kernel_param *kp)
+{
+	bool on;
+	int err = kstrtobool(val, &on);
+
+	if (err)
+		return err;
+	if (!netdev)
+		return -ENODEV;	/* no session yet */
+	spin_lock_bh(&nd.lock);
+	nd.laser_off = !on;
+	if (nd.dev)
+		gpon_olt_node_laser(&nd.link, gpon_olt_node_laser_pin, on);
+	spin_unlock_bh(&nd.lock);
+	return 0;
+}
+
+/* what the node accepted, not what was asked */
+static int laser_get(char *buf, const struct kernel_param *kp)
+{
+	u8 laser = GPON_OLT_NODE_LASER_UNKNOWN;
+
+	if (netdev) {
+		spin_lock_bh(&nd.lock);
+		if (nd.dev)
+			laser = nd.link.laser;
+		spin_unlock_bh(&nd.lock);
+	}
+	return sysfs_emit(buf, "%s\n", laser_state[laser]);
+}
+
+static const struct kernel_param_ops laser_ops = { .set = laser_set, .get = laser_get };
+module_param_cb(laser, &laser_ops, NULL, 0644);
+MODULE_PARM_DESC(laser, "the PON laser: write 1 on, 0 off (every ONU loses the light); reads the state the node accepted");
+
+static const char *const module_state[] = { "unknown", "inserted", "removed" };
 static const char *const link_state[] = { "seeking", "configuring", "ready" };
 
 static void node_show_copy(struct seq_file *s, struct gpon_olt_node *copy)
@@ -418,6 +460,8 @@ static void node_show_copy(struct seq_file *s, struct gpon_olt_node *copy)
 		   nd.link.n_steps, l->node, l->dev_id);
 	seq_printf(s, "tx %llu tx_fail %llu replies %llu refused %llu timeouts %llu lost %llu stray %llu avc %llu shell_lines %llu\n",
 		   l->tx, (u64)atomic64_read(&nd.tx_fail), l->replies, l->refused, l->timeouts, l->lost, l->stray, l->avc, l->shell_lines);
+	seq_printf(s, "laser %s wanted %s%s module %s\n", laser_state[l->laser], l->laser_off ? "off" : "on",
+		   l->laser_refused ? " refused" : "", module_state[l->module]);
 	seq_printf(s, "onus_found %llu onus_up %llu onus_down %llu omci_tx %llu omci_rx %llu queue_full %llu\n",
 		   l->onus_found, l->onus_up, l->onus_down, l->omci_tx, l->omci_rx, l->queue_full);
 	for (i = 0; i < GPON_OLT_NODE_ONUS; i++) {

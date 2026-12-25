@@ -422,14 +422,29 @@
 #define CA_NI_RX_PUSH_PORT(eqid)	((u32)(eqid) - CA_NI_RX_EQ_ID)
 #undef CA_NI_RX_PUSH_PORTS
 #define CA_NI_RX_PUSH_PORTS	2
-/* stock's BIDs for EQ4/EQ5: 0x1100 and up belong to EQ0, EQ1 and EQ14 */
+/* stock's EQ4/EQ5: enable-only, 768 pushed buffers each (its L3TE free count per CPU port); BIDs from 0x1100 up
+ * belong to EQ0, EQ1 and EQ14; CFG2 0x586d = refill threshold (768 - 64) / 8, FBM id 6, 2048B */
+#undef CA_NI_RX_PUSHED_POOL_BASE
+#define CA_NI_RX_PUSHED_POOL_BASE(pa)	0
 #undef CA_NI_RX_EQ_BID_START
 #define CA_NI_RX_EQ_BID_START	0x0
+#undef CA_NI_RX_EQ_TOTAL_BUF
+#define CA_NI_RX_EQ_TOTAL_BUF	768
 #undef CA_NI_RX_EQ2_BID_START
 #define CA_NI_RX_EQ2_BID_START	0x300
+#undef CA_NI_RX_EQ2_TOTAL_BUF
+#define CA_NI_RX_EQ2_TOTAL_BUF	768
+#undef CA_NI_QM_EQ13_CFG2
+#define CA_NI_QM_EQ13_CFG2	0x5865u
+#undef CA_NI_QM_EQ14_CFG2
+#define CA_NI_QM_EQ14_CFG2	0x5865u
 /* the page after EQ14's last buffer: 0x09400000 lies inside EQ14 on this SoC */
 #undef CA_NI_RX_CPU_POOL_PHYS
 #define CA_NI_RX_CPU_POOL_PHYS	0x0a6ef000u
+static_assert(CA_NI_RX_CPU_POOL_PHYS >= 0x09240000u + 0x295d * 2048u, "the CPU pools lie inside EQ14");
+/* stock gives all 8 CPU ports their rings: the whole of ne_cache_buffer */
+#undef CA_NI_RX_RING_PORTS
+#define CA_NI_RX_RING_PORTS	8
 #undef CA_NI_RX_EQ12_ID
 #define CA_NI_RX_EQ12_ID	0
 /* the deep queue's buffers are in the capsram and in EQ14: none in the CPU's DRAM mapping */

@@ -1241,7 +1241,7 @@ static int cortina_ni_rx_poll_voq(struct cortina_ni *ni, unsigned int voq,
 {
 	struct cortina_ni_rx *rx = ni->rx;
 	__le64 *vring = rx->ring +
-		(rx_ring_hi ? CA_NI_RX_RING_HI_OFFSET / sizeof(__le64) : 0) +
+		(rx_ring_hi ? CA_NI_RX_RING_PORT_BYTES / sizeof(__le64) : 0) +
 		voq * CA_NI_RX_RING_SLOTS_PER_VOQ;
 	u32 recycle[CA_NI_RX_RECYCLE_MAX];
 	unsigned int nrecycle = 0, i;
@@ -3469,11 +3469,11 @@ static int cortina_ni_rx_eq_init(struct cortina_ni *ni)
 	/* (3) CPU empty-buffer pools EQ5(pool0)/EQ6(pool1). ...
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 103. */
 	if (cpu_pool_push) {
-		/* ★ REVERTED 2026-07-28: keep the REAL base here too. Stock ...
-		 * dev/MEASURED-cortina-ni-rx.c.md sec 104. */
-		cfg0_p0 = (CA_NI_RX_CPU_POOL_PHYS &
+		/* a pushed pool's base is per SoC: the real one on the RTL9607F
+		 * (dev/MEASURED-cortina-ni-rx.c.md sec 104), 0 = enable-only on the RTL8277C */
+		cfg0_p0 = (CA_NI_RX_PUSHED_POOL_BASE(CA_NI_RX_CPU_POOL_PHYS) &
 			   CA_NI_QM_CFG0_PHY_ADDR_START) | CA_NI_QM_CFG0_EQ_EN;
-		cfg0_p1 = ((CA_NI_RX_CPU_POOL_PHYS + CA_NI_RX_CPU_POOL0_BYTES) &
+		cfg0_p1 = (CA_NI_RX_PUSHED_POOL_BASE(CA_NI_RX_CPU_POOL_PHYS + CA_NI_RX_CPU_POOL0_BYTES) &
 			   CA_NI_QM_CFG0_PHY_ADDR_START) | CA_NI_QM_CFG0_EQ_EN;
 		cfg2_p0 = CA_NI_QM_EQ13_CFG2 | CA_NI_QM_CFG2_CPU_EQ;
 		cfg2_p1 = CA_NI_QM_EQ14_CFG2 | CA_NI_QM_CFG2_CPU_EQ;
@@ -3847,22 +3847,17 @@ static const struct cortina_ni_reg_run cortina_ni_stock_pe_epp_paddr[] = {
 
 static void cortina_ni_rx_pe_ring_init(struct cortina_ni *ni)
 {
-	int wrote = cortina_ni_rx_stock_runs(ni, cortina_ni_stock_pe_epp_paddr,
-					     ARRAY_SIZE(cortina_ni_stock_pe_epp_paddr), "cortina,pe-epp-stock");
-
-	if (wrote < 0)
-		dev_info(ni->dev, "pe-ring: no stock PE drain-ring table for this SoC (%d), nothing written\n", wrote);
-	else if (CA_NI_STOCK_TABLES_ELNATH)
-		dev_info(ni->dev, "pe-ring: wrote %d EPP64_PADDR_START(2/3,q) = stock\n", wrote);
-	else
-		dev_info(ni->dev, "pe-ring: wrote %d EPP64_PADDR_START words from the DT\n", wrote);
+	if (!CA_NI_STOCK_TABLES_ELNATH)
+		return;		/* cortina_ni_rx_epp_init() wrote every port's rings */
+	dev_info(ni->dev, "pe-ring: wrote %u EPP64_PADDR_START(2/3,q) = stock\n",
+		 cortina_ni_rx_write_runs(ni, cortina_ni_stock_pe_epp_paddr, ARRAY_SIZE(cortina_ni_stock_pe_epp_paddr)));
 }
 
 static void cortina_ni_rx_epp_init(struct cortina_ni *ni)
 {
 	struct cortina_ni_rx *rx = ni->rx;
 	u32 wptr;
-	unsigned int i;
+	unsigned int i, port;
 
 	cortina_ni_rx_irq_init(ni);
 
@@ -3884,10 +3879,9 @@ static void cortina_ni_rx_epp_init(struct cortina_ni *ni)
 		       CA_NI_QM_EPP_PROFILE_SEL,
 		       FIELD_PREP(CA_NI_QM_EPP_PROFILE_SEL, CA_NI_RX_PROFILE_ID));
 
-		writel(vphys, ni_base(ni) +
-		       CA_NI_QM_EPP64_PADDR_START(CA_NI_RX_CPU_PORT, i));
-		writel(vphys + CA_NI_RX_RING_HI_OFFSET, ni_base(ni) +
-		       CA_NI_QM_EPP64_PADDR_START(CA_NI_RX_WB_CPU_PORT, i));
+		for (port = 0; port < CA_NI_RX_RING_PORTS; port++)
+			writel(vphys + port * CA_NI_RX_RING_PORT_BYTES, ni_base(ni) +
+			       CA_NI_QM_EPP64_PADDR_START(port, i));
 
 		/* adopt the HW write pointer (0 after reset) as this voq's start */
 		wptr = cortina_ni_rx_wptr_voq(ni, i);
@@ -5338,7 +5332,7 @@ int cortina_ni_rx_debug_show(struct seq_file *m, void *v)
 		 * PADDR_START(1,q)(0x7220)=0x0bc4a000.  wptr advanced 38 while NAPI's LOW read
 		 * poison, so the engine's real descriptors are in whichever is NOT deadbeef. */
 		{
-			unsigned int hi = CA_NI_RX_RING_HI_OFFSET / sizeof(__le64);
+			unsigned int hi = CA_NI_RX_RING_PORT_BYTES / sizeof(__le64);
 			unsigned int k;
 
 			seq_puts(m, "build88 LOW(0x0bc48000) voq0:");
@@ -5353,7 +5347,8 @@ int cortina_ni_rx_debug_show(struct seq_file *m, void *v)
 
 				seq_printf(m, " %08x_%08x", upper_32_bits(d), lower_32_bits(d));
 			}
-			seq_puts(m, "  (deadbeef=poison; real desc = a 0x094xxxxx PA + small len; rx_ring_hi param = which ring NAPI reads)\n");
+			seq_printf(m, "  (deadbeef=poison; real desc = a PA in the pools at 0x%08x + small len; rx_ring_hi param = which ring NAPI reads)\n",
+				   (u32)CA_NI_RX_CPU_POOL_PHYS);
 		}
 	}
 	/* ★★ THE CLEAR-ON-READ NI_HV COUNTERS ARE NOT READ HERE ANY ...

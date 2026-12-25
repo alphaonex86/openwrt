@@ -1804,7 +1804,8 @@ enum cortina_ni_win {
  * EQ8's pool never activated = the CPU-RX-delivery root cause.) */
 #define CA_NI_QM_CFG0_EQ(e)		(0x6248 + (e) * 0x14)	/* ELNATH (rtl 0x61e8) */
 #define  CA_NI_QM_CFG0_EQ_EN		BIT(0)
-#define  CA_NI_QM_CFG0_PHY_ADDR_START	GENMASK(31, 7)	/* 0 for SW-push pools */
+#define  CA_NI_QM_CFG0_PHY_ADDR_START	GENMASK(31, 7)
+#define CA_NI_RX_PUSHED_POOL_BASE(pa)	(pa)	/* a pushed pool's PHY_ADDR_START */
 #define CA_NI_QM_CFG1_EQ(e)		(0x624c + (e) * 0x14)	/* ELNATH (rtl 0x61ec) */
 #define  CA_NI_QM_CFG1_BID_START	GENMASK(13, 0)
 #define  CA_NI_QM_CFG1_TOTAL_BUF_NUM	GENMASK(29, 16)
@@ -1891,10 +1892,10 @@ enum cortina_ni_win {
 #define CA_NI_QM_EPP64_RDPTR(p, q)	(0x7100 + 4 * (8 * (p) + (q)))
 /* 8 CPU ports x 8 voqs: stock programs ports 0..3 (live read, 2026-10-22). */
 #define CA_NI_QM_EPP64_PADDR_START(p, q) (0x7200 + 4 * (8 * (p) + (q)))
-/* CPU port 1 (stock's eth1): the writeback engine fills its rings, so they are
- * programmed too, at ring_base + 0x2000 like stock (build80: zero descriptors without). */
-#define CA_NI_RX_WB_CPU_PORT		1
-#define CA_NI_RX_RING_HI_OFFSET		0x2000u
+/* CPU port p's 8 rings sit at ring_base + p * 0x2000, as stock. Port 1 (stock's eth1) is programmed
+ * too: the writeback engine fills its rings (build80: zero descriptors without). */
+#define CA_NI_RX_RING_PORTS		2
+#define CA_NI_RX_RING_PORT_BYTES	0x2000u
 #define  CA_NI_QM_EPP64_PTR		GENMASK(23, 0)
 
 /* ring geometry: 128 descriptors x 8 bytes, byte pointers wrap at 0x400 */
@@ -1909,8 +1910,8 @@ enum cortina_ni_win {
  * reserved DDR region; ring[voq*128 + slot].  NAPI drains all 8. */
 #define CA_NI_RX_VOQ_COUNT		8
 #define CA_NI_RX_VOQ_CONTROL		(CA_NI_RX_VOQ_COUNT - 1)	/* CLS control trap rows, drained first */
-/* 0x4000 = CPU port 0's rings + CPU port 1's rings, both memremapped and poisoned. */
-#define CA_NI_RX_RING_TOTAL_BYTES	(2 * CA_NI_RX_VOQ_COUNT * CA_NI_RX_RING_BYTES) /* 0x4000 */
+/* every programmed ring is memremapped and poisoned */
+#define CA_NI_RX_RING_TOTAL_BYTES	(CA_NI_RX_RING_PORTS * CA_NI_RX_RING_PORT_BYTES)
 #define CA_NI_RX_RING_SLOTS_PER_VOQ	CA_NI_RX_EPP_PER_VOQ	/* __le64 slots per voq */
 /* RMU0 drop counters (Elnath, from the 0x6900 anchor) - bisect: climb => frame
  * reaches RMU0 but no buffer for its voq; 0 => frame never arrives. */

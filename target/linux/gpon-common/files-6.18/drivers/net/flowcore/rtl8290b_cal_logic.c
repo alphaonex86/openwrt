@@ -22,6 +22,7 @@ u32 bosa_rx_code_calc(u32 rssi, u32 tap_lo, u32 tap_hi,
 	u32 span;
 	u64 v_uv, irssi, code;
 	u32 s1, q;
+	s32 c;
 
 	if (tap_hi <= tap_lo)			/* dead/floating I2C: taps read alike */
 		return BOSA_RX_CODE_NA;
@@ -35,7 +36,9 @@ u32 bosa_rx_code_calc(u32 rssi, u32 tap_lo, u32 tap_hi,
 			  (u64)cal->rx_r1 * cal->rx_r2);
 	s1 = (irssi < 65536) ? 10 : 100;
 	q  = (u32)div64_u64(irssi, s1);
-	code = (((u64)cal->rx_poly_b * q) >> 13) * s1 + ((1000u * (u32)cal->rx_poly_c) >> 12);
+	code = (((u64)cal->rx_poly_b * q) >> 13) * s1;
+	c = 1000 * cal->rx_poly_c / 4096;	/* signed, as stock's div */
+	code = (c < 0 && code < (u64)-c) ? 0 : code + c;
 	code = div64_u64(code, 100);
 	return code < BOSA_RX_CODE_FLOOR ? BOSA_RX_CODE_FLOOR : (u32)code;
 }

@@ -352,7 +352,8 @@ olt_switch_runtime() {
 # olt_port_tc_rules <mode> <br>: "<dev> <protocol> <flower match and action>", one ingress filter per line: each
 # protocol VLAN (a tag pushed on an untagged frame of that type), then each port's storm policers (a frame over the
 # rate dropped, else on to the next filters). The socket's hardware takes the broadcast and unknown unicast ones first;
-# only the lookup of the hardware knows an unknown MAC at ingress, so that one is skip_sw.
+# only the lookup of the hardware knows an unknown MAC at ingress, so that one is skip_sw. The multicast ones act on the
+# CPU: their mark keeps a policed stream out of the hardware (eth_mc_offload.h), which would skip the policer.
 olt_port_tc_rules() {
 	local mode=$1 br=$2 s p v d unit rate police pv=
 	[ "$mode" = filtered ] && for s in $(olt_sections protocol_vlan); do
@@ -379,6 +380,7 @@ $p all num_of_vlans 0 action vlan push id $(uci -q get "olt.$p.pvid" || echo 1) 
 			broadcast) echo "$p all dst_mac ff:ff:ff:ff:ff:ff $police" ;;
 			unicast) echo "$p all l2_miss 1 dst_mac 00:00:00:00:00:00/01:00:00:00:00:00 skip_sw $police" ;;
 			multicast)
+				police="${police%continue}pipe action skbedit mark 1 continue"
 				echo "$p all dst_mac 01:00:5e:00:00:00/25 $police"
 				echo "$p all dst_mac 33:33:00:00:00:00/16 $police"
 				;;

@@ -58,6 +58,8 @@ define Package/gpon-provision/install
 	$(INSTALL_BIN) ./files/gpon-ppp $(1)/usr/sbin/gpon-ppp
 	$(INSTALL_BIN) ./files/gpon-bundle $(1)/usr/sbin/gpon-bundle
 	$(INSTALL_BIN) ./files/gpon-vlan-check $(1)/usr/sbin/gpon-vlan-check
+	$(INSTALL_DIR) $(1)/etc/hotplug.d/iface
+	$(INSTALL_DATA) ./files/gpon-wan.hotplug $(1)/etc/hotplug.d/iface/90-gpon-wan
 	$(INSTALL_DIR) $(1)/etc/init.d
 	$(INSTALL_BIN) ./files/gpon_provision.init $(1)/etc/init.d/gpon_provision
 	$(INSTALL_BIN) ./files/gpon_wan_auto.init $(1)/etc/init.d/gpon_wan_auto

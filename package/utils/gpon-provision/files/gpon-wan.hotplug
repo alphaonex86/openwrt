@@ -1,0 +1,3 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+[ "$ACTION" = ifup ] && [ "$INTERFACE" = wan ] && /usr/sbin/gpon-wan-discover --worked

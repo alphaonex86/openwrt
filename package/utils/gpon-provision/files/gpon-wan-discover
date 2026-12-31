@@ -8,6 +8,7 @@
 #        gpon-wan-discover --mgmt        the OLT's management address over OMCI: "vid ip/prefix gateway"
 #        gpon-wan-discover --auto        at boot: a WAN with no default route that nobody set by hand gets the one
 #                                        unambiguous answer (gpon.wan_auto.enabled=0 turns it off); /tmp/gpon/wan-auto.txt
+#        gpon-wan-discover --worked      the WAN came up (hotplug): with a default route, --auto never changes it again
 base=$(uci -q get network.wan.device); base=${base%%.*}; base=${base:-gpon0}
 out=/tmp/gpon/wan-discover.txt
 
@@ -43,8 +44,17 @@ apply_dhcp() {
 }
 
 say() { echo "$*" >> /tmp/gpon/wan-auto.txt; logger -t gpon-wan-auto "$*"; }
+route() { ip -4 route show default 2> /dev/null | grep -q .; }
+# a WAN that worked once is the customer's: a weak signal or a silent ISP at a later boot never changes it (operator, 2026-12-31)
+worked() {
+	[ "$(uci -q get gpon.wan_auto.worked)" = 1 ] && return 0
+	uci set gpon.wan_auto=wan_auto && uci set gpon.wan_auto.worked=1 && uci commit gpon || say "could not keep that this WAN worked"
+}
+# the WAN as the image ships it: DHCP, untagged
+shipped() { [ "$(uci -q get network.wan.proto)" = dhcp ] && [ "$(uci -q get network.wan.device)" = "$base" ]; }
 wan_sum() { uci -q show network.wan | md5sum | cut -c1-32; }
-remember() { uci set gpon.wan_auto=wan_auto && uci set gpon.wan_auto.sum="$(wan_sum)" && uci commit gpon; }
+# the WAN as --auto left it (the older option sum was also written for a WAN set by hand: never read)
+remember() { uci set gpon.wan_auto=wan_auto && uci set gpon.wan_auto.own="$(wan_sum)" && uci commit gpon; }
 online() { ping -c 2 -W 3 1.1.1.1 > /dev/null 2>&1 || ping -c 2 -W 3 8.8.8.8 > /dev/null 2>&1; }
 # the OLT's management address over OMCI: the IP host's bridge port, its VLAN filter, ME 134 -> "vid ip/prefix gateway"
 omci_mgmt() {
@@ -60,8 +70,10 @@ auto() {
 	mkdir -p /tmp/gpon
 	: > /tmp/gpon/wan-auto.txt
 	[ "$(uci -q get gpon.wan_auto.enabled)" = 0 ] && { say "off (gpon.wan_auto.enabled=0)"; return 0; }
-	ip -4 route show default 2> /dev/null | grep -q . && { say "the WAN has a default route: nothing to do"; return 0; }
-	known=$(uci -q get gpon.wan_auto.sum)
+	route && { worked; say "the WAN has a default route: nothing to do"; return 0; }
+	[ "$(uci -q get gpon.wan_auto.worked)" = 1 ] && { say "this WAN has worked before: not changing it"; return 0; }
+	known=$(uci -q get gpon.wan_auto.own)
+	[ -z "$known" ] && ! shipped && { say "the WAN was set by hand: not changing it"; return 0; }
 	[ -z "$known" ] && remember
 	[ -n "$known" ] && [ "$known" != "$(wan_sum)" ] && { say "the WAN was set by hand: not changing it"; return 0; }
 	sh "$0" -s 60 > /dev/null
@@ -92,13 +104,14 @@ auto() {
 			[ -n "$routed" ] && say "the ISP routes $routed to this ONU: the LAN leaves from it" && apply_routed "$routed" && remember; }
 	fi
 	sleep 10
-	online && say "internet: reachable" || say "internet: not reachable yet"
+	online && { worked; say "internet: reachable"; } || say "internet: not reachable yet"
 }
 
 case "${1:-}" in
 --apply-routed) apply_routed "$2"; exit $?;;
 --apply-dhcp) apply_dhcp "$2"; exit $?;;
 --auto) auto; exit $?;;
+--worked) mkdir -p /tmp/gpon; ! route || worked; exit $?;;
 --mgmt) omci_mgmt; exit $?;;
 esac
 

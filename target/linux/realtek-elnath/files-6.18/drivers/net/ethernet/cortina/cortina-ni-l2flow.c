@@ -5,7 +5,8 @@
  * Unicast IP frames take hash profile 0, whose one tuple is mask slot 0, so the L2 mask goes there: stock's 5-tuple
  * mask is never used by ours. MEASURED (G01 unit, 2026-12-24): a profile's pointer to slot 1 never matched.
  * Key layout, CRC and the bridged action: dev/virt/cortina_l3fe_hash.h (the VM's model of the same engine). Untagged
- * frames with TOS 0 only; anything else stays on the software path. A multicast stream (eth_mc_offload.h) is one entry
+ * frames of any DSCP/ECN: the mask ignores both, so one entry serves every TOS (MEASURED on the unit, 2026-12-30); a
+ * VLAN-tagged frame stays on the software path. A multicast stream (eth_mc_offload.h) is one entry
  * of the source + group tuple (mask 3), replicated through a group whose number is its bitmap of sockets. */
 #include <linux/bitrev.h>
 #include <linux/io.h>
@@ -20,13 +21,14 @@
 #define L2F_ENTRIES		65536
 #define L2F_GEOMETRY		0x1d		/* L3FE_HS_HASH_INI [4:0]: 64K entries, CN_L3E_HASH_WAYS a bucket */
 #define L2F_MASK_SLOT		0
+#define L2F_MASK_TOS		GENMASK(21, 14)	/* ip_dscp, ip_ecn in the slot's word 2 */
 #define L2F_ACTION_BYTES	32
 #define L2F_AGE_WRITE		BIT(30)
 #define L2F_AGE_GO		BIT(31)
 #define L2F_AGE_LIVE		1		/* stock's value for a live flow; a hit raises it (6 read on the unit) */
 #define L2F_CACHE_INVALIDATE	BIT(30)
 
-/* key bit positions (cortina_l3fe_hash.h); a MAC pair's TOS stays 0 */
+/* key bit positions (cortina_l3fe_hash.h); a MAC pair's TOS, ignored by its mask, stays 0 */
 #define L2F_K_IP_DA	123	/* 128 bits, IPv4 in the low 32 */
 #define L2F_K_IP_SA	251
 #define L2F_K_TOS	390
@@ -260,7 +262,8 @@ int cortina_ni_l2flow_probe(struct cortina_ni *ni)
 {
 	void __iomem *ne = ni->win[CA_NI_WIN_NI];
 	u32 main = readl(ne + L3FE_HS_BA_MH0), action = readl(ne + L3FE_HS_BA_MA0);
-	static const u32 l2_lo[4] = { 0xffffffff, 0x027fffff, 0x1f403000, 0xc0f017e1 };	/* stock's mask 1 */
+	/* stock's mask 1, but for ip_ecn and ip_dscp (word 2 [21:14]): 1 = ignored, stock compares them */
+	static const u32 l2_lo[4] = { 0xffffffff, 0x027fffff, 0x1f403000 | L2F_MASK_TOS, 0xc0f017e1 };
 	static const u32 l2_hi[4] = { 0xffff807f, 0xffffffff, 0xfeffffff, 0xffffffff };
 	struct resource res;
 	struct l2f *t;

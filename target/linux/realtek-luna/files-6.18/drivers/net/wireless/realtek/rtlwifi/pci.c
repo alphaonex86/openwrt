@@ -660,6 +660,7 @@ static void _rtl_pci_tx_isr(struct ieee80211_hw *hw, int prio)
 			struct ieee80211_mgmt *action_frame =
 				(struct ieee80211_mgmt *)skb->data;
 			if ((ieee80211_is_action(fc) &&
+			     skb->len >= offsetofend(struct ieee80211_mgmt, u.action.u.ht_smps.action) &&
 			     action_frame->u.action.u.ht_smps.action ==
 			     WLAN_HT_ACTION_SMPS) || rtl_is_ht_ndpa(fc)) {
 				dev_kfree_skb(skb);

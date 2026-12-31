@@ -508,6 +508,10 @@ static void uni_port(struct gpon_olt_omci *o, u16 port, u16 class_id,
 	s = set(o, OMCI_ME_EXT_VLAN, port, 0);
 	put_num(s, 3, TPID_C);
 	put_num(s, 4, TPID_C);
+	if (class_id == OMCI_ME_VEIP) {	/* no row, as stock: "untagged only" kills a tagged WAN of the ONU's router */
+		put_num(s, 5, 0);
+		return;
+	}
 	put_num(s, 5, 0);
 	vlan_row(&o->prof, tag, row);
 	put_str(set(o, OMCI_ME_EXT_VLAN, port, F_TABLE), 6, row, sizeof(row));

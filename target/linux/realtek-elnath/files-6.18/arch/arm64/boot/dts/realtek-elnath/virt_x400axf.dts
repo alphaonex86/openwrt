@@ -40,6 +40,38 @@
 	};
 
 #include "rtl9607f-wdt.dtsi"
+
+	/* The engine's RAM as the machine maps it, outside /memory: the driver fixes the ring and the buffer pool at these
+	 * two addresses, free in virt's map; the board's whole 0x9000000 reserve would cover virt's UART. */
+	reserved-memory {
+		#address-cells = <0x02>;
+		#size-cells = <0x02>;
+		ranges;
+
+		ddr_cache_buffer: buf@bc48000 {
+			no-map;
+			reg = <0x00 0x0bc48000 0x00 0x20000>;
+		};
+
+		ddr_noncache_buffer: buf@9400000 {
+			no-map;
+			reg = <0x00 0x09400000 0x00 0x280000>;
+		};
+	};
+
+#include "rtl9607f-ni.dtsi"
+
+	/* The PON's NIC, virt's first virtio-mmio slot: ponvirt creates it after eth0 took its name */
+	pon-wire@a000000 {
+		compatible = "virt,ponvirt-wire";
+		reg = <0x00 0x0a000000 0x00 0x200>;
+		interrupts = <0x00 0x10 0x01>;
+	};
+};
+
+/* virt's root says dma-coherent; the engine is not, and the driver keeps its cache maintenance as on the board */
+&{/ethernet@f4300000} {
+	dma-noncoherent;
 };
 
 #include "rtl9607f_x400axf-nand.dtsi"

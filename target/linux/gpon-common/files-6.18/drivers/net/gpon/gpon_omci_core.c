@@ -457,14 +457,16 @@ int omci_onu_input_ex(struct omci_onu *o, const u8 *msg, unsigned int len,
 		break;
 	case OMCI_MT_SYNC_TIME:
 	case OMCI_MT_REBOOT:		/* ACK, do NOT actually reboot */
+		resp[8] = OMCI_RC_OK;
+		break;
 	case OMCI_MT_START_SW_DL:
 	case OMCI_MT_DOWNLOAD_SEC:
 	case OMCI_MT_END_SW_DL:
 	case OMCI_MT_ACTIVATE_SW:
 	case OMCI_MT_COMMIT_SW:
-		/* not performed (no SW image to flash), but must ACK OK so
-		 * the OLT's provisioning FSM completes */
-		resp[8] = OMCI_RC_OK;
+		/* No image is stored: an OK would tell the OLT it is active.
+		 * No OLT sends these while provisioning. */
+		resp[8] = OMCI_RC_NOT_SUPPORTED;
 		break;
 	case OMCI_MT_GET_NEXT:
 		/* mask at msg[8..9], sequence number at msg[10..11] */

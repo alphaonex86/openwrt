@@ -338,9 +338,6 @@
 /* 0x2f04/0x2f08 are a performance monitor here (L2TE_PM_EVENT_CFG_0, L2TE_PM_STS), not a port map */
 #undef CA_NI_UNDECODED_WORDS
 #define CA_NI_UNDECODED_WORDS	CA_NI_L2TM_DQSCH_OUT_PORT_MAP, CA_NI_L2TM_DQSCH_OUT_CFG2
-/* its stock word is not read yet: the permissive value stays */
-#undef CA_NI_L2TM_DQSCH_VOQ_THRSH_DFLT
-#define CA_NI_L2TM_DQSCH_VOQ_THRSH_DFLT	CA_NI_L2TM_DEEPQ_PROFILE_PERMISSIVE
 /* its stock deep-queue enable (0x2d0c, its write log) */
 #undef CA_NI_L2TM_CB_CTRL_STOCK
 #define CA_NI_L2TM_CB_CTRL_STOCK	0x80000000u
@@ -452,6 +449,8 @@ static_assert(CA_NI_RX_CPU_POOL_PHYS >= 0x09240000u + 0x295d * 2048u, "the CPU p
 #define CA_NI_RX_EQ12_TOTAL_BUF	0
 #undef CA_NI_RX_DQ_DRAM_SIZE
 #define CA_NI_RX_DQ_DRAM_SIZE	0u
+#undef CA_NI_RX_EQ14_BID_START
+#undef CA_NI_RX_EQ14_TOTAL_BUF
 #undef CA_NI_QM_CFG2_2K_IDX
 #define CA_NI_QM_CFG2_2K_IDX	5	/* get_buffer_size_index: 0x80 -> 1 .. 0x800 -> 5 */
 

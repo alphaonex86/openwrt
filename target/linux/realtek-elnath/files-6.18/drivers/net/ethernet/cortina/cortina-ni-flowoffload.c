@@ -772,7 +772,7 @@ MODULE_PARM_DESC(hw_ds_probe,
 static bool hw_ds_deepq;
 module_param(hw_ds_deepq, bool, 0644);
 MODULE_PARM_DESC(hw_ds_deepq,
-	"DS action deepq/dbuf bit: 0 = ARB identity row -> the physical LAN port (default, the fix), 1 = the vendor's unconditional deepq -> PPORT_QM on our current ARB map (needs PDPID_MAP[0x40..0x46] reprogrammed first)");
+	"DS action deepq/dbuf bit: 0 = ARB identity row (default), 1 = stock's, through the queue manager's row; same rate and loss either way");
 
 /* CPU_0 LDPID = the L3FE punt destination, i.e. the mcgid the always-on CLS
  * rows and the HS_DEF miss action already carry (tier-1 golden CLS FIB
@@ -1163,9 +1163,7 @@ static void cn_l3e_set_ds_wan_vlan(struct cn_l3e_act *act, bool tagged)
  *           the physical NI port the client's MAC was learned on.
  *   deepq   US: set for T-CONT <= 7 - the PON US deep-buffer/QM path.
  *           DS: 0.  A LAN NI port egresses directly; the deep-queue rows of the
- *           ARB map (index bit6 dbuf=1) resolve to the QM, not to the port, so a
- *           deep-queued LAN egress would leave the wire path.  See the deepq
- *           note at its assignment for the ARB coupling and the open fork.
+ *           ARB map (index bit6 dbuf=1) resolve to the QM, as on stock.
  *   t2_ctrl US: the T-CONT selector - under PE gemid_map=1 the PE derives
  *           hdr_a.ldpid = PE_CFG.ldpid_base + t2_ctrl for a PON egress.
  *           DS: 0 = no offset; the LAN destination is carried by mcgid alone.
@@ -1252,30 +1250,8 @@ static void cn_l3e_set_ds_egress(struct cn_l3e_act *act, u32 lan_ldpid)
 	act->permit = 1;
 	act->dpid_pri = 1;		/* let the L3FE's port decision win over
 					 * the downstream lookup */
-	/*
-	 * ★★ deepq - DEFAULT 0 FOR A LAN-PORT EGRESS.  This was 1, which contradicted
-	 * this driver's own GROUP_18 layout note and, more to the point, contradicted
-	 * our own ARB map: cortina_ni_arb_lan_map_init() programs, for every LAN ldpid
-	 * 0..6,
-	 *     [my_mac<<7 |         ldpid] -> pdpid = ldpid  (identity = the RJ45)
-	 *     [my_mac<<7 | BIT(6) | ldpid] -> pdpid = CA_NI_PPORT_QM (0x08)
-	 * and the action's deepq IS the dbuf bit that selects between those two rows
-	 * (tier-2: aal_port_arb_ldpid_pdpid_map_set composes the index as
-	 * {arg1<<7 | dbuf<<6 | ldpid[5:0]}).  So deepq=1 on an action whose mcgid is a
-	 * physical LAN port resolved to the QUEUE MANAGER instead of the port: the
-	 * entry HITS, the frame is "forwarded", and it leaves the wire path - a
-	 * textbook stage-C failure that no hit counter can see.
-	 *
-	 * ★ There is a genuine fork here, and it is NOT settled offline: the vendor
-	 * sets deepq=1 unconditionally on EVERY flow type including Ethernet egress
-	 * (tier-2) and stock's LAN egress demonstrably works, which can only mean
-	 * stock's own PDPID_MAP[dbuf=1 | 0..6] does NOT point at the QM - and we have
-	 * never read those rows from stock.  The ONE stock read that decides it is
-	 * PDPID_MAP[0x00..0x06] and [0x40..0x46] via caregt on a stock boot; both
-	 * candidate fixes and their cost are in
-	 * dev/MEASURED-x400axf-pppoe-and-ds-leg-hw-offload-2026-08-03.md.  hw_ds_deepq
-	 * exists so they can be A/B'd in a single boot.
-	 */
+	/* Stock sets deepq on every flow and its PDPID_MAP[0x40..0x46] reads 8 = the queue manager, as ours does. Both values
+	 * carry 941 Mbit/s with no loss once EQ14 and stock's queue thresholds are in (live A/B 2026-12-24). */
 	act->deepq = hw_ds_deepq ? 1 : 0;
 	/* ★ gemMapMode = 0. These four bits (pop_l3_vld, ...
 	 * dev/MEASURED-cortina-ni-flowoffload.c.md sec 57. */

@@ -210,18 +210,13 @@ static_assert(CA_NI_RX_CPU_POOL0_BYTES +
  * only choice that collides with nothing this driver writes (profiles 0..7 are
  * filled wholesale by a loop in eq_init and 13 is the direct punt's). */
 #define CA_NI_RX_DQ_PROFILE_SEL		CA_NI_RX_EQ12_PROFILE	/* = 12 */
-/* The deep queue has no software-owned overflow reserve, so eqp1 is an EQ this driver never enables.
- * It must not be EQ12 again: with eqp0 == eqp1 the L3TE CB charges an enqueue to pool slot 0 and credits
- * its release to slot 1, so the HW-forward voqs (88, 136) saturate and tail-drop kills every offloaded flow
- * (live A/B 2026-11-02: {EQ12, EQ12} drifts, {EQ12, EQ15} stays at 0 with tail-drop on, 941/925 Mbit/s).
- * NOT stock's profile 12, 0xec = {EQ12, EQ14}: there EQ14 is a 10193-buffer overflow pool shared with
- * profile 13; this driver has no EQ14 pool, so profile 12 is single-pool like stock's 3/7/8 (eqp1 EQ15). */
-#define CA_NI_RX_EQ_NEVER_ENABLED	15
+/* Stock's profile 12, 0xec: EQ12, then the overflow pool EQ14 (CA_NI_QM_EQM_TAIL_WORDS). eqp1 is never EQ12 again: the
+ * L3TE CB charges an enqueue to pool slot 0 and credits its release to slot 1, so voqs 88/136 saturate (2026-11-02). */
 #define CA_NI_RX_DQ_PROFILE_VAL \
 	(FIELD_PREP(CA_NI_QM_EQ_PROF_EQP0, CA_NI_RX_EQ12_ID) | \
-	 FIELD_PREP(CA_NI_QM_EQ_PROF_EQP1, CA_NI_RX_EQ_NEVER_ENABLED))
-static_assert(CA_NI_RX_EQ_NEVER_ENABLED != CA_NI_RX_EQ12_ID && CA_NI_RX_EQ_NEVER_ENABLED != CA_NI_RX_EQ_ID &&
-	      CA_NI_RX_EQ_NEVER_ENABLED != CA_NI_RX_EQ_ID2, "deep-queue eqp1 must be a pool distinct from every enabled one");
+	 FIELD_PREP(CA_NI_QM_EQ_PROF_EQP1, CA_NI_RX_EQ14_ID))
+static_assert(CA_NI_RX_EQ14_ID != CA_NI_RX_EQ12_ID && CA_NI_RX_EQ14_ID != CA_NI_RX_EQ_ID &&
+	      CA_NI_RX_EQ14_ID != CA_NI_RX_EQ_ID2, "deep-queue eqp1 must be a pool distinct from the CPU's and from eqp0");
 static_assert(CA_NI_RX_EQ12_TOTAL_BUF * 2048u <= CA_NI_RX_DQ_DRAM_SIZE,
 	      "deep-queue pool: total_buf x buffer_size overflows its region");
 
@@ -2321,11 +2316,7 @@ static const struct cortina_ni_reg_run cortina_ni_deepq_cb_cfg[] = {
 	{ 0x2ec8, 9, 0x7fff7fffu },	/* ..0x2ee8 */
 };
 
-/* ★★ UPSTREAM QUEUE DEPTH - the L2TM deep-queue per-VoQ ...
- * dev/MEASURED-cortina-ni-rx.c.md sec 73. */
-static unsigned int deepq_voq_thrsh = CA_NI_L2TM_DQSCH_VOQ_THRSH_DFLT;
-static bool deepq_cb_stock;
-/* set once the NI is probed, so a sysfs write can re-walk the tables */
+/* the probed NI, for the OMCI UNI lock */
 static struct cortina_ni *cortina_ni_deepq_ni;
 
 /* ★★★ THE UNI ADMINISTRATIVE LOCK IS A DESIRED STATE, NOT A ...
@@ -2545,37 +2536,17 @@ void cortina_ni_rx_unpublish(void)
 }
 static DEFINE_MUTEX(cortina_ni_deepq_lock);
 
-/* Write the CURRENT parameter values into all 8 entries of BOTH per-VoQ threshold
- * profile tables (DQSCH @0x2e70/0x2e74 and CB @0x2da0/0x2da4/0x2da8).  Every
- * entry of every table, always - a partial walk would leave some VoQs deep and
- * make any measurement meaningless. */
-static void cortina_ni_rx_deepq_thrsh_program(struct cortina_ni *ni)
+/* stock's queue admission (aal_l2_tm_cb_init): the central-buffer VoQ profiles, the profile each of the 128 VoQs
+ * uses, and the deep-queue VoQ profiles - this SoC's values, from DT */
+static int cortina_ni_rx_voq_stock(struct cortina_ni *ni)
 {
-	u32 dq = READ_ONCE(deepq_voq_thrsh);
-	bool cbs = READ_ONCE(deepq_cb_stock);
-	u32 cb1 = cbs ? CA_NI_L2TM_CB_VOQ_THRSH_D1
-		      : CA_NI_L2TM_DEEPQ_PROFILE_PERMISSIVE;
-	u32 cb0 = cbs ? CA_NI_L2TM_CB_VOQ_THRSH_D0
-		      : CA_NI_L2TM_DEEPQ_PROFILE_PERMISSIVE;
-	unsigned int i;
+	int ret;
 
 	mutex_lock(&cortina_ni_deepq_lock);
-	for (i = 0; i < CA_NI_L2TM_DEEPQ_VOQ_ENTRIES; i++) {
-		writel(dq, ni_base(ni) + CA_NI_L2TM_DQSCH_VOQ_THRSH_DATA);
-		cortina_ni_rx_ind_store(ni, CA_NI_L2TM_DQSCH_VOQ_THRSH_ACCESS, i);
-
-		writel(cb1, ni_base(ni) + CA_NI_L2TM_CB_VOQ_THRSH_DATA1);
-		writel(cb0, ni_base(ni) + CA_NI_L2TM_CB_VOQ_THRSH_DATA0);
-		cortina_ni_rx_ind_store(ni, CA_NI_L2TM_CB_VOQ_THRSH_ACCESS, i);
-	}
+	ret = eth_reg_ops_dt(ni->dev, ni_base(ni), ni->winsz[CA_NI_WIN_NI], ni->dev->of_node, "cortina,voq-stock",
+			     cortina_ni_ne_store, ni);
 	mutex_unlock(&cortina_ni_deepq_lock);
-
-	dev_info(ni->dev,
-		 "deepq-thrsh: %u entries x {dqsch(0x2e74)=0x%08x, cb(0x2da4/0x2da8)={0x%08x,0x%08x}} [dqsch stock=0x%08x permissive=0x%08x; cb stock={0x%08x,0x%08x}]\n",
-		 CA_NI_L2TM_DEEPQ_VOQ_ENTRIES, dq, cb1, cb0,
-		 CA_NI_L2TM_DQSCH_VOQ_THRSH_VAL,
-		 CA_NI_L2TM_DEEPQ_PROFILE_PERMISSIVE,
-		 CA_NI_L2TM_CB_VOQ_THRSH_D1, CA_NI_L2TM_CB_VOQ_THRSH_D0);
+	return ret ?: -ENOENT;
 }
 
 /* Live readback of one entry of each table (indirect read: ACCESS = GO|idx, then
@@ -2593,66 +2564,18 @@ static void cortina_ni_rx_deepq_thrsh_read(struct cortina_ni *ni, unsigned int i
 	mutex_unlock(&cortina_ni_deepq_lock);
 }
 
-static int cortina_ni_rx_deepq_thrsh_reprogram(void)
-{
-	struct cortina_ni *ni;
-
-	/* ⚠ THE CAPTURE AND THE USE ARE ONE CRITICAL SECTION. This is ...
-	 * dev/MEASURED-cortina-ni-rx.c.md sec 173. */
-	mutex_lock(&cortina_ni_uni_lock);
-	ni = READ_ONCE(cortina_ni_deepq_ni);
-	/* set before probe (bootarg / insmod): the init walk picks it up */
-	if (ni)
-		cortina_ni_rx_deepq_thrsh_program(ni);
-	mutex_unlock(&cortina_ni_uni_lock);
-	return 0;
-}
-
-static int deepq_voq_thrsh_set(const char *val, const struct kernel_param *kp)
-{
-	int ret = param_set_uint(val, kp);
-
-	return ret ? ret : cortina_ni_rx_deepq_thrsh_reprogram();
-}
-
-static int deepq_cb_stock_set(const char *val, const struct kernel_param *kp)
-{
-	int ret = param_set_bool(val, kp);
-
-	return ret ? ret : cortina_ni_rx_deepq_thrsh_reprogram();
-}
-
-static const struct kernel_param_ops deepq_voq_thrsh_ops = {
-	.set	= deepq_voq_thrsh_set,
-	.get	= param_get_uint,
-};
-static const struct kernel_param_ops deepq_cb_stock_ops = {
-	.flags	= KERNEL_PARAM_OPS_FL_NOARG,	/* bare name = 1, like a bool param */
-	.set	= deepq_cb_stock_set,
-	.get	= param_get_bool,
-};
-
-module_param_cb(deepq_voq_thrsh, &deepq_voq_thrsh_ops, &deepq_voq_thrsh, 0644);
-MODULE_PARM_DESC(deepq_voq_thrsh,
-	"L2TM DQSCH per-VoQ admission threshold, all 8 profile entries (0x2e70/0x2e74). 0x00700070 = the RTL9607F stock value and its DEFAULT (112 per half); 0x7fff7fff = permissive (32767 per half), the RTL8277C DEFAULT; any other value is written verbatim. RUNTIME-settable (re-walks the table); read the active value back with 'grep deepq-thrsh /sys/kernel/debug/cortina-ni/rx_state'");
-
-module_param_cb(deepq_cb_stock, &deepq_cb_stock_ops, &deepq_cb_stock, 0644);
-MODULE_PARM_DESC(deepq_cb_stock,
-	"L2TM central-buffer per-VoQ threshold, all 8 profile entries (0x2da0/0x2da4/0x2da8). 0 = DEFAULT 0x7fff7fff in both words (the shipping behaviour); 1 = the tier-1 stock pair {hi=0x0fffffff, lo=0xffffffff}, which is DEEPER than ours, not shallower. RUNTIME-settable");
-
 /* ★★ THE DEEP-QUEUE / DQSCH init (stock aal_l2_tm_cb_init) - ...
  * dev/MEASURED-cortina-ni-rx.c.md sec 78. */
-static void cortina_ni_rx_deepq_sched_init(struct cortina_ni *ni)
+static int cortina_ni_rx_deepq_sched_init(struct cortina_ni *ni)
 {
 	unsigned int i;
+	int ret;
 
 	/* (1) DIRECT threshold/watermark/credit/per-queue config (stock resting values) */
-	i = cortina_ni_rx_stock_runs(ni, cortina_ni_deepq_cb_cfg, ARRAY_SIZE(cortina_ni_deepq_cb_cfg),
-				     "cortina,deepq-stock");
-	if ((int)i < 0) {
-		dev_err(ni->dev, "deepq-sched: no stock deep-queue table for this SoC (%d), nothing written\n", (int)i);
-		return;
-	}
+	ret = cortina_ni_rx_stock_runs(ni, cortina_ni_deepq_cb_cfg, ARRAY_SIZE(cortina_ni_deepq_cb_cfg),
+				       "cortina,deepq-stock");
+	if (ret < 0)
+		return dev_err_probe(ni->dev, ret, "deepq-sched: no stock deep-queue table for this SoC\n");
 
 	/* (2) L2TM CB per-port free-buffer count (indexed, ports 0-15) - without it the CB
 	 * has 0 free deep-queue buffers and drops the frame at the L2TM->CB enqueue. */
@@ -2664,7 +2587,9 @@ static void cortina_ni_rx_deepq_sched_init(struct cortina_ni *ni)
 
 	/* (3) the two INDEXED per-VOQ profile tables (8 entries each) ...
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 79. */
-	cortina_ni_rx_deepq_thrsh_program(ni);
+	ret = cortina_ni_rx_voq_stock(ni);
+	if (ret < 0)
+		return dev_err_probe(ni->dev, ret, "deepq-sched: this SoC's cortina,voq-stock not applied\n");
 
 	/* (4) ARB_CTRL.dbuf_sel (bit1)=1 so a PDPID-8 frame takes the deep-buffer path */
 	ni_rmw(ni, CA_NI_L2FE_ARB_CTRL, 0, CA_NI_L2FE_ARB_DBUF_SEL);
@@ -2689,6 +2614,7 @@ static void cortina_ni_rx_deepq_sched_init(struct cortina_ni *ni)
 		 readl(ni_base(ni) + CA_NI_L2TM_DQSCH_VOQ_THRSH_ACCESS),
 		 readl(ni_base(ni) + CA_NI_L2TM_CB_VOQ_THRSH_ACCESS),
 		 readl(ni_base(ni) + CA_NI_L2FE_ARB_CTRL));
+	return 0;
 }
 
 /* ★★ Enable port MAC blocks 1-6 (stock enables all 7; ports ...
@@ -2949,7 +2875,9 @@ static int cortina_ni_rx_steer_init(struct cortina_ni *ni)
 	/* ★★ Deep-queue/central-buffer SCHEDULER (DQSCH) - drains the deep queue a
 	 * deep_q=1 frame lands in, to the RMU.  Absent = frame enqueued but never
 	 * drained (0x6900=0).  Must run alongside the L2TM ES enable. */
-	cortina_ni_rx_deepq_sched_init(ni);
+	ret = cortina_ni_rx_deepq_sched_init(ni);
+	if (ret < 0)
+		return ret;
 
 	/* ★★ Enable the L2TM egress scheduler (ES port 8 = L3QM) so the deep-queue
 	 * frame is actually drained OUT of the L2TM to the QM -> RMU -> CPU.  At
@@ -5520,10 +5448,7 @@ int cortina_ni_rx_debug_show(struct seq_file *m, void *v)
 			   !!(readl(ni_base(ni) + CA_NI_QM_EQM_PA_REQ(CA_NI_RX_EQ12_ID)) & CA_NI_QM_PA_REQ_READY),
 			   f0, f8);
 	}
-	/* ★ QUEUE-DEPTH READBACK - which setting was actually in force.  Prints the
-	 * parameters AND a live indirect read of the first and last profile entry of both
-	 * per-VoQ threshold tables: a benchmark whose configuration cannot be read back
-	 * afterwards is not evidence. */
+	/* queue depth in force: first and last entry of both per-VoQ threshold tables, read live */
 	{
 		u32 dq0, cb0_1, cb0_0, dq7, cb7_1, cb7_0;
 
@@ -5531,22 +5456,9 @@ int cortina_ni_rx_debug_show(struct seq_file *m, void *v)
 		cortina_ni_rx_deepq_thrsh_read(ni,
 					       CA_NI_L2TM_DEEPQ_VOQ_ENTRIES - 1,
 					       &dq7, &cb7_1, &cb7_0);
-		seq_printf(m,
-			   "deepq-thrsh: param{deepq_voq_thrsh=0x%08x deepq_cb_stock=%d} hw_dqsch[0]=0x%08x hw_dqsch[%u]=0x%08x hw_cb[0]={0x%08x,0x%08x} hw_cb[%u]={0x%08x,0x%08x} acc{dqsch(0x2e70)=0x%08x cb(0x2da0)=0x%08x}\n",
-			   READ_ONCE(deepq_voq_thrsh), READ_ONCE(deepq_cb_stock),
-			   dq0, CA_NI_L2TM_DEEPQ_VOQ_ENTRIES - 1, dq7,
-			   cb0_1, cb0_0, CA_NI_L2TM_DEEPQ_VOQ_ENTRIES - 1,
-			   cb7_1, cb7_0,
-			   readl(ni_base(ni) + CA_NI_L2TM_DQSCH_VOQ_THRSH_ACCESS),
-			   readl(ni_base(ni) + CA_NI_L2TM_CB_VOQ_THRSH_ACCESS));
-		seq_puts(m,
-			 "deepq-thrsh: SCOPE = the deep-queue path only: CPU-RX always; HW-offloaded US only when the live data T-CONT <= 7 (see live_pon{tcont=} in /proc/cortina_l3fe); HW-offloaded DS only with hw_ds_deepq=1 (default off); CPU-forwarded US (pon_data_enq) never\n");
-		seq_printf(m,
-			   "deepq-thrsh: dqsch stock=0x%08x permissive=0x%08x (~292x deeper); cb stock={0x%08x,0x%08x} permissive=0x%08x (stock is DEEPER here); direct regs 0x2d80/88/8c/90/94/98 + 0x2ec8..0x2ee8 are tier-1 stock golden and are NOT part of this knob\n",
-			   CA_NI_L2TM_DQSCH_VOQ_THRSH_VAL,
-			   CA_NI_L2TM_DEEPQ_PROFILE_PERMISSIVE,
-			   CA_NI_L2TM_CB_VOQ_THRSH_D1, CA_NI_L2TM_CB_VOQ_THRSH_D0,
-			   CA_NI_L2TM_DEEPQ_PROFILE_PERMISSIVE);
+		seq_printf(m, "voq-thrsh: hw_dqsch[0]=0x%08x hw_dqsch[%u]=0x%08x hw_cb[0]={0x%08x,0x%08x} hw_cb[%u]={0x%08x,0x%08x}\n",
+			   dq0, CA_NI_L2TM_DEEPQ_VOQ_ENTRIES - 1, dq7, cb0_1, cb0_0,
+			   CA_NI_L2TM_DEEPQ_VOQ_ENTRIES - 1, cb7_1, cb7_0);
 	}
 	cortina_ni_cpu_fwd_show(m, ni);
 	seq_printf(m, "destport0: eq_cfg=0x%08x pkt_buf=0x%08x profile%d=0x%08x voq_en=0x%08x\n",
@@ -5854,7 +5766,11 @@ int cortina_ni_rx_probe(struct cortina_ni *ni)
 	 * push stage into the committed bid pool.  Ingress cannot flow yet: the port-0
 	 * MAC RX stays off until open. */
 	ni_rmw(ni, CA_NI_QM_RMU0_CTRL, 0, CA_NI_QM_RMU0_RX_EN);
-	eth_reg_rmw_dt(ni->dev, ni_base(ni), ni->winsz[CA_NI_WIN_NI], ni->dev->of_node, "cortina,l3qm-rmw");
+	ret = eth_reg_rmw_dt(ni->dev, ni_base(ni), ni->winsz[CA_NI_WIN_NI], ni->dev->of_node, "cortina,l3qm-rmw");
+	if (ret < 0) {
+		ni->rx = NULL;
+		return ret;
+	}
 	cortina_ni_rx_eqm_readback(ni, "after RMU0 enable, pre-populate");
 
 	/* ★ Software-owned pools: stage their buffers now - the push stage only drains

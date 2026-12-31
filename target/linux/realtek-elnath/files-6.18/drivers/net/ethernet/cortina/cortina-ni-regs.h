@@ -982,7 +982,6 @@ enum cortina_ni_win {
 #define CA_NI_L3TE_CB_VOQ_SEL_DATA	0x960c
 #define CA_NI_L3TE_CB_THRSH_OFF		0x3fff
 #define  CA_NI_L2TM_CB_ABR_CTRL_STOCK	0x88000200u	/* bit31 = ABR deep-q arbiter enable (FINAL) */
-#define  CA_NI_L2TM_DEEPQ_PROFILE_PERMISSIVE 0x7fff7fffu /* permissive VOQ profile threshold */
 /* ★★ build38: the DQSCH OUTPUT static config (0x2f00/04/08) - the deep-queue-dequeue
  * -> TM-port binding region our driver NEVER wrote (0x2f0c+ are LIVE counters, do NOT
  * write).  Branch-3 (HW-proven): a deep_q frame is dequeued (bm_tx 0x2140 +9) but drains
@@ -1032,10 +1031,6 @@ enum cortina_ni_win {
 #define CA_NI_L2TM_CB_PORT_COUNT	16
 #define  CA_NI_L2TM_CB_FREECNT_VAL	0x8e308000u	/* tier-1 stock, all ports */
 #define CA_NI_L2TM_DEEPQ_VOQ_ENTRIES	8	/* 8 VOQs per deep-queue port */
-#define  CA_NI_L2TM_CB_VOQ_THRSH_D1	0x0fffffffu	/* stock CB VOQ thr (last entry) */
-#define  CA_NI_L2TM_CB_VOQ_THRSH_D0	0xffffffffu
-#define  CA_NI_L2TM_DQSCH_VOQ_THRSH_VAL	0x00700070u	/* stock DQSCH VOQ thr (lo=hi=0x70) */
-#define  CA_NI_L2TM_DQSCH_VOQ_THRSH_DFLT	CA_NI_L2TM_DQSCH_VOQ_THRSH_VAL
 /* stock QM buffer-manager values (aal_l2_qm_init) */
 #define CA_NI_QM_EQ1_BUFNUM_VAL		4	/* 4K x 64-byte buffers */
 #define CA_NI_QM_PORT_PRVT_BUFF_NUM	29	/* x64B, one max-size frame */
@@ -1866,7 +1861,17 @@ enum cortina_ni_win {
  * cpu_eq=0 => the HW AUTO-POPULATES 256 buffers over the region (no CPU push).
  * cfg0 is computed from the DMA handle at init; cfg2 = stock verbatim. */
 #define  CA_NI_QM_EQ12_CFG2		0x0000ff02u	/* stock: cpu_eq=0, buffer_size=2, refill_ths=0xff */
-#define CA_NI_RX_DQ_DRAM_SIZE		(256u * 2048u)	/* 256 buf * 2048B (over-reserve) = 512KB */
+/* EQ14, the overflow pool behind EQ12 (stock: 10193 buffers at bid 0x72f): without it a LAN burst past EQ12's
+ * 256 buffers is dropped. Ours takes the bids free up to EQ5's 0x1200, in the DMA region already reserved. */
+#define CA_NI_RX_EQ14_ID		14
+#define CA_NI_RX_EQ14_BID_START		0x5b0
+#define CA_NI_RX_EQ14_TOTAL_BUF		3152
+#define CA_NI_RX_EQ14_PHYS \
+	(CA_NI_RX_CPU_POOL_PHYS + CA_NI_RX_CPU_DRAM_SIZE + CA_NI_RX_EQ12_TOTAL_BUF * 2048u)
+#define CA_NI_RX_DQ_DRAM_SIZE		((256u + 3152u) * 2048u)	/* EQ12, then EQ14 */
+static_assert((CA_NI_RX_EQ12_TOTAL_BUF + CA_NI_RX_EQ14_TOTAL_BUF) * 2048u == CA_NI_RX_DQ_DRAM_SIZE &&
+	      CA_NI_RX_EQ12_BID_START + CA_NI_RX_EQ12_TOTAL_BUF <= CA_NI_RX_EQ14_BID_START &&
+	      CA_NI_RX_EQ14_BID_START + CA_NI_RX_EQ14_TOTAL_BUF <= CA_NI_RX_EQ_BID_START, "deep-queue pools overlap");
 /* deep-queue EQ profile 12 = {eqp0=EQ12, eqp1=EQ14} = 0xEC (stock 0x6158) */
 #define CA_NI_RX_EQ12_PROFILE		12
 #define CA_NI_RX_EQ12_PROFILE_VAL \
@@ -2753,8 +2758,10 @@ static_assert(CA_NI_L3FE_STG0_CTRL_VAL & CA_NI_NI_FLOWCTRL_EN_BIT,
 /* the NE words a SoC does not decode (a read aborts): ethtool reports them ~0, COULD NOT ASK;
  * CA_NI_STATS_ELNATH_MAP: the ethtool -d QM/L2TM sweep and rx_state read this map */
 #define CA_NI_UNDECODED_WORDS
-/* { offset, value } EQM words a SoC's stock writes after its EQ CFG, before the commit latch; none here */
-#define CA_NI_QM_EQM_TAIL_WORDS
+/* { offset, value } EQM words written after the EQ CFG, before the commit latch: the overflow pool EQ14, CFG0..CFG4 */
+#define CA_NI_QM_EQM_TAIL_WORDS	{ 0x6360, CA_NI_RX_EQ14_PHYS | 1 }, \
+	{ 0x6364, CA_NI_RX_EQ14_TOTAL_BUF << 16 | CA_NI_RX_EQ14_BID_START }, { 0x6368, 0x0000ff04 }, \
+	{ 0x636c, 0x00000010 }, { 0x6370, 0x00000000 }
 #define CA_NI_STATS_ELNATH_MAP		1
 #define CA_NI_QM_BLOCK_WORDS		627	/* the QM block from 0x6100, ..0x6ac8 */
 

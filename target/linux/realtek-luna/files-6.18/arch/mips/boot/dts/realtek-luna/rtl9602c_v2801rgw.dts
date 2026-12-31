@@ -73,7 +73,7 @@
 	realtek,port-leds = <5 2>;
 };
 
-/* Stock's WAN MAC is LAN+5: the OLT learnt 80:14:a8:87:d0:2d behind this
+/* Stock's WAN MAC is LAN+5: the OLT learnt 80:14:a8:00:00:2d behind this
  * unit's row while stock ran (2026-09-30). */
 &nic {
 	realtek,wan-mac-offset = <5>;

@@ -6,7 +6,7 @@
 #   NAND "ubi_device" partition -> UBI volume "ubi_Config" (auto-attached
 #   READ-ONLY as ubi0 via bootargs ubi.mtd=ubi_device; every MTD partition
 #   is read-only in the DTS) -> config_hs.xml:
-#     <Value Name="ELAN_MAC_ADDR" Value="98c7a46cafcb"/>   (base MAC)
+#     <Value Name="ELAN_MAC_ADDR" Value="98c7a40000cb"/>   (base MAC)
 # (U-Boot env "ethaddr" is a 00:50:c2 placeholder and the DTB is not
 # bootloader-patched, so this XML is the ONLY per-board MAC source.)
 #

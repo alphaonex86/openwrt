@@ -12,7 +12,7 @@
 # Provisioning source (the one stock uses; live-verified 2026-07-16):
 #   NAND "ubi_device" -> UBI volume "ubi_Config" (auto-attached READ-ONLY as
 #   ubi0 via bootargs ubi.mtd=ubi_device) -> config_hs.xml:
-#     <Value Name="GPON_SN" Value="XPON5C6CAFCB"/>
+#     <Value Name="GPON_SN" Value="XPON5C0000CB"/>
 #   i.e. the very file that carries ELAN_MAC_ADDR. Stock reads the same value
 #   from the same place, in userspace, and passes it to its PON/OMCI stack
 #   (rc2 mounts ubi0:ubi_Config on /var/config; runomci.sh does

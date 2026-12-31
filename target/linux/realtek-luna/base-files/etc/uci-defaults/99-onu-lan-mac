@@ -2,7 +2,7 @@
 # Pin the LAN bridge to THIS UNIT's own MAC (onu-identity.sh unit_mac).
 #
 # ★★★ WHY. MEASURED 2026-08-25 on the G24W: the driver announces
-#   "MAC 5c:19:23:b3:ce:90 taken from the `mac=` boot parameter" at probe --
+#   "MAC 5c:19:23:00:00:90 taken from the `mac=` boot parameter" at probe --
 #   and by the time userspace settles, /sys/class/net/eth0/address reads
 #   02:ce:4f:0a:a4:d4, a random locally-administered address, and
 #   /etc/config/network has grown `option macaddr` on the br-lan device
@@ -28,7 +28,7 @@
 #   line carried ONE board's spelling for three days.  `rtl960x_eth` is the
 #   RTL9607C/RTL9603CVD driver; the RTL9602C's is `rtl9602c_eth`, gated by a
 #   different CONFIG symbol in a different subtarget.  MEASURED 2026-08-28: the
-#   X111W booted with `rtl9602c_eth.mac=98:c7:a4:32:82:ae` on its command line,
+#   X111W booted with `rtl9602c_eth.mac=98:c7:a4:00:00:ae` on its command line,
 #   the driver announced it at probe -- and this script matched nothing, exited
 #   0, and left br-lan unpinned, which is precisely the failure the comment
 #   above describes.  A board fact frozen into a file that ships to every board
@@ -42,7 +42,7 @@
 #   parameter (operator, 2026-10-01). This script used to take the boot
 #   parameter first while gpon_provision took the partition first; it runs
 #   after gpon_provision, so a pin that differed from the MIB won (MEASURED
-#   2026-10-01 on the G24W: eth0 5c:19:23:b3:ce:90 from the MIB, br-lan and the
+#   2026-10-01 on the G24W: eth0 5c:19:23:00:00:90 from the MIB, br-lan and the
 #   LAN 02:00:00:00:13:13 from the boot parameter).
 . /lib/functions/onu-identity.sh
 unit_mac || exit 0

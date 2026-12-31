@@ -14,7 +14,7 @@
 # because the reasoning below is what the .1 measurement paid for:
 #
 #   MEASURED 2026-08-20, on the lab rig, before this file existed:
-#     192.168.1.1 dev eth0 lladdr 98:c7:a4:6c:af:cb REACHABLE
+#     192.168.1.1 dev eth0 lladdr 98:c7:a4:00:00:cb REACHABLE
 #   -- that is the X400AXF on bench `onu`, LIVE, on the SAME L2 segment as the
 #   two other ONUs. The moment the LANLY G24W gained a working Ethernet driver,
 #   booting this image would have put a SECOND host on 192.168.1.1 and started
@@ -53,7 +53,7 @@ hsgq,x111w)
 	# 192.168.1.1 -- the address the X400AXF holds on bench `onu`. MEASURED
 	# 2026-08-25, with the X111W freshly TFTP-booted on our image:
 	#
-	#     ping 192.168.1.1   -> answered, MAC 98:c7:a4:6c:af:cb  (X400AXF)
+	#     ping 192.168.1.1   -> answered, MAC 98:c7:a4:00:00:cb  (X400AXF)
 	#     ping 192.168.1.10  -> no reply, no ARP entry
 	#
 	# so `onu_lan_addr` -- the step whose whole job is to move this board off

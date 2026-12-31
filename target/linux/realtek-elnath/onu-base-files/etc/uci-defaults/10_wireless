@@ -8,7 +8,7 @@
 # this script personalizes + enables them before netifd starts.
 #
 # SSID: ALWAYS ONU-<last-3-octets of the factory base MAC> uppercase
-# (98:c7:a4:6c:af:cb -> ONU-6CAFCB), IDENTICAL on both bands so a phone
+# (98:c7:a4:00:00:cb -> ONU-0000CB), IDENTICAL on both bands so a phone
 # band-steers 2.4G<->5G as one network. Per-board + fleet-portable (derived
 # at runtime from the board's own MAC, never a compiled-in constant); same
 # scheme as realtek-luna/X111W. Stock's HS-* / HS-*-5G names are NOT reused.

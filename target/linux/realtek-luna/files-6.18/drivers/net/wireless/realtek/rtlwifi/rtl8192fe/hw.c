@@ -2507,7 +2507,7 @@ struct rtl92fe_board_cal {
 
 static const struct rtl92fe_board_cal rtl92fe_x111w_cal = {
 	.compat = "realtek,rtl9602c", .board = "X111W",
-	/* NO MAC: every X111W wore the lab unit's 98:c7:a4:32:82:ae (2026-09-30).
+	/* NO MAC: every X111W wore the lab unit's 98:c7:a4:00:00:ae (2026-09-30).
 	 * The BSSID is the unit's own (uci); the numbers below are the lab
 	 * unit's, a model fallback until gpon_provision hands over unit_*. */
 	.cck_a = { 0x27, 0x27, 0x27, 0x28, 0x28, 0x28, 0x28,

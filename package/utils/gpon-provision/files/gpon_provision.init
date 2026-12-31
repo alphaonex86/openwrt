@@ -188,8 +188,8 @@ provision() {
 		# MUST match the driver's wan_mac_offset (default 3). 48-bit add (bash, carries up).
 		# ★★★ AND THE OFFSET IS THE FALLBACK, NOT THE SOURCE (MEASURED 2026-09-18
 		# on the G24W / RTL9603CVD, where it is WRONG). That die's WAN MAC is
-		# LAN+5, not LAN+3: br-lan 5c:19:23:b3:ce:90, gpon0 ...:95, while this
-		# code computed ...:93 and advertised client-id 015c1923b3ce93. Stock
+		# LAN+5, not LAN+3: br-lan 5c:19:23:00:00:90, gpon0 ...:95, while this
+		# code computed ...:93 and advertised client-id 015c1923000093. Stock
 		# sends 01 + its own WAN MAC (...95), dnsmasq keys leases on the
 		# CLIENT-ID, so the SAME board held TWO leases -- ours .215 and stock's
 		# .216 -- and every probe keyed on the declared address then reported

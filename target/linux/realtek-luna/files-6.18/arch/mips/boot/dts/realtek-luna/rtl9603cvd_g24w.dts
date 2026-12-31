@@ -199,8 +199,8 @@
 	 * (JFFS2, config_hs.xml) out of `config` and hands GPON_SN /
 	 * GPON_PLOAM_PASSWD / ELAN_MAC_ADDR to the driver -- the SAME chain
 	 * the X111W uses, PROVEN offline on x86 against this unit's own mtd3
-	 * dump before the first boot (sn=XPON23B3CE90, ploam=1234567890,
-	 * mac=5c:19:23:b3:ce:90).
+	 * dump before the first boot (sn=XPON23000090, ploam=1234567890,
+	 * mac=5c:19:23:00:00:90).
 	 *
 	 * Flash-bootable since 2026-10-19 (operator: every model whose flash holds
 	 * our image): reads through the window, erase/program through the SPI-F

@@ -4064,6 +4064,9 @@ static void cortina_ni_rx_recovery_work(struct work_struct *work)
 			 CA_NI_RX_PORT, cortina_ni_rx_gphy_fault(ni));
 	}
 
+	if (IS_ENABLED(CONFIG_CORTINA_NI_RTL8277C))
+		cortina_ni_gphy_tick(ni);
+
 	/* ★ Decoupled datapath bring-up: until every GPHY bank is ...
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 124. */
 	if (rx_decoupled_bringup && !rx->intf_done) {

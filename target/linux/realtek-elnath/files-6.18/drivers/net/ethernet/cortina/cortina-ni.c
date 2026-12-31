@@ -7,7 +7,6 @@
 #include <linux/build_bug.h>
 #include <linux/debugfs.h>
 #include <linux/delay.h>
-#include <linux/firmware.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/kernel.h>
@@ -23,6 +22,7 @@
 #include <linux/spinlock.h>
 
 #include "cortina-ni.h"
+#include "eth_gphy_fw.h"
 #include "eth_init_table.h"	/* eth_ind_entry_dt() */
 
 /* CA_NI_DRV_NAME now lives in cortina-ni.h: `ethtool -i` reports it too, so
@@ -198,51 +198,19 @@ MODULE_PARM_DESC(gphy_patch,
 
 #define CA_NI_GPHY_FW_NAME	"cortina-apro-gen2.fw"
 #define CA_NI_GPHY_FW_MAGIC	"APROGEN2"
-#define CA_NI_GPHY_FW_HDR	10	/* 8 magic + 2 count */
 
 void cortina_ni_gphy_patch_and_resume(struct cortina_ni *ni)
 {
 	void __iomem *win = ni->win[CA_NI_WIN_GPHY];
-	const struct firmware *fw = NULL;
-	const u8 *words = NULL;
-	unsigned int nwords = 0;
+	struct eth_gphy_fw fw = { };
 	unsigned int b, i, t;
 
 	if (!win || !ni->gphy_uc_patch)
 		return;		/* GPHY window not mapped, or no uC patch on this SoC */
 
-	/* One load for all four banks.  Every malformed shape yields NO words
-	 * rather than the ones that happened to fit: seeding the uC with half an
-	 * image brings the link up WRONG, which is worse than not patching. */
-	if (gphy_patch && request_firmware(&fw, CA_NI_GPHY_FW_NAME, ni->dev)) {
-		dev_err(ni->dev,
-			"gphy: %s not found -- the internal-PHY microcode is NOT "
-			"being applied. This is the same state as gphy_patch=0; "
-			"the driver continues so the LAN still comes up.\n",
-			CA_NI_GPHY_FW_NAME);
-		fw = NULL;
-	}
-	if (fw) {
-		if (fw->size < CA_NI_GPHY_FW_HDR ||
-		    memcmp(fw->data, CA_NI_GPHY_FW_MAGIC, 8)) {
-			dev_err(ni->dev, "gphy: %s has no APROGEN2 header -- "
-				"refusing to seed the uC\n", CA_NI_GPHY_FW_NAME);
-		} else {
-			unsigned int n = ((unsigned int)fw->data[8] << 8) |
-					 fw->data[9];
-
-			if (fw->size != CA_NI_GPHY_FW_HDR + 4u * n) {
-				dev_err(ni->dev,
-					"gphy: %s declares %u word(s) but is %zu "
-					"bytes -- truncated or padded, refusing "
-					"to seed the uC\n",
-					CA_NI_GPHY_FW_NAME, n, fw->size);
-			} else {
-				words = fw->data + CA_NI_GPHY_FW_HDR;
-				nwords = n;
-			}
-		}
-	}
+	/* One load for all four banks; without it (or malformed) the driver goes on so the LAN still comes up. */
+	if (gphy_patch)
+		eth_gphy_fw_get(ni->dev, CA_NI_GPHY_FW_NAME, CA_NI_GPHY_FW_MAGIC, &fw);
 
 	for (b = 0; b < CA_NI_GPHY_COUNT; b++) {
 		void __iomem *bank = win + CA_NI_GPHY_BANK(b);
@@ -274,12 +242,8 @@ void cortina_ni_gphy_patch_and_resume(struct cortina_ni *ni)
 		}
 
 		/* stream the live-dumped firmware, one word at a time, in order */
-		/* explicit byte math, never a cast over the file's bytes */
-		for (i = 0; i < nwords; i++)
-			cortina_ni_gphy_sram_write(bank,
-				(u16)(((u16)words[4 * i] << 8) | words[4 * i + 1]),
-				(u16)(((u16)words[4 * i + 2] << 8) |
-				      words[4 * i + 3]));
+		for (i = 0; i < fw.n; i++)
+			cortina_ni_gphy_sram_write(bank, eth_gphy_fw_word(&fw, i, 0), eth_gphy_fw_word(&fw, i, 1));
 
 		/* resume: clear the hold bit so the uC runs the fresh firmware */
 		writel(readl(bank + CA_NI_GPHY_LOCK) & ~CA_NI_GPHY_LOCK_HOLD,
@@ -289,9 +253,9 @@ void cortina_ni_gphy_patch_and_resume(struct cortina_ni *ni)
 
 		dev_info(ni->dev,
 			 "gphy patch bank %u: gate=0x%04x ready=%s wrote %u words\n",
-			 b, gate, ok ? "ok" : "timeout", nwords);
+			 b, gate, ok ? "ok" : "timeout", fw.n);
 	}
-	release_firmware(fw);
+	eth_gphy_fw_put(&fw);
 }
 
 static int cortina_ni_mdio_read(struct mii_bus *bus, int addr, int regnum)

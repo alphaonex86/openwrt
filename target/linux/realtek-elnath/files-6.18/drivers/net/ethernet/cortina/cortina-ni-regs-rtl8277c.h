@@ -353,6 +353,14 @@
 #define CA_NI_QM_EQM_TAIL_WORDS	{ 0x6300, 0x09240001 }, { 0x6304, 0x295d16a3 }, { 0x6308, 0x0000ff05 }, \
 	{ 0x630c, 0x00000010 }, { 0x6310, 0x00000000 }
 
+/* the internal quad GE PHY (cortina-ni-gphy.c): ca-ne aal_internal_phy_init / aal_internal_phy_recovery */
+#define CA_GPHY_GLB_RESET	BIT(26)		/* in CA_NI_GLB_BLOCK_RESET, pulsed: all four PHYs */
+#define CA_GPHY_OCP_MII(reg)	(0xa400 + 2 * (reg))
+#define CA_GPHY_OCP_STATE	0xa420		/* CA_NI_GPHY_LOCK_GATE's register */
+#define  CA_GPHY_STATE_LAN_ON	0x3
+#define CA_GPHY_OCP_A432	0xa432
+#define  CA_GPHY_A432_BIT6	BIT(6)		/* cleared once the voltage microcode is in */
+
 /* NI port 6 XFI: the QX window (reg 14), GLB 0x98 bit31, the MAC (ca-ne aal_sds_mode_set: XFI 10G, fiber 1G) */
 #define CA_XFI_GLB_RESET_P6	BIT(31)		/* in CA_NI_GLB_BLOCK_RESET, pulsed */
 #define CA_XFI_LSPID		6		/* the port's PLE source port */

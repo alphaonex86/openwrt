@@ -16,3 +16,4 @@ cortina_ni-$(CONFIG_CORTINA_NI_FLOWOFFLOAD) += cortina-ni-flowoffload.o \
 	cortina-l3fe.o cortina-l3fe-aging.o cortina-l3fe-tunnel.o
 obj-$(CONFIG_CORTINA_GPON) += cortina_gpon.o
 cortina_gpon-y := cortina-gpon.o cortina-gpon-bosa.o
+cortina_ni-$(CONFIG_CORTINA_NI_RTL8277C) += cortina-ni-gphy.o

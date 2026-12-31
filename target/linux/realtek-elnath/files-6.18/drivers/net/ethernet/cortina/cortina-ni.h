@@ -21,6 +21,7 @@
 #include "eth_port_netdev.h"
 #include "eth_regs_dump.h"
 #include "eth_rx_geom.h"	/* the one RX frame geometry, chains included */
+#include "restart_budget.h"
 
 
 /* platform driver name; also what `ethtool -i` reports */
@@ -377,6 +378,13 @@ struct cortina_ni {
 	 * decode map); NULL when debugfs is not built in */
 	struct dentry		*dbgfs;
 	struct syscon_shared	glb_rst;	/* GLB +0xa0 block_reset, shared with other reset owners */
+#ifdef CONFIG_CORTINA_NI_RTL8277C
+	struct ca_gphy_state {
+		bool			up;	/* reset and patched once */
+		u16			latch[CA_NI_GPHY_COUNT];	/* the last fault latch read */
+		struct restart_budget	budget;
+	} gphy_state;
+#endif
 };
 
 /* DS PON control-frame hand-off: the NI CPU-RX path ... -- dev/MEASURED-cortina-ni.h.md sec 12. */
@@ -422,6 +430,8 @@ int cortina_ni_storm_limit(void *owner, unsigned int port, enum eth_storm storm,
 /* RTL8277C: tc flower MAC pairs to the L3FE main hash (cortina-ni-l2flow.c) */
 int cortina_ni_l2flow_probe(struct cortina_ni *ni);
 int cortina_ni_l2flow(void *owner, unsigned int port, struct flow_cls_offload *f);
+/* RTL8277C: the internal PHYs' bring-up and fault recovery, from the 1 Hz tick (cortina-ni-gphy.c) */
+void cortina_ni_gphy_tick(struct cortina_ni *ni);
 /*
  * Close the PON TX entry and take the netdev down WHILE the rx and l3e
  * contexts still exist. See cortina_ni_teardown() for why the order matters.

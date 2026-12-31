@@ -5,7 +5,9 @@
 #   lag <netdev>    link aggregation: ports (of the bridge), mode (lacp|static), hash (layer2|layer2+3|layer3+4)
 #   stp stp         enabled (0|1), priority, hello_time, max_age, forward_delay: RSTP by ustpd
 #   mirror mirror   dest, ingress, egress: dest gets a copy of what these ports receive / send
-#   port <netdev>   also: storm_broadcast, storm_multicast (IPv4/IPv6 group MACs) in storm_unit kbps (16..) or pps,
+#   port <netdev>   also: storm_broadcast, storm_multicast (IPv4/IPv6 group MACs), storm_unicast (unknown MACs, only a
+#                   socket whose hardware limits them) in storm_unit kbps (16..) or pps; the G01's sockets boot with
+#                   stock's hardware limits on broadcast and unknown unicast until one is set;
 #                   storm_ifg (0|1: the 20-byte preamble + gap counted); mac_limit (dynamic MACs, then the port is locked),
 #                   mac_auth (0|1: locked, only its static MACs pass), mac_flapping (0|1: a MAC moving to/from it is
 #                   logged by olt-fdbwatch); prio (0..7: the 802.1p of its untagged frames, filtered); igmp_router (0|1: static multicast router port), igmp_fast_leave (0|1)
@@ -161,7 +163,7 @@ olt_switch_check() {
 olt_port_ctl_check() {
 	local mode=$1 table=$2 s v o p e seen= err=
 	for s in $(olt_sections port); do
-		for o in storm_broadcast storm_multicast; do
+		for o in storm_broadcast storm_multicast storm_unicast; do
 			v=$(uci -q get "olt.$s.$o") || continue
 			olt_num_in "$v" 1 100000000 || { echo "port $s: $o 1..100000000, not '$v'" >&2; err=1; continue; }
 			[ "$(uci -q get "olt.$s.storm_unit")" = pps ] || [ "$v" -ge 16 ] ||
@@ -349,7 +351,8 @@ olt_switch_runtime() {
 
 # olt_port_tc_rules <mode> <br>: "<dev> <protocol> <flower match and action>", one ingress filter per line: each
 # protocol VLAN (a tag pushed on an untagged frame of that type), then each port's storm policers (a frame over the
-# rate dropped, else on to the next filters). Bridger offloads only unicast: every frame these see reaches the CPU.
+# rate dropped, else on to the next filters). The socket's hardware takes the broadcast and unknown unicast ones first;
+# only the lookup of the hardware knows an unknown MAC at ingress, so that one is skip_sw.
 olt_port_tc_rules() {
 	local mode=$1 br=$2 s p v d unit rate police pv=
 	[ "$mode" = filtered ] && for s in $(olt_sections protocol_vlan); do
@@ -363,7 +366,7 @@ olt_port_tc_rules() {
 		v=$(uci -q get "olt.$p.prio") && [ "$mode" = filtered ] && pv="$pv
 $p all num_of_vlans 0 action vlan push id $(uci -q get "olt.$p.pvid" || echo 1) priority $v pipe action gact continue"
 		unit=$(uci -q get "olt.$p.storm_unit") || unit=kbps
-		for s in broadcast multicast; do
+		for s in broadcast multicast unicast; do
 			rate=$(uci -q get "olt.$p.storm_$s") || continue
 			if [ "$unit" = pps ]; then
 				police="pkts_rate $rate pkts_burst $((rate / 10 > 8 ? rate / 10 : 8))"	# 100 ms of the rate
@@ -372,12 +375,14 @@ $p all num_of_vlans 0 action vlan push id $(uci -q get "olt.$p.pvid" || echo 1) 
 				[ "$(uci -q get "olt.$p.storm_ifg")" = 1 ] && police="$police overhead 20"
 			fi
 			police="action police $police conform-exceed drop/continue"
-			if [ "$s" = broadcast ]; then
-				echo "$p all dst_mac ff:ff:ff:ff:ff:ff $police"
-			else
+			case "$s" in
+			broadcast) echo "$p all dst_mac ff:ff:ff:ff:ff:ff $police" ;;
+			unicast) echo "$p all l2_miss 1 dst_mac 00:00:00:00:00:00/01:00:00:00:00:00 skip_sw $police" ;;
+			multicast)
 				echo "$p all dst_mac 01:00:5e:00:00:00/25 $police"
 				echo "$p all dst_mac 33:33:00:00:00:00/16 $police"
-			fi
+				;;
+			esac
 		done
 	done
 	[ -z "$pv" ] || echo "${pv#?}"	# last: a protocol VLAN already tagged its frames

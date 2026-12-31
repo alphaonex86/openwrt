@@ -54,6 +54,7 @@ return view.extend({
 		o.value('pps', _('packets/s'));
 		s.option(form.Value, 'storm_broadcast', _('Broadcast limit')).datatype = 'range(1,100000000)';
 		s.option(form.Value, 'storm_multicast', _('Multicast limit')).datatype = 'range(1,100000000)';
+		s.option(form.Value, 'storm_unicast', _('Unknown unicast limit')).datatype = 'range(1,100000000)';
 		s.option(form.Flag, 'storm_ifg', _('Count preamble and gap'));
 		s.option(form.Value, 'mac_limit', _('MAC limit')).datatype = 'range(1,65535)';
 		s.option(form.Flag, 'mac_auth', _('Static MACs only'));

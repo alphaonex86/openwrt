@@ -482,11 +482,23 @@ static_assert(CA_NI_RX_CPU_POOL_PHYS >= 0x09240000u + 0x295d * 2048u, "the CPU p
 #define  CA_MIRE_TO_LDPID	GENMASK(15, 10)
 #define CA_MIRE_SESSIONS	4
 
+/* storm control (cortina-ni-te.c), stock's dal l2_flood_set: a port's ILPB group and the frame's class pick, in the
+ * NON_KNOWN_POL_MAP row group << 2 | class, one of 16 packet-type policers (15: none) */
+#define CA_NI_L2FE_ILPB_D3_POL_GRP	GENMASK(17, 15)
+#define CA_NI_L2FE_NKPOL_UNKNOWN_UC	1
+#define CA_NI_L2FE_NKPOL_BROADCAST	3
+#define CA_NI_L2FE_NKPOL_ID		GENMASK(3, 0)
+#define CA_TE_PKT_POLICERS	16
+#define CA_TE_PKT_NONE		15
+#define CA_TE_PKT_CFG(i)	(0x2500 + 4 * (i))	/* CA_TE_POL_CFG's fields */
+#define CA_TE_PKT_ACCESS	0x2540			/* CA_TE_POL_ACCESS's words */
+
 /* the socket rate limits (cortina-ni-te.c): L2TE port policer (ingress) and port shaper (egress), stock's
  * aal_l2_te_policer_port_cfg_set/_profile_set and aal_l2_te_shaper_port_tbc_set */
 #define CA_TE_POL_CFG(p)	(0x255c + 4 * (p))
 #define  CA_TE_POL_MODE		GENMASK(2, 0)
-#define  CA_TE_POL_F2		BIT(4)
+#define  CA_TE_POL_PPS		BIT(4)	/* the rate is packets/s */
+#define  CA_TE_POL_OVERHEAD	GENMASK(10, 6)	/* bytes added to each frame's length */
 #define CA_TE_POL_ACCESS	0x259c		/* data w0 0x25a8, w1 0x25a4, w2 0x25a0 */
 #define  CA_TE_POL_PBS		GENMASK(11, 0)	/* in w2 */
 #define CA_TE_SHP_ACCESS	0x2718		/* data w0 0x2720, w1 0x271c */

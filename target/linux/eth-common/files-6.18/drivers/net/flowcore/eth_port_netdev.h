@@ -35,6 +35,17 @@ struct eth_port_stats {
 	void			(*read)(void *owner, unsigned int port, u64 *data);
 };
 
+/* The flooded classes a socket's hardware limits (storm control). */
+enum eth_storm { ETH_STORM_BROADCAST, ETH_STORM_UNKNOWN_UNICAST, ETH_STORM_CLASSES };
+
+/* A rate, over it dropped: kbps, or packets/s with its burst when @pps; @overhead bytes added to each frame. */
+struct eth_police {
+	u32	rate;
+	u32	burst_pkt;
+	u32	overhead;
+	bool	pps;
+};
+
 struct eth_port_ops {
 	netdev_tx_t	(*xmit)(struct sk_buff *skb, struct net_device *ndev, unsigned int port);
 	void		(*link_up)(void *owner, unsigned int port, const struct phy_device *phydev);
@@ -55,6 +66,9 @@ struct eth_port_ops {
 	int		(*mirror)(void *owner, unsigned int port, bool egress, unsigned int dest, bool on);
 	/* tc flower offload on the socket's ingress: @f's command for frames entering @port (NULL: none) */
 	int		(*flower)(void *owner, unsigned int port, struct flow_cls_offload *f);
+	/* tc flower + police offload: @storm's frames entering @port; NULL @limit: back to the limit it booted with */
+	int		(*storm_limit)(void *owner, unsigned int port, enum eth_storm storm,
+				       const struct eth_police *limit);
 	const char	*driver;
 	unsigned int	rx_queues;
 };
@@ -73,6 +87,7 @@ struct eth_port {
 	bool			pause_forced, pause_tx, pause_rx;	/* ethtool -A, replayed at an XFI link-up */
 	unsigned long		rate_cookie[2];	/* the matchall each direction's rate came from (ingress, egress) */
 	unsigned long		mirror_cookie[2];	/* and its mirror */
+	unsigned long		storm_cookie[ETH_STORM_CLASSES];	/* the flower rule of each limit */
 	struct phylink		*pl;		/* serdes: phylink drives it (CONFIG_PHYLINK) */
 	struct phylink_config	pl_cfg;
 	struct phylink_pcs	pcs;
@@ -373,21 +388,46 @@ static inline void eth_port_drvinfo(struct net_device *ndev, struct ethtool_drvi
 	strscpy(info->bus_info, dev_name(ndev->dev.parent), sizeof(info->bus_info));
 }
 
+/* The rule's only action as a police that drops over one rate, else -errno (why in @extack). */
+static inline int eth_port_police(const struct flow_action *action, struct netlink_ext_ack *extack,
+				  struct eth_police *out)
+{
+	const struct flow_action_entry *a = &action->entries[0];
+	u64 rate;
+
+	if (!flow_offload_has_one_action(action)) {
+		NL_SET_ERR_MSG_MOD(extack, "one police action only");
+		return -EOPNOTSUPP;
+	}
+	if (a->id != FLOW_ACTION_POLICE || !a->police.rate_bytes_ps == !a->police.rate_pkt_ps ||
+	    a->police.peakrate_bytes_ps || a->police.avrate || a->police.exceed.act_id != FLOW_ACTION_DROP ||
+	    (a->police.notexceed.act_id != FLOW_ACTION_PIPE && a->police.notexceed.act_id != FLOW_ACTION_ACCEPT &&
+	     a->police.notexceed.act_id != FLOW_ACTION_CONTINUE)) {
+		NL_SET_ERR_MSG_MOD(extack, "police with one rate, conform-exceed drop only");
+		return -EOPNOTSUPP;
+	}
+	rate = a->police.rate_pkt_ps ?: div_u64(a->police.rate_bytes_ps * 8, 1000);
+	if (!rate || rate > U32_MAX) {
+		NL_SET_ERR_MSG_MOD(extack, "rate out of the port's range");
+		return -ERANGE;
+	}
+	*out = (struct eth_police){ .rate = rate, .pps = a->police.rate_pkt_ps, .overhead = a->police.overhead,
+				    .burst_pkt = min_t(u64, a->police.burst_pkt, U32_MAX) };
+	return 0;
+}
+
 /* One matchall per direction whose only action is a police: a byte rate, over it dropped. */
 static inline int eth_port_rate(struct eth_port *p, bool egress, struct tc_cls_matchall_offload *f)
 {
 	struct netlink_ext_ack *extack = f->common.extack;
-	const struct flow_action_entry *a;
-	u64 kbps;
+	struct eth_police police;
 	int ret;
 
 	if (f->command == TC_CLSMATCHALL_DESTROY) {
 		if (f->cookie != p->rate_cookie[egress])
 			return 0;
-		ret = p->ops->rate_limit(p->owner, p->id, egress, 0);
-		if (!ret)
-			p->rate_cookie[egress] = 0;
-		return ret;
+		p->rate_cookie[egress] = 0;	/* as in eth_port_storm: tc never retries */
+		return p->ops->rate_limit(p->owner, p->id, egress, 0);
 	}
 	if (f->command != TC_CLSMATCHALL_REPLACE)
 		return -EOPNOTSUPP;
@@ -395,24 +435,14 @@ static inline int eth_port_rate(struct eth_port *p, bool egress, struct tc_cls_m
 		NL_SET_ERR_MSG_MOD(extack, "this direction already has its rate");
 		return -EBUSY;
 	}
-	if (!flow_offload_has_one_action(&f->rule->action)) {
-		NL_SET_ERR_MSG_MOD(extack, "one police action only");
+	ret = eth_port_police(&f->rule->action, extack, &police);
+	if (ret)
+		return ret;
+	if (police.pps || police.overhead) {
+		NL_SET_ERR_MSG_MOD(extack, "a socket's rate is in bytes/s, no overhead");
 		return -EOPNOTSUPP;
 	}
-	a = &f->rule->action.entries[0];
-	if (a->id != FLOW_ACTION_POLICE || !a->police.rate_bytes_ps || a->police.rate_pkt_ps ||
-	    a->police.peakrate_bytes_ps || a->police.avrate || a->police.overhead ||
-	    a->police.exceed.act_id != FLOW_ACTION_DROP ||
-	    (a->police.notexceed.act_id != FLOW_ACTION_PIPE && a->police.notexceed.act_id != FLOW_ACTION_ACCEPT)) {
-		NL_SET_ERR_MSG_MOD(extack, "police rate <bytes/s> conform-exceed drop only");
-		return -EOPNOTSUPP;
-	}
-	kbps = div_u64(a->police.rate_bytes_ps * 8, 1000);
-	if (!kbps || kbps > U32_MAX) {
-		NL_SET_ERR_MSG_MOD(extack, "rate out of the port's range");
-		return -ERANGE;
-	}
-	ret = p->ops->rate_limit(p->owner, p->id, egress, kbps);
+	ret = p->ops->rate_limit(p->owner, p->id, egress, police.rate);
 	if (ret)
 		NL_SET_ERR_MSG_MOD(extack, "the port refused the rate");
 	else
@@ -461,6 +491,98 @@ static inline bool eth_port_is_mirror(const struct eth_port *p, bool egress, con
 	return f->command == TC_CLSMATCHALL_DESTROY && p->mirror_cookie[egress] == f->cookie;
 }
 
+/* The class a storm rule limits: dst_mac ff:ff:ff:ff:ff:ff, or l2_miss 1 and any unicast dst_mac. */
+static inline int eth_port_storm_class(struct flow_rule *rule, struct netlink_ext_ack *extack)
+{
+	static const u8 group_bit[ETH_ALEN] = { 1 };
+	struct flow_match_eth_addrs eth;
+	struct flow_match_basic basic;
+	struct flow_match_meta meta;
+	bool miss = false;
+
+	if (rule->match.dissector->used_keys & ~(BIT_ULL(FLOW_DISSECTOR_KEY_CONTROL) | BIT_ULL(FLOW_DISSECTOR_KEY_BASIC) |
+						 BIT_ULL(FLOW_DISSECTOR_KEY_META) |
+						 BIT_ULL(FLOW_DISSECTOR_KEY_ETH_ADDRS)) ||
+	    flow_rule_match_has_control_flags(rule, extack) || !flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_ETH_ADDRS))
+		goto refused;
+	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_BASIC)) {
+		flow_rule_match_basic(rule, &basic);
+		if (basic.mask->n_proto || basic.mask->ip_proto)
+			goto refused;
+	}
+	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_META)) {
+		flow_rule_match_meta(rule, &meta);
+		if (meta.mask->ingress_ifindex || meta.mask->ingress_iftype ||
+		    (meta.mask->l2_miss && !meta.key->l2_miss))
+			goto refused;
+		miss = meta.mask->l2_miss;
+	}
+	flow_rule_match_eth_addrs(rule, &eth);
+	if (!is_zero_ether_addr(eth.mask->src))
+		goto refused;
+	if (!miss && is_broadcast_ether_addr(eth.mask->dst) && is_broadcast_ether_addr(eth.key->dst))
+		return ETH_STORM_BROADCAST;
+	if (miss && ether_addr_equal(eth.mask->dst, group_bit) && !is_multicast_ether_addr(eth.key->dst))
+		return ETH_STORM_UNKNOWN_UNICAST;
+refused:
+	NL_SET_ERR_MSG_MOD(extack, "a police limits all broadcast, or all unknown unicast (l2_miss) only");
+	return -EOPNOTSUPP;
+}
+
+static inline int eth_port_storm_of(const struct eth_port *p, unsigned long cookie)
+{
+	int storm;
+
+	for (storm = 0; storm < ETH_STORM_CLASSES; storm++)
+		if (p->storm_cookie[storm] == cookie)
+			return storm;
+	return -ENOENT;
+}
+
+/* A flower rule whose action is a police is storm control; its later commands carry only the cookie. */
+static inline bool eth_port_is_storm(const struct eth_port *p, struct flow_cls_offload *f)
+{
+	struct flow_rule *rule = flow_cls_offload_flow_rule(f);
+
+	if (!p->ops->storm_limit)
+		return false;
+	if (f->command != FLOW_CLS_REPLACE)
+		return eth_port_storm_of(p, f->cookie) >= 0;
+	return flow_action_has_entries(&rule->action) && rule->action.entries[0].id == FLOW_ACTION_POLICE;
+}
+
+static inline int eth_port_storm(struct eth_port *p, struct flow_cls_offload *f)
+{
+	struct flow_rule *rule = flow_cls_offload_flow_rule(f);
+	struct netlink_ext_ack *extack = f->common.extack;
+	struct eth_police police;
+	int storm, ret;
+
+	if (f->command == FLOW_CLS_DESTROY) {
+		storm = eth_port_storm_of(p, f->cookie);
+		p->storm_cookie[storm] = 0;	/* tc ignores a failure here and never retries: the class is free again */
+		return p->ops->storm_limit(p->owner, p->id, storm, NULL);
+	}
+	if (f->command != FLOW_CLS_REPLACE)
+		return -EOPNOTSUPP;
+	storm = eth_port_storm_class(rule, extack);
+	if (storm < 0)
+		return storm;
+	if (p->storm_cookie[storm] && p->storm_cookie[storm] != f->cookie) {
+		NL_SET_ERR_MSG_MOD(extack, "this class already has its limit");
+		return -EBUSY;
+	}
+	ret = eth_port_police(&rule->action, extack, &police);
+	if (ret)
+		return ret;
+	ret = p->ops->storm_limit(p->owner, p->id, storm, &police);
+	if (ret)
+		NL_SET_ERR_MSG_MOD(extack, "the port refused the limit");
+	else
+		p->storm_cookie[storm] = f->cookie;
+	return ret;
+}
+
 static inline int eth_port_matchall_cb(enum tc_setup_type type, void *data, void *priv, bool egress)
 {
 	struct tc_cls_matchall_offload *f = data;
@@ -478,8 +600,13 @@ static inline int eth_port_in_cb(enum tc_setup_type type, void *data, void *priv
 	struct flow_cls_offload *f = data;
 	struct eth_port *p = priv;
 
-	if (type == TC_SETUP_CLSFLOWER)
-		return p->ops->flower && !f->common.chain_index ? p->ops->flower(p->owner, p->id, f) : -EOPNOTSUPP;
+	if (type == TC_SETUP_CLSFLOWER) {
+		if (f->common.chain_index)
+			return -EOPNOTSUPP;
+		if (eth_port_is_storm(p, f))
+			return eth_port_storm(p, f);
+		return p->ops->flower ? p->ops->flower(p->owner, p->id, f) : -EOPNOTSUPP;
+	}
 	return eth_port_matchall_cb(type, data, priv, false);
 }
 
@@ -495,7 +622,7 @@ static inline int eth_port_setup_tc(struct net_device *ndev, enum tc_setup_type 
 	struct flow_block_offload *f = type_data;
 	bool egress;
 
-	if (type != TC_SETUP_BLOCK || (!p->ops->rate_limit && !p->ops->mirror && !p->ops->flower))
+	if (type != TC_SETUP_BLOCK || (!p->ops->rate_limit && !p->ops->mirror && !p->ops->flower && !p->ops->storm_limit))
 		return -EOPNOTSUPP;
 	egress = f->binder_type == FLOW_BLOCK_BINDER_TYPE_CLSACT_EGRESS;
 	if (!egress && f->binder_type != FLOW_BLOCK_BINDER_TYPE_CLSACT_INGRESS)

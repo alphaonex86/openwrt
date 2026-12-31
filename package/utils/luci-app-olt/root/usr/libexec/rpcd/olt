@@ -330,7 +330,7 @@ EOF
 	json_close_object
 }
 
-SWITCH_PORT_CTL="storm_broadcast storm_multicast storm_unit storm_ifg prio mac_limit mac_auth mac_flapping igmp_router igmp_fast_leave"
+SWITCH_PORT_CTL="storm_broadcast storm_multicast storm_unicast storm_unit storm_ifg prio mac_limit mac_auth mac_flapping igmp_router igmp_fast_leave"
 
 # switch_opts <type>: the options of a switch section type, non-zero for another type
 switch_opts() {

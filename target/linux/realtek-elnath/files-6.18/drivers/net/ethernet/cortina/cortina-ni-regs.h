@@ -1076,15 +1076,12 @@ enum cortina_ni_win {
 #define  CA_DMA_LSO_MISC_C0_VAL		0x1
 #define CA_DMA_LSO_MISC_C4		0x0c4
 #define  CA_DMA_LSO_MISC_C4_VAL		0xc0007777
-/* 07f VP -> LSPID map table (indirect); entry n: lspid 0x10+n, valid */
+/* 07f VP -> LSPID map table (indirect); rows: cortina_ni_tx_lspid_row() */
 #define CA_DMA_LSO_LSPID_MAP_ACCESS	0x0d8
 #define  CA_DMA_LSO_LSPID_MAP_IDX	GENMASK(3, 0)
 #define CA_DMA_LSO_LSPID_MAP_DATA0	0x0dc
-#define  CA_DMA_LSO_LSPID_MAP_VALID	BIT(18)
-#define  CA_DMA_LSO_LSPID_MAP_LSPID	GENMASK(17, 12)
 #define CA_DMA_LSO_LSPID_MAP_DATA1	0x0e0
 #define CA_DMA_LSO_LSPID_MAP_ENTRIES	16	/* the RTL8277C DMA LSO has no LSPID map */
-#define CA_DMA_LSO_LSPID_CPU0		0x10	/* AAL_LPORT_CPU_0 */
 
 /* ------------------------------------------------------------------ *
  * DMA-AFT ("DMA After") - the HARDWARE VLAN/PPPoE egress header edit.
@@ -2210,9 +2207,9 @@ enum cortina_ni_win {
  *   - MMSHP[lspid] = 0x0 = "no egress port allowed" (isolation filter,
  *     active via PLE_CTL igr_fltr_chk_ldpid which is set at reset);
  *   - ELPB.egr_port_stp_status (bit1) = 0 = egress STP blocked.
- * Stock programs ALL of them at init (live leftovers on stock byte-match
- * the composed words below: ILPB DATA0=0xc1000xxx DATA1=xxx001cb/eb
- * DATA2 stp=3, ELPB DATA0=0xb, and PDPID_MAP[..] matches the same init's
+ * Stock programs ALL of them at init (its live rows are the words of
+ * cortina_ni_rx_lport_profile(): ILPB DATA0=0xc1000xxx DATA1=xxxxxxeb,
+ * ELPB DATA0=0x3 or 0xb; and PDPID_MAP[..] matches the same init's
  * ARB map).  Ours never touched them => tables at reset state => 100%
  * constant blackhole.  Fix = replicate the stock port-profile init.
  */
@@ -2240,33 +2237,8 @@ enum cortina_ni_win {
 #define CA_NI_LPORT_MC			0x1b
 #define CA_NI_LPORT_GEM_FIRST		0x20	/* 0x20-0x3f = PON LLID/GEM + CPU-MQ */
 
-/*
- * Composed ILPB profile words (the stock init state; every field named):
- * DATA4: wan_ind(b10) only for the PON-side logical ports.
- * DATA3: vlan_cmd_sel_bm[1:0]=3, sa_miss_fwd(b20)=1 (DLF forwards, no drop).
- * DATA2: stp_mode[1:0]=3 (FWD+LEARN - 0 would be DROP-ALL), tag drops all 0,
- *        c/s_tpid_match=cmp-entry-3 (0x8100), other_tpid_match=entry 3,
- *        top/inner C-TPID compare enabled (LAN ports) or S-TPID (GEM ports),
- *        inner_vid_sel_bm[28:27]=3.  MC port compares all 4 TPID entries.
- * DATA1: 802.1p_mark_bm hi[2:0]=3, change_1p_if_pop(b3)=1,
- *        flowid_sel_bm[8:6]=7, station_move_en(b31) on ETH-NI0-6 + CPU ports.
- * DATA0: 802.1p_mark_bm lo(b31)=1, inner_1p_mode[30:29]=2,
- *        dscp_mode[24:23]=2 (from RX DSCP map), ing_fltr_ena(b3)=0.
- */
-#define CA_NI_L2FE_ILPB_D4_WAN		0x00000400u
-#define CA_NI_L2FE_ILPB_D3_INIT		0x00100003u
-#define CA_NI_L2FE_ILPB_D2_PORT		0x18022163u	/* LAN/CPU/L3/other <0x20 */
-#define CA_NI_L2FE_ILPB_D2_MC		0x1803fd7fu	/* MC port 0x1b */
-#define CA_NI_L2FE_ILPB_D2_GEM		0x180222a3u	/* GEM/LLID >=0x20 (S-TPID) */
-#define CA_NI_L2FE_ILPB_D1_INIT		0x000001cbu
-#define CA_NI_L2FE_ILPB_D1_STAMOVE	BIT(31)
-#define CA_NI_L2FE_ILPB_D0_INIT		0xc1000000u
-#define  CA_NI_L2FE_ILPB_STP_MODE	GENMASK(1, 0)	/* in DATA2; 0=DROP 3=fwd+learn */
-
-/* ELPB DATA0: bit0 egr_vlan_aware, bit1 egr_port_stp FORWARD (0 = blocked!),
- * bit2 egr_ve_srch (off), bit3 egr_dest_wan (PON-side + L3_LAN dests). */
-#define CA_NI_L2FE_ELPB_D0_LAN		0x00000003u
-#define CA_NI_L2FE_ELPB_D0_WAN		0x0000000bu
+/* The ILPB/ELPB profile words: cortina_ni_rx_lport_profile() (flowcore) */
+#define  CA_NI_L2FE_ILPB_STP_MODE	GENMASK(1, 0)	/* in DATA2; 0=DROP 2=fwd 3=fwd+learn */
 
 /* L2FE direct config regs the stock init also sets (tier-1 live stock values;
  * our board is at the differing hardware defaults noted in comments) */

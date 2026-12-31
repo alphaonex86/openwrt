@@ -47,9 +47,9 @@ u32 cortina_ni_l2fe_fdb_action_refresh(u32 action);
 /* One lport's L2FE profile: every VALUE the per-port bring-up loop writes, derived from the lport
  * number alone. */
 struct ca_ni_lport_profile {
-	u32 ilpb_d4;		/* WAN flag (GEM range) */
+	u32 ilpb_d4;		/* WAN flag: PON (7) and L3 WAN (0x18); CP flag: ports 7 and 8 */
 	u32 ilpb_d3;
-	u32 ilpb_d2;		/* class: MC vs physical-port vs GEM */
+	u32 ilpb_d2;		/* STP mode + tags matched, by class: MC, L3, front/CPU/port 8, rest */
 	u32 ilpb_d1;		/* source-movement policy */
 	u32 ilpb_d0;
 	u32 mmshp_d1;		/* all-but-self isolation bitmap, hi word */

@@ -1483,7 +1483,8 @@ static void cortina_ni_rx_port_profiles_init(struct cortina_ni *ni)
 		writel(p.chkid, ni_base(ni) + CA_NI_L2FE_CHKID_MAP_DATA);
 		cortina_ni_rx_ind_store(ni, CA_NI_L2FE_CHKID_MAP_ACCESS, i);
 
-		/* ILPB ingress profile: stp_mode=FWD+LEARN + the stock defaults */
+		/* ILPB ingress profile: stp_mode=FWD+LEARN (L3 ports 0x18/0x19:
+		 * FWD, no learning) + the stock defaults */
 		writel(p.ilpb_d4, ni_base(ni) + CA_NI_L2FE_ILPB_DATA4);
 		writel(p.ilpb_d3, ni_base(ni) + CA_NI_L2FE_ILPB_DATA3);
 		writel(p.ilpb_d2, ni_base(ni) + CA_NI_L2FE_ILPB_DATA2);
@@ -1492,7 +1493,7 @@ static void cortina_ni_rx_port_profiles_init(struct cortina_ni *ni)
 		cortina_ni_rx_ind_store(ni, CA_NI_L2FE_ILPB_ACCESS, i);
 
 		/* ELPB egress profile: egr STP forward + vlan-aware (+dest_wan
-		 * on the PON-side dest ports and the L3_LAN dest) */
+		 * on the PON, the PON-side dest ports and the L3_LAN dest) */
 		writel(0, ni_base(ni) + CA_NI_L2FE_ELPB_DATA1);
 		writel(p.elpb_d0, ni_base(ni) + CA_NI_L2FE_ELPB_DATA0);
 		cortina_ni_rx_ind_store(ni, CA_NI_L2FE_ELPB_ACCESS, i);
@@ -2961,10 +2962,10 @@ static int cortina_ni_rx_steer_init(struct cortina_ni *ni)
 	 * upstream of every forwarding table, resolving all frames to 0x1f. */
 	cortina_ni_rx_port_profiles_init(ni);
 
-	/* one-shot L2E hash (FDB) init: with stp=fwd+LEARN the engine now
-	 * learns SAs and looks up DAs - an uninitialized hash SRAM could
-	 * false-hit and mis-steer unicast.  Once only: re-running on a link
-	 * bounce would flush learned entries. */
+	/* one-shot L2E hash (FDB) init: with stp=fwd+LEARN (all but the
+	 * L3 ports) the engine learns SAs and looks up DAs - an uninitialized
+	 * hash SRAM could false-hit and mis-steer unicast.  Once only:
+	 * re-running on a link bounce would flush learned entries. */
 	{
 		static bool fdb_hash_ready;
 
@@ -5187,7 +5188,7 @@ int cortina_ni_rx_debug_show(struct seq_file *m, void *v)
 	 * coordinator can diff our install vs the stock golden.  Read-only indirect. */
 	rx_dump_cls_keys_and_fib(m, ni);
 	/* ★ per-port profile readback (the blackhole root-cause tables): expect ilpb[0]
-	 * d2=0x18022163 (stp=3) d1=0x800001cb d0=0xc1000000 d3=0x00100003,
+	 * d2=0x1800a363 (stp=3) d1=0xc00001eb d0=0xc1000b80 d3=0x00100003,
 	 * mmshp[0]=ffffffff_fffffffe, elpb[0]=0x3, ple_ctl=0x27b.  stp=0 or mmshp=0 =
 	 * the force-drop state is back. */
 	{

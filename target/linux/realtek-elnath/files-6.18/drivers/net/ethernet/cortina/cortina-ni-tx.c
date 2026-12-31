@@ -180,20 +180,16 @@ static void cortina_ni_tx_reset_intf(struct cortina_ni *ni)
 		dev_warn(ni->dev, "INTF_RST readback 0x%08x != 0\n", val);
 }
 
-/* 07f VP->LSPID map (stock rtk_ni_init_tx_dma_lso): VP n sources from CPU
- * logical port 0x10+n (n=1..11), others from CPU port 0x10; all valid. */
 static int cortina_ni_tx_lspid_map_init(struct cortina_ni *ni)
 {
 	int i, ret;
-	u32 val, lspid;
+	u32 val;
 
 	for (i = 0; i < CA_DMA_LSO_LSPID_MAP_ENTRIES; i++) {
-		lspid = cortina_ni_tx_vp_lspid(i);
+		struct ca_ni_lspid_row row = cortina_ni_tx_lspid_row(i);
 
-		writel(0, dma_base(ni) + CA_DMA_LSO_LSPID_MAP_DATA1);
-		writel(CA_DMA_LSO_LSPID_MAP_VALID |
-		       FIELD_PREP(CA_DMA_LSO_LSPID_MAP_LSPID, lspid),
-		       dma_base(ni) + CA_DMA_LSO_LSPID_MAP_DATA0);
+		writel(row.data1, dma_base(ni) + CA_DMA_LSO_LSPID_MAP_DATA1);
+		writel(row.data0, dma_base(ni) + CA_DMA_LSO_LSPID_MAP_DATA0);
 		ret = ca_ni_access_go(dma_base(ni) +
 				      CA_DMA_LSO_LSPID_MAP_ACCESS,
 				      CA_DMA_LSO_BD_ACCESS_GO |

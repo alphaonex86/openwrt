@@ -56,10 +56,16 @@ unsigned int cortina_ni_ring_free_desc(unsigned int wptr,
 /* First free slot of the @busy bitmap, CA_NI_PON_TX_SLOTS when all are taken. */
 unsigned int cortina_ni_pon_tx_free_slot(u32 busy);
 
-/* DMA-LSO VP->source-lspid map value for map entry @vp (stock
- * rtk_ni_init_tx_dma_lso): VP 1..11 source from CPU logical port 0x10+n,
- * every other entry from CPU port 0x10. */
-u32 cortina_ni_tx_vp_lspid(unsigned int vp);
+/* The DMA-LSO VP -> source LSPID table as stock leaves it (rtk_ni_init_tx_dma_lso,
+ * then fc_mgr's rtk_9607f_dmalso_init over it). */
+#define CA_DMA_LSO_LSPID_ROWS		16
+#define CA_DMA_LSO_LSPID_VALID		(1u << 18)
+struct ca_ni_lspid_row {
+	u32 data1;
+	u32 data0;		/* valid[18] lspid[17:12] */
+};
+
+struct ca_ni_lspid_row cortina_ni_tx_lspid_row(unsigned int vp);
 
 /* L2FE ARB PDPID table index: {my_mac[7], dbuf[6], ldpid[5:0]}. */
 u32 cortina_ni_arb_idx(u32 my_mac, u32 dbuf, u32 ldpid);

@@ -100,14 +100,20 @@ unsigned int cortina_ni_pon_tx_free_slot(u32 busy)
 	return ~busy ? __builtin_ctz(~busy) : CA_NI_PON_TX_SLOTS;
 }
 
-/* AAL_LPORT_CPU_0: token-identical to the still-live cortina-ni-regs.h
- * spelling (cortina-ni-flowoffload.c uses it too). */
-#define CA_DMA_LSO_LSPID_CPU0		0x10
+#define LSPID_ROW(lspid)	{ .data0 = CA_DMA_LSO_LSPID_VALID | (lspid) << 12 }
 
-u32 cortina_ni_tx_vp_lspid(unsigned int vp)
+/* Read on the stock X400AXF; rows 14 and 15 are invalid there. */
+static const struct ca_ni_lspid_row ca_ni_lspid_map[CA_DMA_LSO_LSPID_ROWS] = {
+	[0]  = LSPID_ROW(0x10), [1]  = LSPID_ROW(0x11), [2]  = LSPID_ROW(0x12), [3]  = LSPID_ROW(0x13),
+	[4]  = LSPID_ROW(0x0b), [5]  = LSPID_ROW(0x15), [6]  = LSPID_ROW(0x0a), [7]  = LSPID_ROW(0x17),
+	[8]  = LSPID_ROW(0x21), [9]  = LSPID_ROW(0x19), [10] = LSPID_ROW(0x1a), [11] = LSPID_ROW(0x1c),
+	[12] = LSPID_ROW(0x1d),
+	[13] = { .data1 = 0xffffff80, .data0 = 0x00050eff },
+};
+
+struct ca_ni_lspid_row cortina_ni_tx_lspid_row(unsigned int vp)
 {
-	return (vp >= 1 && vp <= 11) ? CA_DMA_LSO_LSPID_CPU0 + vp
-				     : CA_DMA_LSO_LSPID_CPU0;
+	return ca_ni_lspid_map[vp % CA_DMA_LSO_LSPID_ROWS];
 }
 
 /* The L2FE ARB ldpid->pdpid map semantics (vendor aal_port.c */

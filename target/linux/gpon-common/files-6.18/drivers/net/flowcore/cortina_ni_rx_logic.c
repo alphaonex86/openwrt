@@ -110,18 +110,22 @@ bool cortina_ni_l2fe_fdb_action_da(u32 action, u32 *ldpid)
 #define CA_NI_LPORT_MC			0x1b
 #define CA_NI_LPORT_GEM_FIRST		0x20
 
-/* ILPB/ELPB profile words (stock init literals; ILPB d2 carries stp_mode =
- * FWD+LEARN, the d2 variant is the port CLASS; ELPB d0 is egress STP
- * forward + vlan-aware, the WAN variant adds dest_wan). */
+/* ILPB/ELPB profile words, read on the stock X400AXF. Left out: stock's classifier
+ * window, special-packet and unknown-policer indexes, whose tables are not filled here. */
+#define CA_NI_LPORT_9QUEUE_NI0		0x08
+#define CA_NI_LPORT_CPU_2		0x12
 #define CA_NI_L2FE_ILPB_D4_WAN		0x00000400u
+#define CA_NI_L2FE_ILPB_D4_CP_PORT	0x00000800u
 #define CA_NI_L2FE_ILPB_D3_INIT		0x00100003u
-#define CA_NI_L2FE_ILPB_D2_PORT		0x18022163u	/* LAN/CPU/L3/other <0x20 */
-#define CA_NI_L2FE_ILPB_D2_MC		0x1803fd7fu	/* MC port 0x1b */
-#define CA_NI_L2FE_ILPB_D2_GEM		0x180222a3u	/* GEM/LLID >=0x20 (S-TPID) */
-#define CA_NI_L2FE_ILPB_D1_INIT		0x000001cbu
-#define CA_NI_L2FE_ILPB_D1_STAMOVE	0x80000000u	/* regs.h spelled it BIT(31) */
+#define CA_NI_L2FE_ILPB_D2_PORT		0x1800a363u	/* C and S tags */
+#define CA_NI_L2FE_ILPB_D2_MC		0x1800a37fu
+#define CA_NI_L2FE_ILPB_D2_STAG		0x180222a3u	/* S tags only */
+#define CA_NI_L2FE_ILPB_D2_L3		0x180222a2u	/* the same, forward without learning */
+#define CA_NI_L2FE_ILPB_D1_INIT		0x000001ebu
+#define CA_NI_L2FE_ILPB_D1_STAMOVE	0x80000000u
 #define CA_NI_L2FE_ILPB_D1_MOVE_FWD	0x40000000u
 #define CA_NI_L2FE_ILPB_D0_INIT		0xc1000000u
+#define CA_NI_L2FE_ILPB_D0_COS_DFLT	0x00000b80u	/* the CoS is the port's default 0, not the tag's */
 #define CA_NI_L2FE_ELPB_D0_LAN		0x00000003u
 #define CA_NI_L2FE_ELPB_D0_WAN		0x0000000bu
 
@@ -153,31 +157,38 @@ static const u8 ca_ni_vlan_chkid_map[CA_NI_L2FE_LPORT_COUNT] = {
 void cortina_ni_rx_lport_profile(unsigned int lport,
 				 struct ca_ni_lport_profile *p)
 {
-	/* ILPB ingress profile: stp_mode=FWD+LEARN + the stock defaults */
-	p->ilpb_d4 = lport >= CA_NI_LPORT_GEM_FIRST ? CA_NI_L2FE_ILPB_D4_WAN : 0;
+	bool front = lport <= CA_NI_LSPID_PON;
+	bool cpu = lport >= CA_NI_LPORT_CPU_0 && lport <= CA_NI_LPORT_CPU_7;
+
+	p->ilpb_d4 = 0;
+	if (lport == CA_NI_LSPID_PON || lport == CA_NI_LSPID_L3_WAN)
+		p->ilpb_d4 |= CA_NI_L2FE_ILPB_D4_WAN;
+	if (lport == CA_NI_LSPID_PON || lport == CA_NI_LPORT_9QUEUE_NI0)
+		p->ilpb_d4 |= CA_NI_L2FE_ILPB_D4_CP_PORT;
 	p->ilpb_d3 = CA_NI_L2FE_ILPB_D3_INIT;
 	if (lport == CA_NI_LPORT_MC)
 		p->ilpb_d2 = CA_NI_L2FE_ILPB_D2_MC;
-	else if (lport < CA_NI_LPORT_GEM_FIRST)
+	else if (lport == CA_NI_LSPID_L3_WAN || lport == CA_NI_LPORT_L3_LAN)
+		p->ilpb_d2 = CA_NI_L2FE_ILPB_D2_L3;
+	else if (front || cpu || lport == CA_NI_LPORT_9QUEUE_NI0)
 		p->ilpb_d2 = CA_NI_L2FE_ILPB_D2_PORT;
 	else
-		p->ilpb_d2 = CA_NI_L2FE_ILPB_D2_GEM;
+		p->ilpb_d2 = CA_NI_L2FE_ILPB_D2_STAG;
+	/* Front (PON included) and CPU ports must tolerate source MAC movement. */
 	p->ilpb_d1 = CA_NI_L2FE_ILPB_D1_INIT;
-	/* Physical ingress, including PON, must tolerate source MAC movement. */
-	if (lport <= CA_NI_LSPID_PON)
-		p->ilpb_d1 |= CA_NI_L2FE_ILPB_D1_STAMOVE |
-				CA_NI_L2FE_ILPB_D1_MOVE_FWD;
-	else if (lport >= CA_NI_LPORT_CPU_0 && lport <= CA_NI_LPORT_CPU_7)
-		p->ilpb_d1 |= CA_NI_L2FE_ILPB_D1_STAMOVE;
+	if (front || cpu)
+		p->ilpb_d1 |= CA_NI_L2FE_ILPB_D1_STAMOVE | CA_NI_L2FE_ILPB_D1_MOVE_FWD;
 	p->ilpb_d0 = CA_NI_L2FE_ILPB_D0_INIT;
+	if (front || (cpu && lport >= CA_NI_LPORT_CPU_2))
+		p->ilpb_d0 |= CA_NI_L2FE_ILPB_D0_COS_DFLT;
 
 	/* MMSHP: allowed-ldpid bitmap = all-but-self (isolation off) */
 	p->mmshp_d1 = lport >= 32 ? ~(1u << (lport - 32)) : ~0u;
 	p->mmshp_d0 = lport < 32 ? ~(1u << lport) : ~0u;
 
-	/* ELPB egress profile (+dest_wan on the PON-side dest ports and the
+	/* ELPB egress profile (+dest_wan on the PON, the PON-side dest ports and the
 	 * L3_LAN dest) */
-	p->elpb_d0 = (lport >= CA_NI_LPORT_GEM_FIRST ||
+	p->elpb_d0 = (lport >= CA_NI_LPORT_GEM_FIRST || lport == CA_NI_LSPID_PON ||
 		      lport == CA_NI_LPORT_L3_LAN) ?
 		     CA_NI_L2FE_ELPB_D0_WAN : CA_NI_L2FE_ELPB_D0_LAN;
 

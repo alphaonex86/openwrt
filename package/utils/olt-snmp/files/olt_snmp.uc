@@ -127,7 +127,7 @@ function ifadmin_rows(f, add) {
 }
 
 const HSGQ = [1, 3, 6, 1, 4, 1, 50224, 3];
-const SYSINFO = { reset: 19, cpu: 20, memory: 21, save: 28 };	// sysInfo 50224.3.1.1.<n>.0
+const SYSINFO = { reset: 12, cpu: 17, memory: 18, save: 25 };	// sysInfo 50224.3.1.1.<n>.0
 // sysConfig 50224.3.1.7.<group>.<n>.0: the configuration transfer server, FTP (group 1: user, password, server, file,
 // action) and TFTP (group 2: server, file, action); an action SET 1 fetches the file and restores it, 2 sends a backup
 const SYSCONFIG = { '1.1': 'ftp_user', '1.2': 'ftp_password', '1.3': 'ftp_server', '1.4': 'ftp_file', '2.1': 'tftp_server',
@@ -141,9 +141,9 @@ function pon_no(port) {
 	return int(substr(port ?? 'pon1', 3)) || 1;
 }
 
-// the stock index: slot << 24 | port << 16 | pon << 8 | ONU-ID, slot and port 0
+// the stock index: slot << 24 | port << 16 | pon << 8 | ONU-ID, slot 1 and port 0
 export function onu_index(o) {
-	return pon_no(o.port) << 8 | o.id;
+	return 1 << 24 | pon_no(o.port) << 8 | o.id;
 }
 
 function stamp(epoch) {

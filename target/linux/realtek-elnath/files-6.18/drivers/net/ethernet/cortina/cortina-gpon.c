@@ -3524,7 +3524,7 @@ static int cg_proc_show(struct seq_file *m, void *v)
 		omci_farend_fmt(cg->omci, far, sizeof(far));
 		seq_puts(m, far);
 	}
-	seq_printf(m, "omci_resp      = %s tx=%u fail=%u ds_crc ok=%u bad=%u",
+	seq_printf(m, "omci_resp      = %s tx=%u fail=%u ds_crc ok=%u bad=%u\n",
 		   cg->omci_active ? "armed" : "off",
 		   cg->omci_tx, cg->omci_tx_fail,
 		   cg->omci_ds_crc_ok, cg->omci_ds_crc_bad);

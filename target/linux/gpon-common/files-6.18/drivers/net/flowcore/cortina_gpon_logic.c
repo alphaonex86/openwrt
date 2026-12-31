@@ -91,3 +91,13 @@ bool cg_dwell_step(struct cg_dwell *d, u8 cg_state, u32 now_ms)
 	d->state = 0;	/* the next reading starts a new episode */
 	return true;
 }
+
+u32 cg_aes_index_next(u32 index, u32 bank)
+{
+	u32 n;
+
+	if (bank)
+		return (index & 0x00ffffff) | (((index >> 24) + 1) << 24);
+	n = ((index >> 16) & 0xff) + 1;
+	return (index & 0xff00ffff) | (n < 0xff ? n << 16 : 0);	/* stock skips 0xff in this bank */
+}

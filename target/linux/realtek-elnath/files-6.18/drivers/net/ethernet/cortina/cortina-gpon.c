@@ -18,6 +18,7 @@
 #include <linux/of_address.h>
 #include <linux/of_net.h>	/* of_get_mac_address() -- the DT rung of the ladder */
 #include <linux/platform_device.h>
+#include <linux/random.h>
 #include <linux/proc_fs.h>
 #include <linux/ktime.h>	/* the far-end capture timestamps its records */
 #include <linux/math64.h>	/* div_u64: ns -> us without a 64-bit divide */
@@ -26,6 +27,7 @@
 #include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
+#include <linux/string.h>
 #include <linux/uaccess.h>
 #include <linux/workqueue.h>
 #include <linux/onu_rx_control.h>
@@ -111,6 +113,12 @@
 #define CG_GLB_EPON_CNTL	0x078
 #define CG_GLB_GPON_CNTL	0x080
 #define CG_GLB_PON_CNTL		0x09c
+/* Rogue-laser detector limits, stock's values. The detector itself stays off as in stock's boot: its input, the
+ * module's TX signal-detect, never rises on this board. */
+#define CG_GLB_OPT_AT_THRESH	0x088
+#define CG_OPT_AT_THRESH_VAL	0xffffffff
+#define CG_GLB_OPT_SD_LONG	0x08c
+#define CG_OPT_SD_LONG_VAL	0x1327
 /* PON interrupt aggregation, level 1 of 2 (GLB window). The ...
  * dev/MEASURED-cortina-gpon.c.md sec 6. */
 #define CG_GLB_PON_INT0		0x1b0	/* GLOBAL_PON_INTERRUPT_0 */
@@ -160,11 +168,23 @@
 #define CG_REG_GPON_DS		0x000	/* DS framer thresholds; max_packet_size low */
 #define CG_REG_US		0x00c	/* us: frame_var[8:0], eqd_select[16] */
 #define CG_REG_SIGNAL		0x010	/* SF/SD BER alarm thresholds */
+#define CG_SIGNAL_MASK		0x7777
+#define CG_SIGNAL_VAL		0x6532	/* stock: SD 1e-9 / SF 1e-5 with their clear levels */
 #define CG_REG_VENDOR		0x014	/* vendor-id (ASCII "XPON") */
 #define CG_REG_VENDOR_SPEC	0x018	/* vendor-specific serial number */
 #define CG_REG_PWD0		0x01c	/* G.984.3 Password octets 0-1, bits 15:0 */
 #define CG_REG_PWD1		0x020	/* octets 2-5 */
 #define CG_REG_PWD2		0x024	/* octets 6-9 */
+#define CG_REG_AES_INDEX	0x02c
+#define CG_REG_AES_BANK(b)	(0x030 + (b) * 0x10)	/* 4 words, written again at +0x20 */
+#define CG_AES_BANK_MIRROR	0x020
+#define CG_REG_AES_SWITCH	0x098
+#define CG_AES_SWITCH_BANK1	BIT(24)	/* bank 1 carries the traffic: the next key goes to bank 0 */
+#define CG_AES_SWITCH_PEND	BIT(25)
+#define CG_REG_PLOAMD_POP	0x114
+#define CG_REG_PLOAMD_FIFO	0x118	/* octets 0-1, queued messages [14:8]; 0x11c-0x124 = octets 2-13 */
+#define CG_PLOAMD_COUNT(v)	(((v) >> 8) & 0x7f)
+#define CG_REG_PLOAMD_CAPTURE	0x140	/* one bit per downstream PLOAM type */
 #define CG_REG_ALARM		0x09c	/* hdr 0x7c: LOS/LOF alarm bits (live levels) */
 
 /* Interrupt block: header 0x84..0xa8 -> SILICON 0xa4..0xc8 ...
@@ -191,7 +211,7 @@
 #define CG_INT_ONU_ST_CHG	BIT(31)	/* ONU activation-FSM state changed */
 #define CG_INT_ONU_ID		BIT(30)	/* Assign_ONU-ID accepted -> bind OMCC T-CONT */
 #define CG_INT_PLOAMD		BIT(27)	/* DS PLOAM msg received (recheck frame_var) */
-#define CG_INT_KSW		BIT(19)	/* Key_Switching_Time (AES rekey; next phase) */
+#define CG_INT_KSW		BIT(19)	/* Key_Switching_Time reached: the standby AES bank is free */
 #define CG_INT_PORTID		BIT(17)	/* Configure_Port-ID -> omci_port valid, bind OMCC GEM */
 #define CG_INT_DACT		BIT(8)	/* Deactivate_ONU-ID */
 
@@ -492,6 +512,7 @@ struct cortina_gpon {
 	u32 irq_count;			/* ISR entries that found PON work */
 	u32 evt_drop;			/* events lost to a full ring */
 	u8 last_state;			/* FSM tracker (0=O1 .. 6=O7) */
+	u32 aes_rekeys;
 	bool omcc_up;			/* OMCC channel bound + link signalled */
 	u16 omcc_alloc;			/* confirmed or pending T-CONT[0] owner */
 	bool omcc_alloc_pending;		/* submitted write completion is unknown */
@@ -769,6 +790,23 @@ static void cg_dying_gasp_arm(struct cortina_gpon *cg)
 		return;
 	writel(CG_PERDG_ARMED, cg->gpio + CG_PERDG_CTRL);
 	writel(1, cg->gpio + CG_PERDG_INT_EN);
+}
+
+#define CG_LASER_TX_PAD	3	/* laser-enable-gpios entry on the BOSA's TX_DIS net, the one stock switches */
+
+static void cg_laser_pad(struct cortina_gpon *cg, bool on)
+{
+	if (cg->laser_en && cg->laser_en->ndescs > CG_LASER_TX_PAD)
+		gpiod_set_value(cg->laser_en->desc[CG_LASER_TX_PAD], on);
+}
+
+/* G.984.3: no light in O7 Emergency Stop. */
+static void cg_laser_follow_state(struct cortina_gpon *cg, u8 last, u8 state)
+{
+	if (state == CG_STATE_ESTOP)
+		cg_laser_pad(cg, false);
+	else if (last == CG_STATE_ESTOP)
+		cg_laser_pad(cg, true);
 }
 
 static int cg_laser_on(struct cortina_gpon *cg)
@@ -1091,6 +1129,32 @@ static void cg_password_write(struct cortina_gpon *cg)
 	writel(cg_sn_word(cg->password + 6), cg->mac + CG_REG_PWD2);
 }
 
+static void cg_aes_key_load(struct cortina_gpon *cg, u32 bank)
+{
+	u32 key[4], off = CG_REG_AES_BANK(bank);
+	int i;
+
+	get_random_bytes(key, sizeof(key));
+	for (i = 0; i < 4; i++) {
+		writel(key[i], cg->mac + off + i * 4);
+		writel(key[i], cg->mac + off + CG_AES_BANK_MIRROR + i * 4);
+	}
+	memzero_explicit(key, sizeof(key));
+}
+
+/* The MAC answers Request_Key by itself, from the bank that is not in use: it only needs a fresh key there. */
+static void cg_aes_rekey(struct cortina_gpon *cg)
+{
+	u32 sw = readl(cg->mac + CG_REG_AES_SWITCH);
+	u32 index = readl(cg->mac + CG_REG_AES_INDEX);
+	u32 bank = !(sw & CG_AES_SWITCH_BANK1);
+
+	cg_aes_key_load(cg, bank);
+	writel(cg_aes_index_next(index, bank), cg->mac + CG_REG_AES_INDEX);
+	writel(sw & ~CG_AES_SWITCH_PEND, cg->mac + CG_REG_AES_SWITCH);
+	cg->aes_rekeys++;
+}
+
 static int cg_mac_activate(struct cortina_gpon *cg, bool identity_changed,
 			   bool *armed)
 {
@@ -1166,14 +1230,15 @@ static int cg_mac_activate(struct cortina_gpon *cg, bool identity_changed,
 	v = readl(mac + CG_REG_GPON_DS);
 	v = (v & ~(0x3fffu << 16)) | (0x3fffu << 16);
 	writel(v, mac + CG_REG_GPON_DS);
-	/* SF/SD BER-alarm thresholds + BER interval (stock 0x6532 -> ...
-	 * dev/MEASURED-cortina-gpon.c.md sec 57. */
+	v = readl(mac + CG_REG_SIGNAL);
+	writel((v & ~CG_SIGNAL_MASK) | CG_SIGNAL_VAL, mac + CG_REG_SIGNAL);
 	cg_pdc_init(cg);
 	/* PUC (US-side): the CPU-inject OMCI admission -> OMCC T-CONT/GEM-US
 	 * burst.  Vendor __gpon_datapath_init runs aal_puc_init right after the
 	 * PDC.  Isolated to the PON+0x8000 sub-block; safe pre-range. */
 	cg_puc_init(cg);
-	/* AES keys: deferred (not needed to range) */
+	cg_aes_key_load(cg, 0);
+	cg_aes_key_load(cg, 1);
 
 	/* Wait for the downstream to lock (RGB8 bit15 BER_NOTIFY) before enabling
 	 * ranging, so the FSM sees a live downstream at the moment en is asserted. */
@@ -1429,7 +1494,21 @@ static void cg_mac_intr_arm(struct cortina_gpon *cg)
 		writel(grp[i].mask, cg->mac + grp[i].sts);	/* W1C stale */
 		writel(grp[i].mask, cg->mac + grp[i].en);
 	}
+	writel(BIT(PLM_DS_EXT_BURST_LENGTH), cg->mac + CG_REG_PLOAMD_CAPTURE);
 	writel(CG_INT_TOP_EN_ALL, cg->mac + CG_REG_INT_TOP_EN);
+}
+
+/* The captured messages only say "the preamble changed": the MAC has already applied it to t3_preamble. */
+static void cg_ploamd_drain(struct cortina_gpon *cg)
+{
+	u32 n = CG_PLOAMD_COUNT(cg_mac_rd(cg, CG_REG_PLOAMD_FIFO));
+	int off;
+
+	while (n--) {
+		writel(1, cg->mac + CG_REG_PLOAMD_POP);
+		for (off = 12; off >= 0; off -= 4)
+			(void)cg_mac_rd(cg, CG_REG_PLOAMD_FIFO + off);
+	}
 }
 
 /* The poll half of the indirect transaction, spelled FOUR ...
@@ -2893,6 +2972,7 @@ static void cg_state_note(struct cortina_gpon *cg, u8 state, u8 id)
 		dev_warn(cg->dev, "PON lost: O5 -> O%u (onu-id %u)\n", cg_ostate(state), id);
 	if (state == CG_STATE_OPERATION)
 		cg_mark(&cg->marks.o5_ms);
+	cg_laser_follow_state(cg, cg->last_state, state);
 	cg->last_state = state;
 }
 
@@ -2946,10 +3026,12 @@ static void cg_isr_work(struct work_struct *work)
 			cg_log("Deactivate_ONU-ID received\n");
 
 		if (ev.intr & CG_INT_KSW)
-			cg_log("Key_Switching_Time (AES rekey = next phase, no AES keys in use)\n");
+			cg_aes_rekey(cg);
 
 		/* stock recomputes frame_var on every DS PLOAM (Extended_
 		 * Burst_Length may arrive/change any time in O2+) */
+		if (ev.intr & CG_INT_PLOAMD)
+			cg_ploamd_drain(cg);
 		if (ev.intr & (CG_INT_PLOAMD | CG_INT_ONU_ST_CHG))
 			cg_frame_var_update(cg);
 
@@ -3115,6 +3197,10 @@ static int cg_intr_setup(struct cortina_gpon *cg, struct platform_device *pdev)
 	}
 
 	cg_mac_intr_arm(cg);	/* the four MAC int groups + int_top */
+
+	writel(CG_OPT_AT_THRESH_VAL, cg->glb + CG_GLB_OPT_AT_THRESH);
+	v = readl(cg->glb + CG_GLB_OPT_SD_LONG);
+	writel((v & ~0xffffu) | CG_OPT_SD_LONG_VAL, cg->glb + CG_GLB_OPT_SD_LONG);
 
 	/* GLB aggregation: PON_MACe (level 1) + ne_ictl line 5 (level 2).
 	 * RMW set only our bits — other ne_ictl lines belong to the NI. */
@@ -3509,6 +3595,7 @@ static int cg_proc_show(struct seq_file *m, void *v)
 	seq_printf(m, "dying_gasp     : ctrl(0x480)=0x%08x int_en(0x488)=0x%08x sts(0x48c)=0x%08x  (stock armed 0x%03x / 1)\n",
 		   readl(cg->gpio + CG_PERDG_CTRL), readl(cg->gpio + CG_PERDG_INT_EN),
 		   readl(cg->gpio + CG_PERDG_STS), CG_PERDG_ARMED);
+	seq_printf(m, "aes_rekeys     : %u\n", cg->aes_rekeys);
 	cg_bosa_proc_show(cg->dev, m);
 	/* live optical diagnostics; also refreshes the ANI-G levels the OLT reads */
 	cg_optic_sample(cg, m);
@@ -3524,6 +3611,10 @@ static int cg_proc_show(struct seq_file *m, void *v)
 		for (off = 0; off <= 0x1f4; off += 4) {
 			if (off == CG_REG_INT_TOP)
 				continue;
+			if (off == CG_REG_AES_BANK(0)) {	/* 8 key words + mirrors: secret */
+				off = CG_REG_AES_BANK(1) + CG_AES_BANK_MIRROR + 0xc;
+				continue;
+			}
 			val = cg_mac_rd(cg, off);
 			if (val)
 				seq_printf(m, "+0x%03x=0x%08x\n", off, val);
@@ -3990,6 +4081,8 @@ static void cortina_gpon_remove(struct platform_device *pdev)
 	gpon_mon_unregister();
 	if (cg_singleton == cg)
 		cg_singleton = NULL;
+	cg_laser_pad(cg, false);
+	writel(cg_mac_rd(cg, CG_REG_ONU_CTL) & ~CG_ONU_CTL_EN, cg->mac + CG_REG_ONU_CTL);
 	cg_bosa_release();
 }
 

@@ -48,4 +48,7 @@ struct cg_dwell {
 };
 bool cg_dwell_step(struct cg_dwell *d, u8 cg_state, u32 now_ms);
 
+/* The AES index word (MAC +0x2c) after a new key went to one bank: bank 0 counts in [23:16], bank 1 in [31:24]. */
+u32 cg_aes_index_next(u32 index, u32 bank);
+
 #endif /* _CORTINA_GPON_LOGIC_H */

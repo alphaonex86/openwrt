@@ -477,6 +477,17 @@ MODULE_PARM_DESC(omci_mds_adapt_reads, "DS OMCI reads with no provisioning befor
 
 /* The MDS walk's step is the CORE's OMCI_MDS_WALK_STEP ...
  * dev/MEASURED-luna_eth.c.md sec 49. */
+/* A VM's ponvirt owns gpon0: it gets the WAN MAC our own gpon0 would carry. Under RTNL. */
+static void luna_ponvirt_wan_mac(struct luna_eth *ep)
+{
+	u8 wmac[ETH_ALEN];
+
+	if (!IS_ENABLED(CONFIG_PON_VIRT))
+		return;
+	luna_chip_wan_mac(ep, wmac, ep->ndev->dev_addr);
+	ponvirt_wan_mac(wmac);
+}
+
 /* Program the station address into the hardware (IDR) on a ...
  * dev/MEASURED-luna_eth.c.md sec 50. */
 static int luna_eth_set_mac_address(struct net_device *ndev, void *p)
@@ -497,6 +508,7 @@ static int luna_eth_set_mac_address(struct net_device *ndev, void *p)
 		eth_hw_addr_set(ep->wan_ndev, wmac);
 		luna_omci_set_wan_mac(wmac);
 	}
+	luna_ponvirt_wan_mac(ep);
 	return 0;
 }
 
@@ -2785,7 +2797,11 @@ static int luna_eth_probe(struct platform_device *pdev)
 	 * rings + NAPI (owned by eth0); RX is demux'd by ingress port (PON port 2 -> gpon0)
 	 * and US frames steer to GPON_DATA_FLOW. Its MAC is the WAN identity = board MAC +
 	 * model offset (stock nas0_0 = base+3); see luna_wan_mac. A VM's ponvirt owns gpon0 instead. */
-	if (!IS_ENABLED(CONFIG_PON_VIRT)) {
+	if (IS_ENABLED(CONFIG_PON_VIRT)) {
+		rtnl_lock();
+		luna_ponvirt_wan_mac(ep);
+		rtnl_unlock();
+	} else {
 		struct net_device *wan = devm_alloc_etherdev(dev, sizeof(struct luna_eth *));
 		u8 wmac[ETH_ALEN];
 

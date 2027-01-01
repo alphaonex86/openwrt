@@ -9,7 +9,10 @@
 /* The reader of one UNI switch port's link (up, Mbit/s, full duplex) for ME 11 #6/#7; NULL @get withdraws it. */
 #if IS_ENABLED(CONFIG_PON_VIRT)
 void ponvirt_uni_link_source(void *cookie, int (*get)(void *, unsigned int, bool *, unsigned int *, bool *));
+/* The WAN MAC the board derives from its own, for gpon0 (under RTNL). */
+void ponvirt_wan_mac(const u8 *mac);
 #else
+static inline void ponvirt_wan_mac(const u8 *mac) { }
 static inline void ponvirt_uni_link_source(void *cookie,
 					   int (*get)(void *, unsigned int, bool *, unsigned int *, bool *)) { }
 #endif

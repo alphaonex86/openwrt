@@ -559,6 +559,22 @@ static int pv_board_wire(void)
 	return 0;
 }
 
+static u8 pv_wan_mac[ETH_ALEN];
+
+void ponvirt_wan_mac(const u8 *mac)
+{
+	struct net_device *wan = pv ? pv->wan.dev : NULL;
+
+	ether_addr_copy(pv_wan_mac, mac);
+	if (!wan || wan->addr_assign_type == NET_ADDR_SET)
+		return;
+	eth_hw_addr_set(wan, mac);
+	spin_lock_bh(&pv->lock);
+	omci_onu_set_wan_mac(pv->onu, mac);
+	spin_unlock_bh(&pv->lock);
+}
+EXPORT_SYMBOL_GPL(ponvirt_wan_mac);
+
 static int pv_open_wire(void)
 {
 	int rc = pv_board_wire();
@@ -605,7 +621,7 @@ static int __init ponvirt_init(void)
 	spin_unlock_bh(&pv_id_lock);
 	pv->wan.lock = &pv->lock;
 	pv->wan.tx = pv_wan_tx;
-	rc = gpon_soft_wan_init(&pv->wan, pv->onu, NULL);
+	rc = gpon_soft_wan_init(&pv->wan, pv->onu, is_valid_ether_addr(pv_wan_mac) ? pv_wan_mac : NULL);
 	if (rc) {
 		pr_err("ponvirt: gpon0 not registered (%d)\n", rc);
 		return rc;

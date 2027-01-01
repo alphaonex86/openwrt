@@ -9,6 +9,7 @@
  */
 #include <linux/etherdevice.h>
 #include <linux/jiffies.h>
+#include <linux/leds.h>
 #include <linux/moduleparam.h>
 #include <linux/netdevice.h>
 #include <linux/proc_fs.h>
@@ -34,6 +35,7 @@
 #define I2C_WAIT_MS	20000	/* past the two requests of a read, each given up by the link after 9 s */
 
 static const char *netdev;
+static struct led_trigger *onu_lamp;
 
 static struct {
 	spinlock_t lock;
@@ -45,6 +47,7 @@ static struct {
 	const struct gpon_olt_node_step *steps;
 	unsigned int n_steps;
 	bool laser_off;			/* asked by the laser parameter */
+	bool lamp;			/* what onu_lamp shows */
 	struct work_struct eng_work;
 	bool served[GPON_OLT_NODE_ONUS];	/* its T-CONT and GEM port are open on the node */
 	wait_queue_head_t i2c_wq;
@@ -174,6 +177,20 @@ static const struct gpon_olt_node_ops node_ops = {
 	.admit = node_admit, .onu_up = node_onu_up, .onu_down = node_onu_down, .omci_rx = node_omci_rx,
 };
 
+/* The PON lamp, as stock's gpondev counts it: lit from the first ONU in service until the last one leaves. */
+static void node_lamp(bool link)
+{
+	bool lit = false;
+	unsigned int i;
+
+	for (i = 0; link && i < GPON_OLT_NODE_ONUS; i++)
+		lit |= nd.onu[i].eng && nd.onu[i].eng->online;
+	if (lit == nd.lamp)
+		return;
+	nd.lamp = lit;
+	led_trigger_event(onu_lamp, lit ? LED_FULL : LED_OFF);
+}
+
 /* An engine for each index up, none for an index down: RAM follows the ONUs. */
 static void node_eng_work(struct work_struct *w)
 {
@@ -276,6 +293,8 @@ static void node_step(const u8 *rx, unsigned int rx_len)
 			pr_warn("gpon_olt_node: %s (step %u of %u)\n", nd.link.note, nd.link.step, nd.link.n_steps);
 		nd.link.note = NULL;
 	}
+	if (!rx)
+		node_lamp(dev);
 	spin_unlock_bh(&nd.lock);
 	wake_up(&nd.i2c_wq);
 	if (!dev)
@@ -663,6 +682,7 @@ int gpon_olt_node_net_start(const char *name, const struct gpon_olt_node_step *s
 		pr_err("gpon_olt_node: no PON netdev, the node link runs without it\n");
 	if (!nd.dev)
 		pr_warn("gpon_olt_node: no netdev %s yet: the node link waits for it\n", netdev);
+	led_trigger_register_simple("gpon-olt-onu", &onu_lamp);	/* it says so itself when it fails */
 	mod_timer(&nd.tick, jiffies + msecs_to_jiffies(TICK_MS));
 	return 0;
 }

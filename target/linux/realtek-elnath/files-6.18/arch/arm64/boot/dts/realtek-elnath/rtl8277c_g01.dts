@@ -38,8 +38,8 @@
 	};
 
 	/* the stock DTB's rtk_gpio_led pins and polarities; the LAN lamps follow cortina-ni's per-port link trigger (stock:
-	 * LED_EPHYn = port n), xge1 the netdev trigger (board.d/01_leds); the rest are held off as stock leaves them with
-	 * the PON on the PON node */
+	 * LED_EPHYn = port n), xge1 the netdev trigger (board.d/01_leds), gpon1 the PON's ONUs in service (stock:
+	 * gpondev's port status); the rest are held off as stock leaves them, gpon2 because the G01 has one PON */
 	leds {
 		compatible = "gpio-leds";
 
@@ -76,7 +76,7 @@
 		led-gpon1 {
 			label = "g01::gpon1";
 			gpios = <&gpio3 11 1>;
-			default-state = "off";
+			linux,default-trigger = "gpon-olt-onu";
 		};
 		led-gpon2 {
 			label = "g01::gpon2";

@@ -22,6 +22,8 @@ var callServicePortSet = rpc.declare({ object: 'olt', method: 'service_port_set'
 var callServicePortDelete = rpc.declare({ object: 'olt', method: 'service_port_delete', params: [ 'id' ] });
 var callMacTable = rpc.declare({ object: 'olt', method: 'mac_table' });
 var callMacSet = rpc.declare({ object: 'olt', method: 'mac_set', params: [ 'mac', 'action', 'dev', 'vlan' ] });
+var callOnuUpgrade = rpc.declare({ object: 'olt', method: 'onu_upgrade', params: [ 'sn', 'file' ] });
+var callOnuUpgradeStatus = rpc.declare({ object: 'olt', method: 'onu_upgrade_status' });
 var callMacDelete = rpc.declare({ object: 'olt', method: 'mac_delete', params: [ 'mac' ] });
 var callOnuDelete = rpc.declare({ object: 'olt', method: 'onu_delete', params: [ 'sn' ] });
 var callOnuReboot = rpc.declare({ object: 'olt', method: 'onu_reboot', params: [ 'sn' ] });
@@ -552,6 +554,30 @@ function renderMacTable(r) {
 		}), _('Empty')) ]);
 }
 
+/* each ONU's firmware: an image uploaded to the OLT's RAM, sent to the ONU over OMCI, activated and committed */
+var ONU_IMAGE = '/tmp/olt_onu_image';
+var UPGRADE_STATE = { none: '-', due: _('Starting'), sending: _('Sending'), activated: _('Restarting on the new image'),
+	done: _('Done'), failed: _('Failed') };
+
+function upgradeOnu(sn, ev) {
+	return ui.uploadFile(ONU_IMAGE, ev.target).then(function() {
+		return callOnuUpgrade(sn, ONU_IMAGE);
+	}).then(notify, function(e) { ui.addNotification(null, E('p', {}, e.message), 'danger'); });
+}
+
+function renderUpgrades(r) {
+	if (r && r.error)
+		return E('p', { 'class': 'alert-message warning' }, r.error);
+	return rowsTable([ _('Serial number'), _('Online'), _('State'), _('Progress'), _('Failure'), '' ],
+		((r && r.onus) || []).map(function(o) {
+			var busy = [ 'due', 'sending', 'activated' ].indexOf(o.state) >= 0;
+			return [ o.sn, text('online', o.online), UPGRADE_STATE[o.state] || o.state, o.progress == null ? '-' : o.progress + ' %',
+				o.state == 'failed' ? '%s: %s (%d)'.format(o.step, o.why, o.result) : '-',
+				E('button', { 'class': 'btn cbi-button-action', 'disabled': (busy || !o.online) ? '' : null,
+					'click': ui.createHandlerFn(this, upgradeOnu, o.sn) }, _('Upgrade')) ];
+		}), _('No ONU'));
+}
+
 /* the standing alarms of olt-alarms, one line each */
 function renderAlarms(alarms) {
 	if (!alarms || !alarms.length)
@@ -587,7 +613,7 @@ function render(data, alarms, found) {
 return view.extend({
 	load: function() {
 		return Promise.all([ callOnus(), callAlarms(), callPorts(), callAutofind(), callProfiles('line'), callProfiles('service'),
-			callServicePorts(), callMacTable() ]);
+			callServicePorts(), callMacTable(), callOnuUpgradeStatus() ]);
 	},
 
 	render: function(data) {
@@ -597,20 +623,22 @@ return view.extend({
 		var serviceBox = E('div', {}, renderProfiles('service', data[5]));
 		var sportBox = E('div', {}, renderServicePorts(data[6]));
 		var macBox = E('div', {}, renderMacTable(data[7]));
+		var upgradeBox = E('div', {}, renderUpgrades(data[8]));
 		poll.add(function() {
 			return Promise.all([ callOnus(), callAlarms(), callAutofind(), callPorts(), callProfiles('line'),
-				callProfiles('service'), callServicePorts(), callMacTable() ]).then(function(fresh) {
+				callProfiles('service'), callServicePorts(), callMacTable(), callOnuUpgradeStatus() ]).then(function(fresh) {
 				box.replaceChildren(render(fresh[0], fresh[1], fresh[2]));
 				portBox.replaceChildren(renderPorts(fresh[3].ports));
 				lineBox.replaceChildren(renderProfiles('line', fresh[4]));
 				serviceBox.replaceChildren(renderProfiles('service', fresh[5]));
 				sportBox.replaceChildren(renderServicePorts(fresh[6]));
 				macBox.replaceChildren(renderMacTable(fresh[7]));
+				upgradeBox.replaceChildren(renderUpgrades(fresh[8]));
 			});
 		}, 5);
 		return E('div', { 'class': 'cbi-map' }, [ E('h2', {}, _('PON ports')), portBox, E('h2', {}, PROFILES.line[0]), lineBox,
 			E('h2', {}, PROFILES.service[0]), serviceBox, E('h2', {}, _('Service ports')), sportBox,
-			E('h2', {}, _('MAC table')), macBox, E('h2', {}, _('ONUs')), box ]);
+			E('h2', {}, _('MAC table')), macBox, E('h2', {}, _('ONUs')), box, E('h2', {}, _('ONU firmware')), upgradeBox ]);
 	},
 
 	handleSave: null,

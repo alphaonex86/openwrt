@@ -61,6 +61,7 @@ struct gpon_olt_mac {
 	const char *name;		/* the driver's: log prefix and /proc/<name> */
 	spinlock_t lock;		/* the core is single-threaded: every call into it holds this */
 	struct timer_list tick;
+	struct gpon_olt_upgrade upgrade;
 	struct gpon_olt_mac_link *links;
 	unsigned int n_links;
 	u64 rx_other;

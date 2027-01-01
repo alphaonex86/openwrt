@@ -40,6 +40,7 @@ obj-$(CONFIG_GPON_OLT_ROLE) += gpon_olt_omci.o
 obj-$(CONFIG_GPON_OLT_ROLE) += gpon_olt_hgu.o
 obj-$(CONFIG_GPON_OLT_ROLE) += gpon_olt_platform.o
 obj-$(CONFIG_GPON_OLT_ROLE) += gpon_olt_port.o
+obj-$(CONFIG_GPON_OLT_ROLE) += gpon_olt_upgrade.o
 obj-$(CONFIG_GPON_OLT_MAC) += gpon_olt_mac.o
 obj-$(CONFIG_GPON_OLT_MAC) += gpon_olt_pon.o
 obj-$(CONFIG_GPON_OLT_NODE) += gpon_olt_node.o gpon_olt_node_net.o gpon_olt_pon.o

@@ -310,6 +310,25 @@ static bool assigned(const struct gpon_olt_link_rec *r)
 	return r->state >= GPON_OLT_LINK_RANGING && r->state <= GPON_OLT_LINK_UP;
 }
 
+int gpon_olt_port_download(struct gpon_olt_port *port, const u8 sn[8], const u8 *image, u32 len)
+{
+	int slot = slot_of_sn(port, sn);
+
+	return slot < 0 ? slot : gpon_olt_omci_download(&port->eng[slot], image, len);
+}
+
+int gpon_olt_port_download_onu(const struct gpon_olt_port *port, unsigned int slot, struct gpon_olt_upgrade_onu *onu)
+{
+	if (slot >= port->n_eng)
+		return -1;
+	if (!port->pon.onu[slot].used)
+		return 0;
+	memcpy(onu->sn, port->pon.onu[slot].sn, sizeof(onu->sn));
+	onu->online = port->eng[slot].online;
+	onu->dl = port->eng[slot].fwdl;
+	return 1;
+}
+
 int gpon_olt_port_add(struct gpon_olt_port *port, const u8 sn[8], u16 vlan, u32 now_ms)
 {
 	int id = gpon_olt_port_authorize(port, sn, NULL);

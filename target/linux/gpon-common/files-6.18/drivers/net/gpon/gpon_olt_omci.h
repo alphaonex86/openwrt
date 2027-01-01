@@ -63,6 +63,7 @@ enum gpon_olt_why {
 	GPON_OLT_WHY_PLAN,		/* the provisioning plan could not be built */
 	GPON_OLT_WHY_NO_TR069,		/* no TR-069 management server ME */
 	GPON_OLT_WHY_NO_WIFI,		/* no WiFi ME for the band in the upload */
+	GPON_OLT_WHY_NO_SPARE,		/* no software image is both inactive and uncommitted: none may be written */
 };
 
 enum gpon_olt_check {
@@ -139,6 +140,34 @@ struct gpon_olt_profile {
 	u32 audit_ms;			/* 0: no periodic MIB data sync audit */
 	u32 optics_ms;			/* 0: the ONU's optical levels (ANI-G #10, #14) are read once */
 	struct gpon_olt_wifi wifi[GPON_OLT_WIFI_BANDS];
+};
+
+/* An ONU software image download (G.988 A.2.24-28, I.3): one image to the ONU's ME 7 instance that is neither active
+ * nor committed, activated, and committed once the ONU is back on it. */
+#define GPON_OLT_FWDL_SECTION	31	/* image bytes per Download section (baseline) */
+#define GPON_OLT_FWDL_WINDOW	16	/* sections per window: a PON node link queues 32 messages for all its ONUs */
+#define GPON_OLT_FWDL_BUSY_MAX	120	/* "device busy" answers, and an End unanswered: asked again each timeout_ms */
+#define GPON_OLT_FWDL_BOOT_MS	600000	/* activation to the ONU back on the new image */
+
+enum gpon_olt_fwdl_state {
+	GPON_OLT_FWDL_NONE, GPON_OLT_FWDL_DUE, GPON_OLT_FWDL_SENDING, GPON_OLT_FWDL_ACTIVATED, GPON_OLT_FWDL_DONE,
+	GPON_OLT_FWDL_FAIL,
+};
+
+struct gpon_olt_fwdl {
+	const u8 *image;	/* the shell's: not NULL while the engine reads it */
+	u32 len;
+	u32 sent;		/* bytes the ONU acknowledged */
+	u32 crc;		/* CRC-32 (I.363.5) of those bytes, not yet complemented */
+	u32 win_len;		/* bytes of the window in flight */
+	u32 deadline;		/* Activate sent: back on the new image by then */
+	u32 starts;		/* the engine's starts at the activation: a later one is the ONU's return */
+	u16 inst;		/* the ME 7 instance written */
+	u8 window;		/* sections per window, as the ONU accepted */
+	u8 state;		/* enum gpon_olt_fwdl_state */
+	u8 busy;
+	u8 win_tries;
+	struct gpon_olt_fail fail;
 };
 
 struct gpon_olt_omci_ops {
@@ -238,6 +267,7 @@ struct gpon_olt_omci {
 	} hgu;
 	u8 reboot;		/* enum gpon_olt_check: the last OMCI Reboot asked */
 	bool reboot_due;	/* asked, sent once the ONU is online and idle */
+	struct gpon_olt_fwdl fwdl;
 
 	struct gpon_olt_alarm alarm[GPON_OLT_ALARMS];
 	u8 nalarm;
@@ -283,6 +313,16 @@ const u8 *gpon_olt_mib_get(const struct gpon_olt_omci *o, u16 class_id,
 
 /* -> the ONU's first ANI-G instance in its uploaded MIB, -1 when it reported none. */
 int gpon_olt_omci_anig(const struct gpon_olt_omci *o);
+
+/* Downloads @image (@len bytes, kept by the shell while fwdl.image is set) to the online ONU's spare software image,
+ * activates it and commits it once the ONU is back on it; fwdl tells how far. -> 0, -ENOTCONN (not online), -EBUSY (one
+ * running), -EINVAL (empty). Which image is spare is read from the ONU first: none, and fwdl fails with "no-spare-image" */
+int gpon_olt_omci_download(struct gpon_olt_omci *o, const u8 *image, u32 len);
+/* A shell that gives a rebooted ONU a new engine hands it @from, before gpon_olt_omci_start(): the commit is still owed. */
+void gpon_olt_omci_download_inherit(struct gpon_olt_omci *o, const struct gpon_olt_fwdl *from);
+/* An activated ONU that never came back fails; a shell with no engine for it calls this. */
+void gpon_olt_fwdl_expire(struct gpon_olt_fwdl *d, u32 now_ms);
+const char *gpon_olt_fwdl_name(unsigned int state);
 
 /* Set band @band's WiFi in the profile; an online ONU gets it at its next tick. */
 void gpon_olt_omci_wifi(struct gpon_olt_omci *o, unsigned int band, const struct gpon_olt_wifi *w);

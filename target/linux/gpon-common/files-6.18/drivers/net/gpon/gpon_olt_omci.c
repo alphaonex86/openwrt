@@ -4,6 +4,9 @@
 #include <linux/kernel.h>
 #include <linux/string.h>
 
+#include <linux/crc32.h>
+#include <linux/errno.h>
+
 #include "gpon_omci_core.h"
 #include "gpon_omci_me.h"
 #include "gpon_omci_vlan.h"
@@ -39,6 +42,12 @@ enum { LOCAL_PLAN = 1, LOCAL_GRAPH, LOCAL_ACS_DONE, LOCAL_ONLINE, LOCAL_WIFI_DON
 #define UPLOAD_VALUES	26	/* MIB upload next value octets 14..39 */
 #define AVC_VALUES	30	/* AVC value octets 10..39 */
 #define TPID_C		0x8100
+
+/* the software image download's own (apart from the service's above) */
+#define SUB_FWDL	16	/* a window of sections is out */
+#define SUB_FWDL_BUSY	17	/* the ONU was busy: the window goes again after timeout_ms */
+enum { LOCAL_FWDL_ACTIVATED = 32, LOCAL_FWDL_CHECK, LOCAL_FWDL_DONE, LOCAL_FWDL_PICK };
+#define RC_DEVICE_BUSY	0x06	/* G.988 11.2.10 */
 
 static u16 be16(const u8 *p)
 {
@@ -234,6 +243,14 @@ int gpon_olt_omci_anig(const struct gpon_olt_omci *o)
 
 /* ---- failures ----------------------------------------------------------- */
 
+static void fwdl_fail(struct gpon_olt_omci *o, const struct gpon_olt_fail *f)
+{
+	o->fwdl.state = GPON_OLT_FWDL_FAIL;
+	o->fwdl.fail = *f;
+	o->fwdl.image = NULL;
+	o->cur = o->nsteps;
+}
+
 static void next_step(struct gpon_olt_omci *o)
 {
 	o->cur++;
@@ -269,6 +286,13 @@ static void fault(struct gpon_olt_omci *o, u8 why, u8 attr, u32 want, u32 got)
 	if (s->mt == OMCI_MT_REBOOT) {	/* refused or unanswered: the ONU stays in service */
 		o->reboot = GPON_OLT_CHECK_FAIL;
 		o->cur = o->nsteps;
+		return;
+	}
+	if (s->class_id == OMCI_ME_SW_IMAGE) {	/* the download fails, the service stays */
+		if (s->mt == OMCI_MT_ACTIVATE_SW && why != GPON_OLT_WHY_RESULT)
+			o->cur = o->nsteps;	/* it may have restarted before its answer: the image it comes back on tells */
+		else
+			fwdl_fail(o, &f);
 		return;
 	}
 	if (s->flags & F_WIFI) {
@@ -1575,6 +1599,269 @@ static void on_upload(struct gpon_olt_omci *o, const u8 *pdu, u32 now)
 	next_step(o);
 }
 
+/* ---- the ONU software image download ------------------------------------- */
+
+static void put_be32(u8 *p, u32 v)
+{
+	omci_put_be16(p, (u16)(v >> 16));
+	omci_put_be16(p + 2, (u16)v);
+}
+
+int gpon_olt_omci_download(struct gpon_olt_omci *o, const u8 *image, u32 len)
+{
+	struct gpon_olt_fwdl *d = &o->fwdl;
+
+	if (!image || !len)
+		return -EINVAL;
+	if (!o->online)
+		return -ENOTCONN;
+	if (d->state == GPON_OLT_FWDL_DUE || d->state == GPON_OLT_FWDL_SENDING || d->state == GPON_OLT_FWDL_ACTIVATED)
+		return -EBUSY;
+	memset(d, 0, sizeof(*d));
+	d->image = image;
+	d->len = len;
+	d->state = GPON_OLT_FWDL_DUE;
+	return 0;
+}
+
+void gpon_olt_omci_download_inherit(struct gpon_olt_omci *o, const struct gpon_olt_fwdl *from)
+{
+	o->fwdl = *from;
+	o->fwdl.image = NULL;
+	o->fwdl.starts = o->starts;	/* its next start is the ONU's return */
+}
+
+const char *gpon_olt_fwdl_name(unsigned int state)
+{
+	static const char *const names[] = { "none", "due", "sending", "activated", "done", "failed" };
+
+	return state < ARRAY_SIZE(names) ? names[state] : "?";
+}
+
+/* the link fell with sections still to send: the ONU drops a partial image */
+static void fwdl_abort(struct gpon_olt_omci *o)
+{
+	struct gpon_olt_fail f = {
+		.why = GPON_OLT_WHY_TIMEOUT, .mt = OMCI_MT_DOWNLOAD_SEC, .class_id = OMCI_ME_SW_IMAGE,
+		.inst = o->fwdl.inst, .want = o->fwdl.len, .got = 0,
+	};
+
+	if (o->fwdl.state == GPON_OLT_FWDL_DUE || o->fwdl.state == GPON_OLT_FWDL_SENDING)
+		fwdl_fail(o, &f);
+}
+
+void gpon_olt_fwdl_expire(struct gpon_olt_fwdl *d, u32 now_ms)
+{
+	struct gpon_olt_fail f = {
+		.why = GPON_OLT_WHY_TIMEOUT, .mt = OMCI_MT_ACTIVATE_SW, .class_id = OMCI_ME_SW_IMAGE, .inst = d->inst,
+		.want = GPON_OLT_FWDL_BOOT_MS,
+	};
+
+	if (d->state != GPON_OLT_FWDL_ACTIVATED || !reached(now_ms, d->deadline))
+		return;
+	d->state = GPON_OLT_FWDL_FAIL;
+	d->fail = f;
+}
+
+/* Start (window, size, one instance), End (filled once every section is acknowledged), Activate */
+static void plan_download(struct gpon_olt_omci *o)
+{
+	struct gpon_olt_fwdl *d = &o->fwdl;
+	struct gpon_olt_step *s;
+
+	s = add(o, GPON_OLT_PH_ONLINE, OMCI_MT_START_SW_DL, OMCI_ME_SW_IMAGE, d->inst, 0);
+	s->body[0] = GPON_OLT_FWDL_WINDOW - 1;
+	put_be32(s->body + 1, d->len);
+	s->body[5] = 1;
+	omci_put_be16(s->body + 6, d->inst);
+	s->blen = 8;
+	add(o, GPON_OLT_PH_ONLINE, OMCI_MT_END_SW_DL, OMCI_ME_SW_IMAGE, d->inst, 0);
+	local(o, GPON_OLT_PH_ONLINE, LOCAL_FWDL_ACTIVATED, 0);	/* once sent, a restart is the new image's */
+	add(o, GPON_OLT_PH_ONLINE, OMCI_MT_ACTIVATE_SW, OMCI_ME_SW_IMAGE, d->inst, 0)->blen = 1;	/* unconditionally */
+}
+
+/* which image is spare is asked now: the MIB copy is older than our own Commit */
+static void plan_pick(struct gpon_olt_omci *o)
+{
+	u16 inst;
+
+	for (inst = 0; inst < 2; inst++)
+		get(o, GPON_OLT_PH_ONLINE, OMCI_ME_SW_IMAGE, inst, OMCI_ATTR_BIT(2) | OMCI_ATTR_BIT(3), 0);
+	local(o, GPON_OLT_PH_ONLINE, LOCAL_FWDL_PICK, 0);
+}
+
+/* the committed image is the ONU's way back: only one neither committed nor active is written, as stock does */
+static void fwdl_pick(struct gpon_olt_omci *o)
+{
+	static const struct gpon_olt_fail none = {
+		.why = GPON_OLT_WHY_NO_SPARE, .mt = OMCI_MT_GET, .class_id = OMCI_ME_SW_IMAGE,
+	};
+	u32 committed, active;
+	u16 inst;
+
+	for (inst = 0; inst < 2; inst++)
+		if (mib_u32(o, OMCI_ME_SW_IMAGE, inst, 2, &committed) && !committed &&
+		    mib_u32(o, OMCI_ME_SW_IMAGE, inst, 3, &active) && !active) {
+			o->fwdl.inst = inst;
+			plan_download(o);
+			return;
+		}
+	fwdl_fail(o, &none);
+}
+
+/* the ONU is back: the written image must be the active one, then it is committed */
+static void plan_commit(struct gpon_olt_omci *o)
+{
+	get(o, GPON_OLT_PH_ONLINE, OMCI_ME_SW_IMAGE, o->fwdl.inst, OMCI_ATTR_BIT(3), F_OPTIONAL);
+	local(o, GPON_OLT_PH_ONLINE, LOCAL_FWDL_CHECK, 0);
+	add(o, GPON_OLT_PH_ONLINE, OMCI_MT_COMMIT_SW, OMCI_ME_SW_IMAGE, o->fwdl.inst, 0);
+	local(o, GPON_OLT_PH_ONLINE, LOCAL_FWDL_DONE, 0);
+}
+
+/* the idle engine's download work -> true when it planned steps */
+static bool fwdl_plan(struct gpon_olt_omci *o, u32 now)
+{
+	struct gpon_olt_fwdl *d = &o->fwdl;
+
+	if (d->state == GPON_OLT_FWDL_ACTIVATED && (!o->online || o->starts == d->starts)) {
+		gpon_olt_fwdl_expire(d, now);
+		return false;
+	}
+	if (!o->online || (d->state != GPON_OLT_FWDL_DUE && d->state != GPON_OLT_FWDL_ACTIVATED))
+		return false;
+	o->nsteps = 0;
+	o->cur = 0;
+	if (d->state == GPON_OLT_FWDL_DUE)
+		plan_pick(o);
+	else
+		plan_commit(o);
+	return true;
+}
+
+/* o->req under a fresh TCI, @ar: an answer asked */
+static void retag(struct gpon_olt_omci *o, bool ar)
+{
+	omci_put_be16(o->req, o->next_tci);
+	o->next_tci = o->next_tci >= 0x7fff ? 1 : o->next_tci + 1;
+	o->req[2] = (u8)((o->req[2] & ~0x40) | (ar ? 0x40 : 0));
+	omci_finalize(o->req);
+}
+
+/* One window from fwdl.sent, only its last section answered. One the wire lost, or the shell refused, is told by that
+ * answer: the window goes again. */
+static void send_window(struct gpon_olt_omci *o, u32 now)
+{
+	struct gpon_olt_fwdl *d = &o->fwdl;
+	u8 body[1 + GPON_OLT_FWDL_SECTION];
+	u32 off;
+
+	d->win_len = min_t(u32, d->len - d->sent, (u32)d->window * GPON_OLT_FWDL_SECTION);
+	for (off = 0; off < d->win_len; off += GPON_OLT_FWDL_SECTION) {
+		memset(body, 0, sizeof(body));
+		body[0] = (u8)(off / GPON_OLT_FWDL_SECTION);
+		memcpy(body + 1, d->image + d->sent + off, min_t(u32, d->win_len - off, GPON_OLT_FWDL_SECTION));
+		if (off + GPON_OLT_FWDL_SECTION >= d->win_len) {
+			request(o, OMCI_MT_DOWNLOAD_SEC, OMCI_ME_SW_IMAGE, d->inst, body, sizeof(body), now);
+			return;
+		}
+		/* o->req is the Start or the section before: the same ME */
+		o->req[2] = OMCI_MT_DOWNLOAD_SEC;
+		memcpy(o->req + 8, body, sizeof(body));
+		retag(o, false);
+		o->tx++;
+		o->ops->omci_tx(o->sh, o->onu_id, o->req, GPON_OLT_OMCI_LEN);
+	}
+}
+
+/* Busy (the ONU erases or writes its flash): the timeout asks again, a new request. -> true while it may still wait */
+static bool fwdl_busy(struct gpon_olt_omci *o, const u8 *pdu, u32 now)
+{
+	if (pdu[8] != RC_DEVICE_BUSY || o->fwdl.busy >= GPON_OLT_FWDL_BUSY_MAX)
+		return false;
+	o->fwdl.busy++;
+	retag(o, true);
+	o->tries = 0;
+	o->sent_ms = now;
+	o->pending = true;
+	return true;
+}
+
+/* Start, End, Activate or Commit answered -> true when it was accepted: the next step has its own busy limit */
+static bool fwdl_accepted(struct gpon_olt_omci *o, const u8 *pdu, u32 now)
+{
+	if (fwdl_busy(o, pdu, now))
+		return false;
+	if (pdu[8] != OMCI_RC_OK) {	/* refused: the download fails, named */
+		fault(o, GPON_OLT_WHY_RESULT, 0, OMCI_RC_OK, pdu[8]);
+		return false;
+	}
+	o->fwdl.busy = 0;
+	return true;
+}
+
+static void on_download_start(struct gpon_olt_omci *o, const u8 *pdu, u32 now)
+{
+	struct gpon_olt_fwdl *d = &o->fwdl;
+
+	if (!fwdl_accepted(o, pdu, now))
+		return;
+	d->window = (u8)min_t(unsigned int, pdu[9] + 1u, GPON_OLT_FWDL_WINDOW);
+	d->state = GPON_OLT_FWDL_SENDING;
+	d->sent = 0;
+	d->crc = ~0u;
+	d->win_tries = 0;
+	o->sub = SUB_FWDL;
+	send_window(o, now);
+}
+
+static void on_window(struct gpon_olt_omci *o, const u8 *pdu, u32 now)
+{
+	struct gpon_olt_fwdl *d = &o->fwdl;
+	struct gpon_olt_step *end = &o->step[o->cur + 1];
+
+	if (fwdl_busy(o, pdu, now)) {
+		o->sub = SUB_FWDL_BUSY;
+		return;
+	}
+	if (pdu[8] != OMCI_RC_OK) {	/* a section missed */
+		if (d->win_tries++ < o->prof.retries) {
+			o->retries++;
+			send_window(o, now);
+			return;
+		}
+		fault(o, GPON_OLT_WHY_RESULT, 0, OMCI_RC_OK, pdu[8]);
+		return;
+	}
+	d->crc = crc32_be(d->crc, d->image + d->sent, d->win_len);
+	d->sent += d->win_len;
+	d->busy = 0;
+	d->win_tries = 0;
+	if (d->sent < d->len) {
+		send_window(o, now);
+		return;
+	}
+	put_be32(end->body, ~d->crc);
+	put_be32(end->body + 4, d->len);
+	end->body[8] = 1;
+	omci_put_be16(end->body + 9, d->inst);
+	end->blen = 11;
+	d->image = NULL;
+	next_step(o);
+}
+
+static void fwdl_check_active(struct gpon_olt_omci *o)
+{
+	u8 len;
+	const u8 *active = gpon_olt_mib_get(o, OMCI_ME_SW_IMAGE, o->fwdl.inst, 3, &len);
+	struct gpon_olt_fail f = {
+		.why = GPON_OLT_WHY_READBACK, .attr = 3, .class_id = OMCI_ME_SW_IMAGE, .inst = o->fwdl.inst, .want = 1,
+		.got = active && len ? active[0] : 0xff,
+	};
+
+	if (f.got != 1)	/* it fell back to its old image */
+		fwdl_fail(o, &f);
+}
+
 static void alarm_store(struct gpon_olt_omci *o, u16 class_id, u16 inst,
 			const u8 *bitmap)
 {
@@ -1643,6 +1930,9 @@ static void on_answer(struct gpon_olt_omci *o, const u8 *pdu, u32 now)
 	const struct gpon_olt_step *s = &o->step[o->cur];
 
 	switch (o->sub) {
+	case SUB_FWDL:
+		on_window(o, pdu, now);
+		return;
 	case SUB_UPLOAD:
 		on_upload(o, pdu, now);
 		return;
@@ -1663,6 +1953,15 @@ static void on_answer(struct gpon_olt_omci *o, const u8 *pdu, u32 now)
 		return;
 	case OMCI_MT_GET:
 		on_get(o, pdu, now);
+		return;
+	case OMCI_MT_START_SW_DL:
+		on_download_start(o, pdu, now);
+		return;
+	case OMCI_MT_END_SW_DL:
+	case OMCI_MT_ACTIVATE_SW:
+	case OMCI_MT_COMMIT_SW:
+		if (fwdl_accepted(o, pdu, now))
+			next_step(o);
 		return;
 	}
 	if (o->hgu.sending && (pdu[8] == OMCI_RC_OK || hgu_accepts(o, s, pdu[8])))
@@ -1733,6 +2032,24 @@ static void run_local(struct gpon_olt_omci *o, const struct gpon_olt_step *s,
 		break;
 	case LOCAL_GRAPH:
 		check_graph(o);
+		break;
+	case LOCAL_FWDL_ACTIVATED:
+		o->fwdl.state = GPON_OLT_FWDL_ACTIVATED;
+		o->fwdl.starts = o->starts;
+		o->fwdl.deadline = now + GPON_OLT_FWDL_BOOT_MS;
+		break;
+	case LOCAL_FWDL_PICK:
+		fwdl_pick(o);
+		if (o->fwdl.state == GPON_OLT_FWDL_FAIL)
+			return;
+		break;
+	case LOCAL_FWDL_CHECK:
+		fwdl_check_active(o);
+		if (o->fwdl.state == GPON_OLT_FWDL_FAIL)
+			return;
+		break;
+	case LOCAL_FWDL_DONE:
+		o->fwdl.state = GPON_OLT_FWDL_DONE;
 		break;
 	case LOCAL_ACS_DONE:
 		o->acs = GPON_OLT_CHECK_PASS;
@@ -1835,6 +2152,7 @@ void gpon_olt_omci_start(struct gpon_olt_omci *o, u32 now_ms)
 		o->reboot = GPON_OLT_CHECK_FAIL;
 	}
 	o->alarm_resync = false;
+	fwdl_abort(o);
 	add(o, GPON_OLT_PH_RESET, OMCI_MT_MIB_RESET, OMCI_ME_ONU_DATA, 0, 0);
 	get(o, GPON_OLT_PH_IDENTITY, OMCI_ME_ONU_G, 0,
 	    OMCI_ATTR_BIT(1) | OMCI_ATTR_BIT(3), 0);
@@ -1857,6 +2175,7 @@ void gpon_olt_omci_stop(struct gpon_olt_omci *o)
 	o->cur = 0;
 	o->online = false;
 	o->phase = GPON_OLT_PH_IDLE;
+	fwdl_abort(o);
 }
 
 void gpon_olt_omci_rx(struct gpon_olt_omci *o, const u8 *pdu,
@@ -1905,6 +2224,15 @@ void gpon_olt_omci_tick(struct gpon_olt_omci *o, u32 now_ms)
 		if (o->tries < o->prof.retries) {
 			o->tries++;
 			o->retries++;
+			if (o->sub == SUB_FWDL_BUSY) {
+				o->sub = SUB_FWDL;
+				send_window(o, now_ms);
+				return;
+			}
+			if (o->step[o->cur].mt == OMCI_MT_END_SW_DL && o->fwdl.busy < GPON_OLT_FWDL_BUSY_MAX) {
+				o->fwdl.busy++;	/* silent while it checks the whole image: the same limit as busy */
+				o->tries = 0;
+			}
 			transmit(o, now_ms);
 			return;
 		}
@@ -1947,6 +2275,8 @@ void gpon_olt_omci_tick(struct gpon_olt_omci *o, u32 now_ms)
 			get(o, GPON_OLT_PH_ONLINE, OMCI_ME_ANI_G, (u16)anig,
 			    OMCI_ATTR_BIT(10) | OMCI_ATTR_BIT(14), F_OPTIONAL);
 		plan_wan_status(o);
+	} else if (!o->pending && o->cur >= o->nsteps && fwdl_plan(o, now_ms)) {
+		;	/* the download's next steps */
 	}
 	advance(o, now_ms);
 }
@@ -1981,7 +2311,7 @@ const char *gpon_olt_why_name(unsigned int why)
 	static const char *const names[] = {
 		"none", "timeout", "result", "echo", "readback", "mask", "mds",
 		"serial", "loid", "upload-size", "mib-full", "no-tcont",
-		"no-uni", "graph", "table", "plan", "no-tr069", "no-wifi",
+		"no-uni", "graph", "table", "plan", "no-tr069", "no-wifi", "no-spare-image",
 	};
 
 	return why < ARRAY_SIZE(names) ? names[why] : "?";

@@ -16,7 +16,8 @@
 						"mac_table",
 						"switch",
 						"uplink_optics",
-						"acl"
+						"acl",
+						"onu_upgrade_status"
 				]
 			},
 			"uci": [ "olt" ]
@@ -41,9 +42,12 @@
 						"switch_set",
 						"switch_delete",
 						"mac_flush",
-						"acl_set"
+						"acl_set",
+						"onu_upgrade"
 				]
 			},
+			"cgi-io": [ "upload" ],
+			"file": { "/tmp/olt_onu_image": [ "write" ] },
 			"uci": [ "olt" ]
 		}
 	}

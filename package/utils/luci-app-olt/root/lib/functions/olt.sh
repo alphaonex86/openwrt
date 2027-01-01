@@ -12,6 +12,8 @@ OLT_BASELINE_RUN=${OLT_BASELINE_RUN:-/var/run/olt/rx_baseline}
 OLT_WIFI_KEYS=${OLT_WIFI_KEYS:-/etc/olt/wifi_keys}	# "<sn> <band> <key>", root only: a key is never read back
 OLT_HGU=${OLT_HGU:-/etc/olt/hgu}	# "<sn> <item> <key>=<value>...": the routing ONUs' settings, root only, passwords in it
 OLT_HGU_NODE=${OLT_HGU_NODE:-/proc/gpon_olt_hgu}	# where they go on an OLT whose PON is a node
+OLT_UPGRADE=${OLT_UPGRADE:-/proc/gpon_olt_upgrade}	# every PON MAC's ONU image downloads (gpon_olt_upgrade.h)
+OLT_ONU_IMAGE=${OLT_ONU_IMAGE:-/tmp/olt_onu_image}	# where an ONU image is uploaded, in RAM (its rpcd ACL)
 OLT_PORT_KEYS="max_distance_km auth vlan laser fec_ds onu_isolation uplink_vlan line_profile service_profile mac_ageing mac_learn_limit"
 OLT_TC_STATE=${OLT_TC_STATE:-/var/run/olt/tc}	# "<dev> <ingress|egress> <pref>": the tc filters olt_l2_apply owns
 OLT_FDB_STATE=${OLT_FDB_STATE:-/var/run/olt/fdb}	# "<mac> <dev> <vlan>": the static FDB entries olt_l2_apply owns
@@ -439,6 +441,29 @@ olt_onu_cmd() {
 		esac
 		return 1
 	}
+}
+
+# olt_onu_upgrade <sn> <file>: starts the image's OMCI download to the online ONU, which then activates and commits it.
+# <file> is an upload ($OLT_ONU_IMAGE*), always removed: the PON MAC driver keeps its own copy. Refused: non-zero, why on stderr
+olt_onu_upgrade() {
+	local err=
+	case "${2#"$OLT_ONU_IMAGE"}" in "$2"|*/*) echo "file: only an upload $OLT_ONU_IMAGE*" >&2; return 1 ;; esac
+	[ -f "$2" ] && [ ! -L "$2" ] || { echo "$2: no such upload" >&2; return 1; }
+	case "$1" in ''|*[!A-Za-z0-9]*) err="sn: letters and digits only" ;; esac
+	if [ -n "$err" ]; then
+		:
+	elif [ ! -e "$OLT_UPGRADE" ]; then
+		err="no PON MAC here can upgrade an ONU"
+	elif ! grep -q "^sn $1 " "$OLT_UPGRADE"; then
+		err="the PON MAC never heard this serial"
+	elif ! grep -q "^sn $1 online 1 " "$OLT_UPGRADE"; then
+		err="the ONU is not online"
+	else
+		err=$(echo "$1 $2" 2>&1 >"$OLT_UPGRADE") && err= || err="refused by the PON MAC: ${err##*: }"
+		case "$err" in *busy) err="$err (one image at a time)" ;; esac
+	fi
+	rm -f "$2" || err="${err:+$err; }$2 not removed"
+	[ -z "$err" ] || { echo "upgrade $1: $err" >&2; return 1; }
 }
 
 # olt_onu_delete <sn>: withdraws the serial's authorization (a disabled one enabled first); it falls back to the

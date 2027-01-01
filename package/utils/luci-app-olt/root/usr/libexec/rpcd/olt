@@ -427,7 +427,29 @@ acl_read() {
 	json_close_object
 }
 
-# switch_call <method>: the switch methods; they need no PON port, so they run before the PON table check
+# upgrade_read: every ONU's image download: state none|due|sending|activated|done|failed, progress in %; a failed one with
+# the step it stopped at, why, and the ONU's OMCI result code
+upgrade_read() {
+	local w sn w2 online w3 state w4 sent w5 len w6 step w7 why w8 result
+	[ -r "$OLT_UPGRADE" ] || { json_add_string error "no PON MAC here can upgrade an ONU: $OLT_UPGRADE is missing"; return; }
+	json_add_array onus
+	while read -r w sn w2 online w3 state w4 sent w5 len w6 step w7 why w8 result; do
+		json_add_object
+		json_add_string sn "$sn"
+		json_add_boolean online "$online"
+		json_add_string state "$state"
+		[ "$len" -gt 0 ] && json_add_int progress $((sent * 100 / len))
+		if [ "$state" = failed ]; then
+			json_add_string step "$step"
+			json_add_string why "$why"
+			json_add_int result "$result"
+		fi
+		json_close_object
+	done < "$OLT_UPGRADE"
+	json_close_array
+}
+
+# switch_call <method>: the switch, ACL and ONU upgrade methods; they need no PON port, so they run before the PON table check
 switch_call() {
 	local type name err dev vlan temp vcc bias tx rx key v
 	case "$1" in
@@ -493,6 +515,18 @@ EOF
 		commit_applied olt_acl_apply "$err"
 		json_dump
 		;;
+	onu_upgrade)
+		json_get_var sn sn
+		json_get_var file file
+		json_init
+		if err=$(olt_onu_upgrade "$sn" "$file" 2>&1); then json_add_boolean ok 1; else json_add_string error "$err"; fi
+		json_dump
+		;;
+	onu_upgrade_status)
+		json_init
+		upgrade_read
+		json_dump
+		;;
 	esac
 }
 
@@ -513,13 +547,14 @@ list)
 		'"service_port_delete": { "id": 1 }, "mac_table": { "port": "" },' \
 		'"mac_set": { "mac": "", "action": "", "dev": "", "vlan": 0 }, "mac_delete": { "mac": "" },' \
 		'"switch": {}, "switch_set": { "type": "", "name": "", "values": {} }, "switch_delete": { "type": "", "name": "" },' \
-		'"mac_flush": { "dev": "", "vlan": 0 }, "uplink_optics": {}, "acl": {}, "acl_set": { "service": "", "allow": [] } }'
+		'"mac_flush": { "dev": "", "vlan": 0 }, "uplink_optics": {}, "acl": {}, "acl_set": { "service": "", "allow": [] },' \
+		'"onu_upgrade": { "sn": "", "file": "" }, "onu_upgrade_status": {} }'
 	;;
 call)
 	read -r input
 	json_load "$input"
 	olt_oplog_call olt "$2" "$input"
-	case "$2" in switch|switch_set|switch_delete|mac_flush|uplink_optics|acl|acl_set)
+	case "$2" in switch|switch_set|switch_delete|mac_flush|uplink_optics|acl|acl_set|onu_upgrade|onu_upgrade_status)
 		olt_use_port pon1 2>/dev/null || OLT_TABLE=/dev/null
 		switch_call "$2"
 		exit 0

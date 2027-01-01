@@ -56,6 +56,7 @@ struct pvo {
 	struct timer_list tick;
 	struct sk_buff_head out;	/* wire frames built under the lock, sent after it */
 	struct gpon_olt_port port;
+	struct gpon_olt_upgrade upgrade;
 	struct gpon_olt_omci *eng;
 	struct { u8 mac[ETH_ALEN]; u8 slot; bool used; u32 seen_ms; } mac[PVO_MACS];
 	u32 lit_ms[GPON_OLT_PON_ONUS];	/* per slot, when its light was last seen; 0 = never (LOSi unarmed) */
@@ -431,6 +432,30 @@ static int pvo_open(struct inode *inode, struct file *f)
 	return single_open(f, pvo_show, NULL);
 }
 
+static int pvo_upgrade_start(void *sh, const u8 sn[8], const u8 *image, u32 len)
+{
+	int rc;
+
+	(void)sh;
+	spin_lock_bh(&pvo->lock);
+	rc = gpon_olt_port_download(&pvo->port, sn, image, len);
+	spin_unlock_bh(&pvo->lock);
+	return rc;
+}
+
+static int pvo_upgrade_onu(void *sh, unsigned int slot, struct gpon_olt_upgrade_onu *onu)
+{
+	int got;
+
+	(void)sh;
+	spin_lock_bh(&pvo->lock);
+	got = gpon_olt_port_download_onu(&pvo->port, slot, onu);
+	spin_unlock_bh(&pvo->lock);
+	return got;
+}
+
+static const struct gpon_olt_upgrade_ops pvo_upgrade_ops = { .start = pvo_upgrade_start, .onu = pvo_upgrade_onu };
+
 static const struct proc_ops pvo_proc_ops = {
 	.proc_open = pvo_open, .proc_read = seq_read, .proc_lseek = seq_lseek, .proc_release = single_release,
 	.proc_write = pvo_write,
@@ -518,6 +543,7 @@ static int __init ponvirt_olt_init(void)
 	}
 	timer_setup(&pvo->tick, pvo_tick, 0);
 	mod_timer(&pvo->tick, jiffies + msecs_to_jiffies(PVO_TICK_MS));
+	gpon_olt_upgrade_add(&pvo->upgrade, &pvo_upgrade_ops, NULL);	/* it says why it failed: the port runs without */
 	pr_info("ponvirt_olt: OLT PON port on %s, %u ONUs, service VLAN %u, data path pon0\n", wire, onus, vlan);
 	return 0;
 

@@ -30,6 +30,8 @@
 #include "gpon_olt_omci.h"
 #include "gpon_olt_pon.h"
 
+#include "gpon_olt_upgrade.h"
+
 #define TICK_MS	100
 #define SERVICE_MAX_KBPS	1024000	/* the stock default line profile's DBA maximum */
 #define I2C_WAIT_MS	20000	/* past the two requests of a read, each given up by the link after 9 s */
@@ -44,6 +46,11 @@ static struct {
 	struct net_device *pon;		/* pon0, once registered: never unregistered */
 	struct gpon_olt_node link;
 	atomic64_t tx_fail;
+	struct gpon_olt_upgrade upgrade;
+	struct {	/* the serial last up at an index and its download, past the engine freed while it reboots */
+		u8 sn[8];
+		struct gpon_olt_fwdl dl;
+	} image[GPON_OLT_NODE_ONUS];
 	const struct gpon_olt_node_step *steps;
 	unsigned int n_steps;
 	bool laser_off;			/* asked by the laser parameter */
@@ -164,6 +171,8 @@ static void node_onu_down(void *sh, u16 index)
 	if (nd.onu[index].eng)
 		gpon_olt_omci_stop(nd.onu[index].eng);
 	pr_info("gpon_olt_node: ONU index %u down\n", index);
+	if (nd.onu[index].eng)
+		nd.image[index].dl = nd.onu[index].eng->fwdl;
 	schedule_work(&nd.eng_work);
 }
 
@@ -173,8 +182,19 @@ static void node_omci_rx(void *sh, u16 index, const u8 *pdu, unsigned int len)
 		gpon_olt_omci_rx(nd.onu[index].eng, pdu, len, now_ms());
 }
 
+static void node_image_up(void *sh, u16 index, const u8 sn[8])
+{
+	if (memcmp(nd.image[index].sn, sn, 8)) {	/* another ONU: nothing of the old one's download */
+		memcpy(nd.image[index].sn, sn, 8);
+		memset(&nd.image[index].dl, 0, sizeof(nd.image[index].dl));
+		if (nd.onu[index].eng)
+			gpon_olt_omci_download_inherit(nd.onu[index].eng, &nd.image[index].dl);
+	}
+	node_onu_up(sh, index, sn);
+}
+
 static const struct gpon_olt_node_ops node_ops = {
-	.admit = node_admit, .onu_up = node_onu_up, .onu_down = node_onu_down, .omci_rx = node_omci_rx,
+	.admit = node_admit, .onu_up = node_image_up, .onu_down = node_onu_down, .omci_rx = node_omci_rx,
 };
 
 /* The PON lamp, as stock's gpondev counts it: lit from the first ONU in service until the last one leaves. */
@@ -222,6 +242,7 @@ static void node_eng_work(struct work_struct *w)
 		if (nd.onu[i].up && !nd.onu[i].eng) {
 			gpon_olt_omci_init(e, &eng_ops, NULL, (u8)i, &prof);
 			nd.onu[i].eng = e;
+			gpon_olt_omci_download_inherit(nd.onu[i].eng, &nd.image[i].dl);
 			e = NULL;
 			node_hgu_load(i, nd.link.sn[i]);
 			gpon_olt_omci_start(nd.onu[i].eng, now_ms());
@@ -490,6 +511,38 @@ static int node_event(struct notifier_block *nb, unsigned long event, void *ptr)
 	return NOTIFY_DONE;
 }
 
+static int node_upgrade_start(void *sh, const u8 sn[8], const u8 *image, u32 len)
+{
+	unsigned int i;
+	int rc = -ENOENT;
+
+	spin_lock_bh(&nd.lock);
+	for (i = 0; i < GPON_OLT_NODE_ONUS && (rc == -ENOENT || rc == -ENOTCONN); i++)
+		if (!memcmp(nd.image[i].sn, sn, 8))
+			rc = nd.onu[i].up && nd.onu[i].eng ? gpon_olt_omci_download(nd.onu[i].eng, image, len) : -ENOTCONN;
+	spin_unlock_bh(&nd.lock);
+	return rc;
+}
+
+static int node_upgrade_onu(void *sh, unsigned int slot, struct gpon_olt_upgrade_onu *onu)
+{
+	const struct gpon_olt_omci *e;
+
+	if (slot >= GPON_OLT_NODE_ONUS)
+		return -1;
+	spin_lock_bh(&nd.lock);
+	e = nd.onu[slot].up ? nd.onu[slot].eng : NULL;
+	if (!e)
+		gpon_olt_fwdl_expire(&nd.image[slot].dl, now_ms());
+	memcpy(onu->sn, nd.image[slot].sn, 8);
+	onu->online = e && e->online;
+	onu->dl = e ? e->fwdl : nd.image[slot].dl;
+	spin_unlock_bh(&nd.lock);
+	return gpon_sn_is_set(onu->sn);
+}
+
+static const struct gpon_olt_upgrade_ops node_upgrade_ops = { .start = node_upgrade_start, .onu = node_upgrade_onu };
+
 static struct notifier_block node_nb = { .notifier_call = node_event };
 
 static const char *const laser_state[] = { "unknown", "on", "off" };
@@ -684,6 +737,7 @@ int gpon_olt_node_net_start(const char *name, const struct gpon_olt_node_step *s
 		pr_warn("gpon_olt_node: no netdev %s yet: the node link waits for it\n", netdev);
 	led_trigger_register_simple("gpon-olt-onu", &onu_lamp);	/* it says so itself when it fails */
 	mod_timer(&nd.tick, jiffies + msecs_to_jiffies(TICK_MS));
+	gpon_olt_upgrade_add(&nd.upgrade, &node_upgrade_ops, NULL);	/* it says why it failed: the link runs without */
 	return 0;
 }
 

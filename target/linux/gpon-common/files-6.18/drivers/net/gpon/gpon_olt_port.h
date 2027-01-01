@@ -14,6 +14,7 @@
 #include <linux/types.h>
 
 #include "gpon_olt_omci.h"
+#include "gpon_olt_upgrade.h"
 #include "gpon_olt_ploam.h"
 
 #define GPON_OLT_GRANT_MS	100
@@ -107,6 +108,10 @@ int gpon_olt_port_gem_show(const struct gpon_olt_port *port, unsigned int slot, 
 /* -> the GEM port @slot's downstream Ethernet frame @eth (@len bytes) goes on: the GEM of its 802.1Q VID and PCP, else
  * the service's */
 u16 gpon_olt_port_ds_gem(const struct gpon_olt_port *port, unsigned int slot, const u8 *eth, unsigned int len);
+
+/* gpon_olt_upgrade_ops on one port: a software image to @sn's ONU, and @slot's ONU for its state (-1 past the last) */
+int gpon_olt_port_download(struct gpon_olt_port *port, const u8 sn[8], const u8 *image, u32 len);
+int gpon_olt_port_download_onu(const struct gpon_olt_port *port, unsigned int slot, struct gpon_olt_upgrade_onu *onu);
 
 static inline u16 gpon_olt_port_gem(const struct gpon_olt_port *port, unsigned int slot)
 {

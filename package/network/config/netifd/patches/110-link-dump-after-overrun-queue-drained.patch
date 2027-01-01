@@ -1,0 +1,40 @@
+--- a/system-linux.c
++++ b/system-linux.c
+@@ -173,6 +173,26 @@
+ 	{ARPHRD_NONE, "none"}
+ };
+ 
++/* After an overrun the kernel drops every further event without a new error until the queue is empty. */
++static bool
++drain_nl_events(struct event_socket *ev)
++{
++	char c;
++	int ret;
++
++	while (true) {
++		if (recv(ev->uloop.fd, &c, sizeof(c), MSG_PEEK | MSG_DONTWAIT) >= 0) {
++			ret = nl_recvmsgs_default(ev->sock);
++			if (ret < 0 && ret != -NLE_NOMEM)
++				return false;
++		} else if (errno == EAGAIN) {
++			return true;
++		} else if (errno != ENOBUFS && errno != EINTR) {
++			return false;
++		}
++	}
++}
++
+ static void
+ handler_nl_event(struct uloop_fd *u, unsigned int events)
+ {
+@@ -190,6 +210,10 @@
+ 		if (nl_socket_set_buffer_size(ev->sock, ev->bufsize, 0))
+ 			goto abort;
+ 
++		/* A dump requested earlier misses the events dropped after it */
++		if (!drain_nl_events(ev))
++			goto abort;
++
+ 		/* Request full dump since some info got dropped */
+ 		struct rtgenmsg msg = { .rtgen_family = AF_UNSPEC };
+ 		nl_send_simple(ev->sock, RTM_GETLINK, NLM_F_DUMP, &msg, sizeof(msg));

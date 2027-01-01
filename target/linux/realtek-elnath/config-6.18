@@ -786,8 +786,7 @@ CONFIG_BOOTPARAM_HARDLOCKUP_PANIC=y
 # ** lives in rtl9607f_x400axf.dts beside the DMA carveouts it must avoid.
 # ** Records are DRAM: they survive a panic or a watchdog bite, never a power
 # ** cut.  Compression is off on purpose -- an unreadable record is worse than
-# ** a short one.  Probe with:
-# **     python3 ONU-test-case/crash_trace.py --board=RTL9607F/HSGQ/X400AXF --probe
+# ** a short one.  The maintainer's crash_trace.py --probe checks it in place.
 CONFIG_PSTORE=y
 CONFIG_PSTORE_RAM=y
 CONFIG_PSTORE_CONSOLE=y

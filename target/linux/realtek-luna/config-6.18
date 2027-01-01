@@ -2643,9 +2643,8 @@ CONFIG_RTL9602C_FLOWOFFLOAD=y
 # **       CONFIG_KERNEL_DETECT_HUNG_TASK=y
 # **       CONFIG_KERNEL_SOFTLOCKUP_DETECTOR=y
 # **   Measured 2026-08-20: this target asked for both and the BUILT kernel had
-# **   neither.  Verify with, and never by reading this file:
-# **       python3 ONU-test-case/kconfig_effective_guard.py --board=<S>/<B>/<M>
-# **       python3 ONU-test-case/crash_trace.py --board=<S>/<B>/<M> --probe
+# **   neither.  Verify on the built kernel, never by reading this file (the
+# **   maintainer's kconfig_effective_guard.py and crash_trace.py --probe).
 # **
 # ** ★ PSTORE IS *NOT* TWO-PLACE.  Config-kernel.in carries no PSTORE or RAMOOPS
 # **   symbol at all, so these lines take effect straight from here.  The

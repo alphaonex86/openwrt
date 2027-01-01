@@ -4481,9 +4481,7 @@ static const u32 rtw8852c_rfe53_efem_rf[][2] = {
  * "unknown cfg type: 4" (phy.c has no case-4 body). Do not fold the two together.
  *
  * ★ The measurements above are re-runnable, and the FEM words are read back and
- * diffed against the vendor's program by:
- *     python3 ONU-test-case/wifi_agg_probe.py --LABEL="<name>" --fem-regs
- *     python3 ONU-test-case/wifi_agg_probe.py --LABEL="<name>" --cycles=5
+ * diffed against the vendor's program, by the maintainer's wifi_agg_probe.py.
  *
  * ---- the original note on where these values came from ----
  * ★★ THE FEM/PAD-CONTROL WORDS ARE **NOT** FROM THAT CAPTURE ANY MORE (2026-08-14).

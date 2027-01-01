@@ -44,7 +44,7 @@ CONF=""
 for c in "$W"/build_dir/target-*/linux-*/linux-*/scripts/kconfig/conf; do
 	[ -x "$c" ] && CONF=$c && break
 done
-SHIMS=${GPON_FUZZ_SHIMS:-/home/user/Desktop/CatchChallenger/dev/rtl9607c-test/fuzz_shims}
+SHIMS=${GPON_FUZZ_SHIMS:-}	# a directory of x86 stand-ins for the kernel headers; the caller's
 
 echo "=============== 1. Kconfig grammar + the GPON_CORE contract ==============="
 if [ -z "$CONF" ]; then

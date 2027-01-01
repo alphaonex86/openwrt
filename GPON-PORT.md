@@ -61,18 +61,27 @@ Measured, not asserted:
 | chip (one SoC only) | 2 624 | **9.0 %** |
 | **reused across boards (core + family)** | **26 430** | **91.0 %** |
 
-(29 054 lines total, excluding the upstream wireless drivers we did not write. Re-measure any time:)
-
-    python3 ONU-test-case/code_share.py --verbose
+(29 054 lines total, excluding the upstream wireless drivers we did not write.)
 
 A new board should cost a table, not a fork of the logic. 9 % chip-specific code is that rule holding.
 
 ## Building
 
-    python3 dev/build-openwrt.py                                  # every declared board
-    python3 dev/build-openwrt.py --board=RTL9602C/HSGQ/X111W      # one
+This repository is enough: no other tree of ours is needed.
 
-**A green `make` is not the verdict.** The builder compares the SOURCE bytes against the STAGED bytes and
+    ./scripts/feeds update -a && ./scripts/feeds install -a
+    make defconfig_RTL9602C_HSGQ_X111W     # or any board in config/defconfig/: <SOC>_<BRAND>_<MODEL>
+    make                                   # the images: bin/targets/
+
+The OLT (RTL8277C_HSGQ_G01) also needs the host's clang/LLVM 12 or newer with the BPF target in PATH.
+
+Each board's release configuration (its optic driver, accelerators, packages) is seeded from `config/defconfig/`; a
+plain `make defconfig` does not select a board and builds a wrong image. The seeds are generated, never edited by hand.
+
+A comment that names a file under `dev/`, `ONU-test-case/` or
+`build-openwrt.py` speaks of the maintainer's own test bench: it says how a line was proven, no build calls it.
+
+**A green `make` is not the verdict.** The maintainer's builder compares the SOURCE bytes against the STAGED bytes and
 refuses the image if the change is not in it — `make` has exited 0 on an image that did not contain the
 patch more than once here. It also proves declared witnesses (a symbol's shipped default, a compiled-in
 string) are present in the actual kernel binary.
@@ -80,16 +89,6 @@ string) are present in the actual kernel binary.
 Subtargets are named after the **CPU core** they select a toolchain for — `taroko` (RLX/Lexra, carries the
 MDU-erratum workaround) and `interaptiv` (MIPS32 R2) — because a part-number range is not what a toolchain
 is chosen by. The RTL9603CVD is an interAptiv part despite its name; its own boot banner says so.
-
-## Configuring for a board
-
-    make defconfig_RTL9602C_HSGQ_X111W     # or any board in config/defconfig/: <SOC>_<BRAND>_<MODEL>
-    make
-
-Each board's release configuration (its optic driver, accelerators, packages) is seeded from
-`config/defconfig/common.config` + `config/defconfig/<SOC>_<BRAND>_<MODEL>.config`; a plain `make defconfig`
-does not select a board and builds a wrong image. Run `./scripts/feeds update -a && ./scripts/feeds install -a`
-first. The seeds are generated, never edited by hand.
 
 ## How it is tested
 

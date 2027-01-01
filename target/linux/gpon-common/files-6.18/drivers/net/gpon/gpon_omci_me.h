@@ -458,9 +458,8 @@ extern const char *const omci_id_names[OMCI_ID_FIELDS];
  * path built from uci instead -- which works only because this bench's OLT
  * also accepts untagged IPoE.
  * Attribute widths and access below are EXTRACTED from the board's own stock
- * plugins, not read off a spec from memory:
- *   dev/re-tools/venv/bin/python3 dev/OMCI-simulate/me_attr_table.py \
- *       --so <stock rootfs>/lib/omci/mib_<Name>.so                          */
+ * plugins (stock rootfs, lib/omci/mib_<Name>.so), not read off a spec from
+ * memory. */
 #define OMCI_ME_MAC_BRIDGE_SVC	45	/* mib_MacBriServProf */
 #define OMCI_ME_MAC_BRIDGE_PORT	47	/* mib_MacBriPortCfgData */
 #define OMCI_ME_MAC_BRIDGE_FILTER 49	/* mib_MacBridgePortFilterTable -- the

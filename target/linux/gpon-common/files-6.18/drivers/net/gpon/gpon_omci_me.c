@@ -537,11 +537,10 @@ static const struct omci_attr omci_attrs[] = {
 	 * stock plugin, never read off a spec from memory -- stock's per-ME
 	 * shared object registers its attribute table and the `olt` field IS
 	 * this `access` field (read 1 | write 2 | set-by-create 4), which the
-	 * ME 268 rows further down already agree with field for field:
-	 *   dev/re-tools/venv/bin/python3 dev/OMCI-simulate/me_attr_table.py \
-	 *       --so <stock rootfs>/lib/omci/mib_<Name>.so
-	 * The stock attribute NAME is quoted beside each row so a reader can
-	 * re-run that command and check the row against its source.
+	 * ME 268 rows further down already agree with field for field
+	 * (the maintainer's me_attr_table.py on the stock rootfs'
+	 * lib/omci/mib_<Name>.so).  The stock attribute NAME is quoted beside
+	 * each row so a reader can check the row against its source.
 	 *
 	 * ⚠ THE DENSE OFFSETS ARE THE ONLY PLACE THEY ARE SPELLED.  Nothing
 	 *   else in this tree reads these bodies by literal offset -- the

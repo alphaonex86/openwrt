@@ -39,8 +39,7 @@
 		 *
 		 * It survives a panic or a watchdog bite and NOT a power cut: the
 		 * records are DRAM.  Verified in place by
-		 *   python3 ONU-test-case/crash_trace.py --board=... --probe
-		 * which refuses a region falling outside this board's memory map.
+		 * the maintainer's crash_trace.py --probe, which refuses a region falling outside this board's memory map.
 		 */
 		ramoops@bc80000 {
 			compatible = "ramoops";

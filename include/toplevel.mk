@@ -128,7 +128,7 @@ defconfig_%: scripts/config/conf prepare-tmpinfo FORCE
 	@if [ "$*" = common ] || [ ! -f config/defconfig/$*.config ]; then \
 		echo "no board seed config/defconfig/$*.config; boards:" $(patsubst config/defconfig/%.config,%,$(filter-out %/common.config,$(wildcard config/defconfig/*.config))) >&2; false; fi
 	rm -f .config
-	cat config/defconfig/common.config config/defconfig/$*.config > .config
+	cat $$(grep -qx '# without common.config' config/defconfig/$*.config || echo config/defconfig/common.config) config/defconfig/$*.config > .config
 	$< $(KCONF_FLAGS) --defconfig=.config Config.in
 
 confdefault-y=allyes

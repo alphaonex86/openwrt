@@ -1,14 +1,15 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* TIER: CORE */
 /* eth_flower_l2.h -- bridged MAC pairs offloaded from tc flower (OpenWrt bridger) to a socket accelerator: a rule
- * matching one exact unicast MAC pair (its indev, if any, this socket) with one redirect to another socket becomes one
- * hardware entry per ethertype the hardware keys, kept under the rule's cookie. A netdev stacked on a socket counts as
+ * matching one exact unicast MAC pair, untagged or in one 802.1Q VLAN (its indev, if any, this socket), with one
+ * redirect to another socket becomes one hardware entry per ethertype the hardware keys, kept under the rule's cookie. A netdev stacked on a socket counts as
  * that socket (eth_l2_port_of). A hit since the last stats call counts one packet (a lower bound: no per-flow counter
  * is assumed) and refreshes lastused, so bridger deletes an idle flow. Rule changes only: nothing here runs per
  * packet. */
 #ifndef _ETH_FLOWER_L2_H
 #define _ETH_FLOWER_L2_H
 
+#include <linux/if_vlan.h>
 #include <linux/jiffies.h>
 #include <linux/list.h>
 #include <linux/mutex.h>
@@ -22,8 +23,9 @@
 struct eth_l2_hw_ops {
 	/* the ethertypes its key holds: one entry each per flow */
 	u16	ethertypes[ETH_L2_MAX_TYPES];
-	/* frames of @ethertype from @sa to @da entering socket @in leave by socket @out; the entry's handle to *entry */
-	int	(*add)(void *hw, unsigned int in, unsigned int out, const u8 *da, const u8 *sa, u16 ethertype, u64 *entry);
+	/* frames of @ethertype from @sa to @da entering socket @in leave by socket @out, as they came: tagged with @vid of
+	 * any priority, 0 = untagged ones only; the entry's handle to *entry */
+	int	(*add)(void *hw, unsigned int in, unsigned int out, const u8 *da, const u8 *sa, u16 vid, u16 ethertype, u64 *entry);
 	void	(*del)(void *hw, u64 entry);
 	/* *hit: a frame took @entry since the last call, which re-arms it */
 	int	(*hit)(void *hw, u64 entry, bool *hit);
@@ -108,21 +110,35 @@ static inline bool eth_l2_indev_ok(const struct eth_port_set *set, unsigned int 
 	return ok;
 }
 
+/* -> the VLAN the rule matches, 0 for a rule without one, -EOPNOTSUPP for any match but one VID of any priority */
+static inline int eth_l2_vid(struct flow_rule *rule)
+{
+	struct flow_match_vlan vlan;
+
+	if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_VLAN))
+		return 0;
+	flow_rule_match_vlan(rule, &vlan);
+	if (vlan.key->vlan_tpid != htons(ETH_P_8021Q) || vlan.mask->vlan_tpid != htons(0xffff) || !vlan.key->vlan_id ||
+	    vlan.mask->vlan_id != VLAN_VID_MASK || vlan.mask->vlan_priority || vlan.mask->vlan_dei)
+		return -EOPNOTSUPP;
+	return vlan.key->vlan_id;
+}
+
 /* -> the socket the rule redirects to, -EOPNOTSUPP for a rule this offload cannot carry (why in extack) */
 static inline int eth_l2_parse(const struct eth_port_set *set, unsigned int port, struct flow_cls_offload *f,
-			       u8 *da, u8 *sa)
+			       u8 *da, u8 *sa, u16 *vid)
 {
 	struct flow_rule *rule = flow_cls_offload_flow_rule(f);
 	struct netlink_ext_ack *extack = f->common.extack;
 	const struct flow_action_entry *a;
 	struct flow_match_eth_addrs eth;
 	struct flow_match_basic basic;
-	int out;
+	int out, tag;
 
 	if (rule->match.dissector->used_keys & ~(BIT_ULL(FLOW_DISSECTOR_KEY_CONTROL) | BIT_ULL(FLOW_DISSECTOR_KEY_BASIC) |
-						 BIT_ULL(FLOW_DISSECTOR_KEY_META) |
+						 BIT_ULL(FLOW_DISSECTOR_KEY_META) | BIT_ULL(FLOW_DISSECTOR_KEY_VLAN) |
 						 BIT_ULL(FLOW_DISSECTOR_KEY_ETH_ADDRS))) {
-		NL_SET_ERR_MSG_MOD(extack, "only a MAC pair is offloaded");
+		NL_SET_ERR_MSG_MOD(extack, "only a MAC pair and its VLAN are offloaded");
 		return -EOPNOTSUPP;
 	}
 	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_BASIC)) {
@@ -135,6 +151,11 @@ static inline int eth_l2_parse(const struct eth_port_set *set, unsigned int port
 	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_META) && !eth_l2_indev_ok(set, port, rule)) {
 		NL_SET_ERR_MSG_MOD(extack, "an indev other than this socket");
 		return -EOPNOTSUPP;
+	}
+	tag = eth_l2_vid(rule);
+	if (tag < 0) {
+		NL_SET_ERR_MSG_MOD(extack, "one 802.1Q VLAN of any priority only");
+		return tag;
 	}
 	if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_ETH_ADDRS)) {
 		NL_SET_ERR_MSG_MOD(extack, "a MAC pair is required");
@@ -158,6 +179,7 @@ static inline int eth_l2_parse(const struct eth_port_set *set, unsigned int port
 	}
 	ether_addr_copy(da, eth.key->dst);
 	ether_addr_copy(sa, eth.key->src);
+	*vid = tag;
 	return out;
 }
 
@@ -188,8 +210,9 @@ static inline int eth_l2_replace(struct eth_l2_offload *o, unsigned int port, st
 	struct eth_l2_flow *fl;
 	unsigned int i, n;
 	int out, ret = 0;
+	u16 vid;
 
-	out = eth_l2_parse(o->ports, port, f, da, sa);
+	out = eth_l2_parse(o->ports, port, f, da, sa, &vid);
 	if (out < 0)
 		return out;
 	fl = eth_l2_find(o, f->cookie);
@@ -199,7 +222,7 @@ static inline int eth_l2_replace(struct eth_l2_offload *o, unsigned int port, st
 	if (!fl)
 		return -ENOMEM;
 	for (n = 0; n < ETH_L2_MAX_TYPES && o->ops->ethertypes[n] && !ret; n++)
-		ret = o->ops->add(o->hw, port, out, da, sa, o->ops->ethertypes[n], &fl->entry[n]);
+		ret = o->ops->add(o->hw, port, out, da, sa, vid, o->ops->ethertypes[n], &fl->entry[n]);
 	if (ret) {
 		for (i = 0; i + 1 < n; i++)
 			o->ops->del(o->hw, fl->entry[i]);

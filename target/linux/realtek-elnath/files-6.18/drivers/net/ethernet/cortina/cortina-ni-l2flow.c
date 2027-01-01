@@ -4,10 +4,10 @@
  * the L2 tuple (mask 1 of the stock hash state the DT applies) per IP version, which the NE forwards without the CPU.
  * Unicast IP frames take hash profile 0, whose one tuple is mask slot 0, so the L2 mask goes there: stock's 5-tuple
  * mask is never used by ours. MEASURED (G01 unit, 2026-12-24): a profile's pointer to slot 1 never matched.
- * Key layout, CRC and the bridged action: dev/virt/cortina_l3fe_hash.h (the VM's model of the same engine). Untagged
- * frames of any DSCP/ECN: the mask ignores both, so one entry serves every TOS (MEASURED on the unit, 2026-12-30); a
- * VLAN-tagged frame stays on the software path. A multicast stream (eth_mc_offload.h) is one entry
- * of the source + group tuple (mask 3), replicated through a group whose number is its bitmap of sockets. */
+ * Key layout, CRC and the bridged action: dev/virt/cortina_l3fe_hash.h (the VM's model of the same engine). The mask
+ * ignores DSCP, ECN and the 802.1p priority, so one entry serves them all; the VLAN is in the key, one entry each
+ * (MEASURED on the unit, 2026-12-30 and 12-31). QinQ stays on the software path. A multicast stream
+ * (eth_mc_offload.h) is one entry of the source + group tuple (mask 3), replicated through a group whose number is its bitmap of sockets. */
 #include <linux/bitrev.h>
 #include <linux/io.h>
 #include <linux/of_address.h>
@@ -22,18 +22,22 @@
 #define L2F_GEOMETRY		0x1d		/* L3FE_HS_HASH_INI [4:0]: 64K entries, CN_L3E_HASH_WAYS a bucket */
 #define L2F_MASK_SLOT		0
 #define L2F_MASK_TOS		GENMASK(21, 14)	/* ip_dscp, ip_ecn in the slot's word 2 */
+#define L2F_MASK_8021P		BIT(1)		/* top_8021p in the slot's word 3 */
 #define L2F_ACTION_BYTES	32
 #define L2F_AGE_WRITE		BIT(30)
 #define L2F_AGE_GO		BIT(31)
 #define L2F_AGE_LIVE		1		/* stock's value for a live flow; a hit raises it (6 read on the unit) */
 #define L2F_CACHE_INVALIDATE	BIT(30)
 
-/* key bit positions (cortina_l3fe_hash.h); a MAC pair's TOS, ignored by its mask, stays 0 */
+/* key bit positions (cortina_l3fe_hash.h); what a MAC pair's mask ignores stays 0 */
 #define L2F_K_IP_DA	123	/* 128 bits, IPv4 in the low 32 */
 #define L2F_K_IP_SA	251
 #define L2F_K_TOS	390
 #define L2F_K_IP_V6	398
 #define L2F_K_IP_VLD	399
+#define L2F_K_VID	449
+#define L2F_K_TPID	461	/* 1 = 0x8100 */
+#define L2F_K_VLAN_CNT	464
 #define L2F_K_ETHERTYPE	481
 #define L2F_K_MAC_SA	497
 #define L2F_K_MAC_DA	552
@@ -151,9 +155,11 @@ static int l2f_insert(struct l2f *t, const u8 *key, const u32 *w, u64 *h)
 }
 
 /* fc's bridged action: forwarded as it arrived, out of @out's ldpid through its deep queue */
-static int l2f_add(void *hw, unsigned int in, unsigned int out, const u8 *da, const u8 *sa, u16 ethertype, u64 *h)
+static int l2f_add(void *hw, unsigned int in, unsigned int out, const u8 *da, const u8 *sa, u16 vid,
+		   u16 ethertype, u64 *h)
 {
-	const u32 w[L2F_ACTION_BYTES / 4] = { 0x700000f1 | out << 8, 0x410, 0, 0x10, 0, 0x10, 0, 0 };
+	/* word 5: 0 keeps the tag */
+	const u32 w[L2F_ACTION_BYTES / 4] = { 0x700000f1 | out << 8, 0x410, 0, 0x10, 0, vid ? 0 : 0x10, 0, 0 };
 	u8 key[CN_L3E_KEY_BYTES] = {};
 
 	cn_l3e_hdri_set(key, L2F_K_LSPID, 6, in);
@@ -161,6 +167,11 @@ static int l2f_add(void *hw, unsigned int in, unsigned int out, const u8 *da, co
 	l2f_key_bytes(key, L2F_K_MAC_SA, sa, ETH_ALEN);
 	cn_l3e_hdri_set(key, L2F_K_ETHERTYPE, 16, ethertype);
 	cn_l3e_hdri_set(key, L2F_K_IP_VLD, 1, 1);
+	if (vid) {
+		cn_l3e_hdri_set(key, L2F_K_VID, 12, vid);
+		cn_l3e_hdri_set(key, L2F_K_TPID, 3, 1);
+		cn_l3e_hdri_set(key, L2F_K_VLAN_CNT, 2, 1);
+	}
 	return l2f_insert(hw, key, w, h);
 }
 
@@ -262,8 +273,8 @@ int cortina_ni_l2flow_probe(struct cortina_ni *ni)
 {
 	void __iomem *ne = ni->win[CA_NI_WIN_NI];
 	u32 main = readl(ne + L3FE_HS_BA_MH0), action = readl(ne + L3FE_HS_BA_MA0);
-	/* stock's mask 1, but for ip_ecn and ip_dscp (word 2 [21:14]): 1 = ignored, stock compares them */
-	static const u32 l2_lo[4] = { 0xffffffff, 0x027fffff, 0x1f403000 | L2F_MASK_TOS, 0xc0f017e1 };
+	/* stock's mask 1, but for ip_ecn, ip_dscp and top_8021p: 1 = ignored, stock compares them */
+	static const u32 l2_lo[4] = { 0xffffffff, 0x027fffff, 0x1f403000 | L2F_MASK_TOS, 0xc0f017e1 | L2F_MASK_8021P };
 	static const u32 l2_hi[4] = { 0xffff807f, 0xffffffff, 0xfeffffff, 0xffffffff };
 	struct resource res;
 	struct l2f *t;

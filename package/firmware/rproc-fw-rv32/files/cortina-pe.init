@@ -12,6 +12,9 @@ pe_start() {
 	state=$(cat "$1/state")
 	if [ "$state" = running ]; then
 		logger -t cortina-pe "$name already running"
+	elif [ "$state" = crashed ]; then	# left stopped by rproc-rv32: "start" would do nothing
+		echo enabled > "$1/recovery"
+		logger -t cortina-pe "$name was left crashed, restarted: $(cat "$1/state")"
 	elif echo start > "$1/state"; then
 		logger -t cortina-pe "$name started: $(cat "$1/state")"
 	else

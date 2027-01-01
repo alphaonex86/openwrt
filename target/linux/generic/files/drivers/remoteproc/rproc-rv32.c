@@ -16,6 +16,7 @@
 #include <linux/regmap.h>
 #include <linux/remoteproc.h>
 #include <linux/remoteproc/rproc-fw-rv32.h>
+#include <linux/stringify.h>
 #include <linux/virtio_ring.h>
 #include <linux/workqueue.h>
 
@@ -23,6 +24,8 @@
 
 #define RV32_WATCH_PERIOD_MS	1000
 #define RV32_WATCH_MISSES		3	/* heartbeat unchanged this many periods = core stuck */
+#define RV32_RESTART_MAX	3	/* restarts without a healthy period between them, then the core stays stopped */
+#define RV32_HEALTHY_PERIODS	60	/* heartbeats in a row that give a core its restarts back */
 
 /* The core's address translation unit (DT reg): one entry is written through the DATA words, then committed by CTL. */
 #define RV32_ATU_CTL		0x00	/* [7:0] entry enables, [29:24] entry index, [31] write strobe */
@@ -48,7 +51,8 @@ struct rv32_rproc {
 	u32 ncfg, cfg[RFW_HOST_CFG_WORDS];	/* DT firmware-cfg, handed to the firmware's host resource */
 	struct rfw_status __iomem *status;	/* from the firmware's vendor resource */
 	u32 last_heartbeat;
-	unsigned int misses;
+	unsigned int misses, healthy;		/* periods in a row without / with a new heartbeat */
+	unsigned int restarts;			/* since the last healthy period */
 	struct delayed_work watch;
 };
 
@@ -92,6 +96,24 @@ static void rv32_rproc_atu_map(struct rv32_rproc *rp)
 	rv32_rproc_atu_entry(rp, RV32_ATU_ENTRY_RAM, 0, rp->mem_size);
 }
 
+/* Lets remoteproc restart the core; out of restarts, holds it in reset until user space re-enables the recovery. */
+static void rv32_rproc_fault(struct rv32_rproc *rp, enum rproc_crash_type type, const char *what)
+{
+	struct rproc *rproc = rp->rproc;
+	bool stop = rp->restarts >= RV32_RESTART_MAX;
+
+	dev_err(rp->dev, "%s: magic 0x%08x state %u mcause 0x%x mepc 0x%x mtval 0x%x%s\n", what,
+		readl(&rp->status->magic), readl(&rp->status->state), readl(&rp->status->mcause),
+		readl(&rp->status->mepc), readl(&rp->status->mtval),
+		stop ? "; left stopped after " __stringify(RV32_RESTART_MAX) " restarts" : "");
+	rp->restarts = stop ? 0 : rp->restarts + 1;
+	if (stop) {
+		rproc->recovery_disabled = true;
+		rv32_rproc_hold(rp);	/* logs its own failure */
+	}
+	rproc_report_crash(rproc, type);
+}
+
 static void rv32_rproc_watch(struct work_struct *work)
 {
 	struct rv32_rproc *rp = container_of(work, struct rv32_rproc, watch.work);
@@ -99,20 +121,18 @@ static void rv32_rproc_watch(struct work_struct *work)
 	u32 heartbeat = readl(&rp->status->heartbeat);
 
 	if (magic != RFW_STATUS_MAGIC || state == RFW_STATE_FAULT) {
-		dev_err(rp->dev, "firmware fault: magic 0x%08x state %u mcause 0x%x mepc 0x%x mtval 0x%x\n",
-			magic, state, readl(&rp->status->mcause), readl(&rp->status->mepc),
-			readl(&rp->status->mtval));
-		rproc_report_crash(rp->rproc, RPROC_FATAL_ERROR);
+		rv32_rproc_fault(rp, RPROC_FATAL_ERROR, "firmware fault");
 		return;
 	}
 	rp->misses = heartbeat == rp->last_heartbeat ? rp->misses + 1 : 0;
+	rp->healthy = rp->misses ? 0 : rp->healthy + 1;
 	rp->last_heartbeat = heartbeat;
 	if (rp->misses >= RV32_WATCH_MISSES) {
-		dev_err(rp->dev, "heartbeat stuck at %u for %u s (state %u)\n", heartbeat,
-			RV32_WATCH_MISSES * RV32_WATCH_PERIOD_MS / 1000, state);
-		rproc_report_crash(rp->rproc, RPROC_WATCHDOG);
+		rv32_rproc_fault(rp, RPROC_WATCHDOG, "heartbeat stuck");
 		return;
 	}
+	if (rp->healthy >= RV32_HEALTHY_PERIODS)
+		rp->restarts = 0;
 	schedule_delayed_work(&rp->watch, msecs_to_jiffies(RV32_WATCH_PERIOD_MS));
 }
 
@@ -143,6 +163,7 @@ static int rv32_rproc_start(struct rproc *rproc)
 		return ret;
 	rp->last_heartbeat = readl(&rp->status->heartbeat);
 	rp->misses = 0;
+	rp->healthy = 0;
 	schedule_delayed_work(&rp->watch, msecs_to_jiffies(RV32_WATCH_PERIOD_MS));
 	return 0;
 }

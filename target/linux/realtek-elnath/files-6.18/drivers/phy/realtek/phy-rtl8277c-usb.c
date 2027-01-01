@@ -11,6 +11,7 @@
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/of_platform.h>
 #include <linux/phy/phy.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
@@ -259,7 +260,10 @@ static int rtl8277c_usb3_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(phy), "phy create failed\n");
 	phy_set_drvdata(phy, u3);
 	provider = devm_of_phy_provider_register(dev, of_phy_simple_xlate);
-	return PTR_ERR_OR_ZERO(provider);
+	if (IS_ERR(provider))
+		return PTR_ERR(provider);
+	/* the DWC3 is this node's child: its first register read stalls the bus until the lines above ran */
+	return devm_of_platform_populate(dev);
 }
 
 static const struct of_device_id rtl8277c_usb2_of_match[] = {
@@ -284,6 +288,7 @@ static struct platform_driver rtl8277c_usb3_driver = {
 	.driver = { .name = "rtl8277c-usb3-phy", .of_match_table = rtl8277c_usb3_of_match },
 };
 
+/* in order: the USB2 probe releases the core reset the DWC3 (created by the USB3 probe) needs */
 static struct platform_driver * const rtl8277c_usb_drivers[] = {
 	&rtl8277c_usb2_driver,
 	&rtl8277c_usb3_driver,

@@ -2483,6 +2483,11 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 	/* `entry` is the core's per-flow private area, already allocated and
 	 * zeroed and freed with the entry; the cookie and the table are the
 	 * core's business, not ours. */
+	/* without it the PE writes the outer destination as ::<inner IPv4>:0 */
+	if (entry->tun && !ds_leg) {
+		act.sixrd_fmr_idx_vld = 1;
+		act.sixrd_fmr_idx = 3;
+	}
 	entry->last_hit = jiffies;
 	entry->installed_at = jiffies;
 	entry->ds = ds_leg;

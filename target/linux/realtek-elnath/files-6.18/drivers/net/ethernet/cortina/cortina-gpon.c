@@ -2,6 +2,7 @@
 /* TIER: FAMILY -- the Cortina GPON MAC shell: registers, DMA, IRQ, PON-MAC ...
  * dev/MEASURED-cortina-gpon.c.md sec 1. */
 
+#include <linux/bitfield.h>
 #include <linux/module.h>
 #include "cortina_gpon_logic.h"	/* hoisted logic */
 #include <linux/kernel.h>
@@ -13,6 +14,7 @@
 #include <linux/gpio/consumer.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/iopoll.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
@@ -318,26 +320,32 @@ static const struct gpon_ind_tbl cg_ds_gem_tbl =
 #define CG_PUC_PUCCFG		(CG_PUC_BASE + 0x08c)	/* dft 0x84040001 */
 #define CG_PUC_VOQBUFLIMSEL0	(CG_PUC_BASE + 0x090)	/* 16 regs, stride 4 (0x090..0x0cc) */
 #define CG_PUC_VOQBUFLIMSEL_N	16
+#define CG_PUC_VOQDROP		(CG_PUC_BASE + 0x0e0)	/* voqid[7:0], drop[31]: the VoQ refuses new frames */
 #define CG_PUC_BPCNTL		(CG_PUC_BASE + 0x0e4)	/* bpen[0], dropen[4], bpth[30:16] */
-#define CG_PUC_VOQBPREMAP_ACCESS (CG_PUC_BASE + 0x0e8)	/* addr[7:0]=VoQ, rbw[30], go[31] */
-#define CG_PUC_VOQBPREMAP_DATA	(CG_PUC_BASE + 0x0ec)	/* tqmvoqid[7:0] */
-/* PUC voq q (<= 63) -> QM voq q & 7; the 9607F mapping is v -> v + 64 (H3 of the pending voq-drift A/B) */
-#define CG_PUC_BPREMAP_LAST_VOQ	63
-#define CG_PUC_BPREMAP_QM_VOQ(q)	((q) & 0x7)
+#define CG_PUC_BMSTS		(CG_PUC_BASE + 0x088)	/* b0: the buffer manager finished its own init */
+#define CG_PUC_STS		(CG_PUC_BASE + 0x148)	/* b31: the shaper memories are initialised */
 #define CG_PUC_PONCNTL_INTEN	(CG_PUC_BASE + 0x0f4)
 #define CG_PUC_CTRL		(CG_PUC_BASE + 0x13c)	/* dft 0x3300007c; shp_en[30], rl_en[26] */
-#define CG_PUC_CTRL1		(CG_PUC_BASE + 0x140)	/* rlovhd[4:0], shpovhd[9:5], agrshpovhd[14:10] */
+#define CG_PUC_CTRL1		(CG_PUC_BASE + 0x140)	/* rlovhd[5:0], shpovhd[11:6], agrshpovhd[17:12] */
 #define CG_PUC_CTRL2		(CG_PUC_BASE + 0x144)	/* dft 0x03000000; pirovhd[4:0], pir_en[26] */
 #define CG_PUC_VOQFLUSH		(CG_PUC_BASE + 0x0dc)	/* voqid[7:0], tcontid[12:8], openpktflushen[16], start[31] */
 #define CG_PUC_VALID_VOQ0	(CG_PUC_BASE + 0x1bc)	/* valid_voqN = VALID_VOQ0 - (voq/32)*4 */
 #define CG_PUC_Q2PQSRCFG01	(CG_PUC_BASE + 0x230)	/* qm_rpt_lv0[15:0], lv1[31:16] */
 #define CG_PUC_Q2PQSRCFG23	(CG_PUC_BASE + 0x234)	/* qm_rpt_lv2[15:0], lv3[31:16] */
+#define CG_PUC_BMC_MTU		(CG_PUC_BASE + 0x19c)	/* longest US frame accepted [13:0] */
+#define CG_PUC_CIR_ACCESS	(CG_PUC_BASE + 0x1c4)	/* per-VoQ CIR bucket: addr[7:0]; DATA1 +4, DATA0 +8 */
+#define CG_PUC_PIR_ACCESS	(CG_PUC_BASE + 0x1ec)	/* per-VoQ PIR bucket, same layout */
 #define CG_PUC_LIMIT_A_BP	(CG_PUC_BASE + 0x25c)	/* the three limit classes: per VoQ, then ... */
 #define CG_PUC_LIMIT_B_BP	(CG_PUC_BASE + 0x260)
 #define CG_PUC_LIMIT_C_BP	(CG_PUC_BASE + 0x264)
 #define CG_PUC_LIMIT_A_GLB	(CG_PUC_BASE + 0x268)	/* ... over the whole buffer */
 #define CG_PUC_LIMIT_B_GLB	(CG_PUC_BASE + 0x26c)
 #define CG_PUC_LIMIT_C_GLB	(CG_PUC_BASE + 0x270)
+#define CG_PUC_IDLE_CTL4	(CG_PUC_BASE + 0x290)
+#define CG_PUC_IDLE_CTL2	(CG_PUC_BASE + 0x298)
+#define CG_PUC_IDLE_CTL0	(CG_PUC_BASE + 0x2a0)
+#define CG_PUC_USED_BUFCNT_SEL0	(CG_PUC_BASE + 0x308)	/* 16 monitored VoQs, one per byte (4 regs) */
+#define CG_PDC_CNTR_CFG		0x9000	/* inccfg[2:0]: 2 = clear on read */
 #define CG_PUC_BMC_RX_PKT	(CG_PUC_BASE + 0x17c)	/* US frames received by the PUC */
 #define CG_PUC_BMC_RX_PKT_ENQ	(CG_PUC_BASE + 0x180)	/* US frames enqueued to a VoQ */
 #define CG_PUC_BMC_FORCE_DROP	(CG_PUC_BASE + 0x184)	/* US frames dropped (invalid VoQ) */
@@ -414,6 +422,9 @@ static const struct gpon_ind_tbl cg_ds_gem_tbl =
 
 #define CG_PUC_TCONT_NUM	32	/* AAL_GPON_SYSTEM_MAX_TCONT_NUM */
 #define CG_PUC_QUEUE_PER_TCONT	8	/* 8Q mode */
+#define CG_PUC_VOQ_NUM		256
+#define CG_PUC_READY_US		10000	/* bound on the block's own init after its reset */
+#define CG_MAC_FLUSH_US		250	/* stock's hold of the MAC flush bit */
 /* ^ cortina_gpon_logic.h carries the SAME define for ...
  * dev/MEASURED-cortina-gpon.c.md sec 123. */
 #define CG_PUC_9TH_QUEUE_VOQ	127	/* the CPU high-prio inject VoQ (ldpid 0xf, cos 7) */
@@ -448,6 +459,8 @@ static_assert(GPON_GEM_US_RANGE_OK(CG_DATA_GEM_IDX, CG_PUC_QUEUE_PER_TCONT,
 /* GPON_MAC_GPON_CTRL (hdr 0x1c4 -> silicon +0x1e4, dft ...
  * dev/MEASURED-cortina-gpon.c.md sec 25. */
 #define CG_REG_GPON_MAC_CTRL	0x1e4
+#define CG_MAC_CTRL_FLUSH_EN	BIT(31)
+#define CG_MAC_CTRL_FLUSH_TCONT	GENMASK(28, 24)
 #define CG_MAC_CTRL_SW_RANDOM_EN BIT(16)
 #define CG_MAC_CTRL_PTI_OMCI	BIT(17)
 
@@ -950,11 +963,6 @@ static int cg_puc_pvtbl_program(struct cortina_gpon *cg, u32 tcont, bool ena)
 	for (q = 0; q < CG_PUC_QUEUE_PER_TCONT; q++) {
 		u32 qid = q + tcont * CG_PUC_QUEUE_PER_TCONT;
 
-		if (qid <= CG_PUC_BPREMAP_LAST_VOQ) {
-			writel(CG_PUC_BPREMAP_QM_VOQ(qid), pon + CG_PUC_VOQBPREMAP_DATA);
-			if (cg_puc_ind_write(cg, CG_PUC_VOQBPREMAP_ACCESS, qid))
-				return -ETIMEDOUT;
-		}
 		cg_puc_voq_valid(cg, qid, ena);
 	}
 	return 0;
@@ -963,50 +971,119 @@ static int cg_puc_pvtbl_program(struct cortina_gpon *cg, u32 tcont, bool ena)
 /* Flush one T-CONT's 8 VoQs (PUC_VOQFLUSH: start + ... -- dev/MEASURED-cortina-gpon.c.md sec 47. */
 static int cg_puc_voq_flush(struct cortina_gpon *cg, u32 tcont)
 {
-	u32 q, v;
+	u32 q, v, voq;
+	int ret;
+
+	/* the MAC forgets the T-CONT's half-sent frame, or its tail would head the next one */
+	v = readl(cg->mac + CG_REG_GPON_MAC_CTRL) & ~(CG_MAC_CTRL_FLUSH_EN | CG_MAC_CTRL_FLUSH_TCONT);
+	v |= FIELD_PREP(CG_MAC_CTRL_FLUSH_TCONT, tcont);
+	writel(v | CG_MAC_CTRL_FLUSH_EN, cg->mac + CG_REG_GPON_MAC_CTRL);
+	udelay(CG_MAC_FLUSH_US);
+	writel(v, cg->mac + CG_REG_GPON_MAC_CTRL);
 
 	for (q = 0; q < CG_PUC_QUEUE_PER_TCONT; q++) {
-		v = BIT(31) | BIT(16) | ((tcont & 0x1f) << 8) |
-		    ((tcont * CG_PUC_QUEUE_PER_TCONT + q) & 0xff);
+		voq = (tcont * CG_PUC_QUEUE_PER_TCONT + q) & 0xff;
+		writel(BIT(31) | voq, cg->pon + CG_PUC_VOQDROP);	/* nothing enters while it empties */
+		v = BIT(31) | BIT(16) | ((tcont & 0x1f) << 8) | voq;
 		writel(v, cg->pon + CG_PUC_VOQFLUSH);
-		if (cg_go_poll(cg->pon + CG_PUC_VOQFLUSH, CG_TBL_TRIES, true) < 0) {
-			dev_warn(cg->dev, "VoQ %u flush timed out\n",
-				 tcont * CG_PUC_QUEUE_PER_TCONT + q);
+		ret = cg_go_poll(cg->pon + CG_PUC_VOQFLUSH, CG_TBL_TRIES, true);
+		writel(voq, cg->pon + CG_PUC_VOQDROP);
+		if (ret < 0) {
+			dev_warn(cg->dev, "VoQ %u flush timed out\n", voq);
 			return -ETIMEDOUT;
 		}
-	}	return 0;
+	}
+	return 0;
+}
+
+#define CG_WORD(a, v)	GPON_FLD(a, 31, 0, v)
+
+/* Stock's upstream-controller state for GPON (read back on the running stock unit, 2026-12-24). */
+static const struct gpon_regseq_op cg_puc_cfg[] = {
+	CG_WORD(CG_PUC_PONCNTL_INTEN, 0),
+	GPON_FLD(CG_PDC_CNTR_CFG, 2, 0, 2),
+	GPON_FLD(CG_PUC_PUCCFG, 18, 16, 2),	/* counters clear on read */
+	GPON_FLD(CG_PUC_PUCCFG, 1, 0, 2),	/* regenerate the US CRC */
+	GPON_FLD(CG_PUC_PUCCFG, 30, 30, 1),	/* drop what hits an invalid VoQ */
+	/* A full VoQ drops at its limit instead of holding every T-CONT back (bpen 0): the limits are the
+	 * real ones and the NE shapes each T-CONT's feed (rtl9607f-ni.dtsi, cortina,io-stock). */
+	CG_WORD(CG_PUC_LIMIT_A_BP, 0x03160320),
+	CG_WORD(CG_PUC_LIMIT_A_GLB, 0x07d0076c),
+	CG_WORD(CG_PUC_LIMIT_B_BP, 0x01400170),
+	CG_WORD(CG_PUC_LIMIT_B_GLB, 0x0c000bd0),
+	CG_WORD(CG_PUC_LIMIT_C_BP, 0x00280028),
+	CG_WORD(CG_PUC_LIMIT_C_GLB, 0),
+	GPON_FLD(CG_PUC_BPCNTL, 30, 16, 200),
+	GPON_FLD(CG_PUC_BPCNTL, 4, 4, 1),
+	GPON_FLD(CG_PUC_BPCNTL, 0, 0, 0),
+	GPON_FLD(CG_PUC_BMC_MTU, 13, 0, 0x3fe0),
+	CG_WORD(CG_PUC_VOQMAPCFG, 0),		/* 8 queues per T-CONT */
+	/* the control-packet header: OMCI rides GEM 6 COS 6, the CPU's priority one GEM 7 COS 7 */
+	CG_WORD(CG_PUC_US_OMCI_HDR_A, BIT(31) | (6u << 8) | 6u),
+	CG_WORD(CG_PUC_US_OMCI_HP_HDR_A, (7u << 8) | 7u),
+	GPON_FLD(CG_PUC_GLOBAL_PLOAM_CFG, 21, 16, 30),
+	GPON_FLD(CG_PUC_GLOBAL_PLOAM_CFG, 31, 31, 1),
+	/* burst: overhead 5, fragment, not word aligned, smallest remainder 5, frames > 4095 bytes cut */
+	GPON_FLD(CG_PUC_BTCCFG, 5, 0, 5),
+	GPON_FLD(CG_PUC_BTCCFG, 8, 8, 0),
+	GPON_FLD(CG_PUC_BTCCFG, 12, 12, 0),
+	GPON_FLD(CG_PUC_BTCCFG, 16, 16, 1),
+	GPON_FLD(CG_PUC_BTCCFG, 25, 25, 1),
+	GPON_FLD(CG_PUC_BTCCFG, 31, 27, 5),
+	GPON_FLD(CG_GPON_MAC_PUCIF_CTRL, 27, 16, 1000),	/* scheduler timeout */
+	CG_WORD(CG_PUC_IDLE_CTL2, 0x301),
+	CG_WORD(CG_PUC_IDLE_CTL0, 0x100),
+	GPON_FLD(CG_PUC_IDLE_CTL4, 8, 0, 0x141),
+	/* what the QM still holds, as reported to the OLT: level 0..3 */
+	CG_WORD(CG_PUC_Q2PQSRCFG01, 0x00c80000),
+	CG_WORD(CG_PUC_Q2PQSRCFG23, 0x05c201b8),
+	/* shaper on, rate limiter off, 20 bytes of overhead per frame in each of them */
+	GPON_FLD(CG_PUC_CTRL, 30, 30, 1),
+	GPON_FLD(CG_PUC_CTRL, 26, 26, 0),
+	GPON_FLD(CG_PUC_CTRL1, 5, 0, 20),
+	GPON_FLD(CG_PUC_CTRL1, 11, 6, 20),
+	GPON_FLD(CG_PUC_CTRL1, 17, 12, 20),
+	GPON_FLD(CG_PUC_CTRL2, 5, 0, 20),
+	GPON_FLD(CG_PUC_CTRL2, 26, 26, 1),
+	CG_WORD(CG_PUC_USED_BUFCNT_SEL0 + 0x0, 0x0b0a0908),
+	CG_WORD(CG_PUC_USED_BUFCNT_SEL0 + 0x4, 0x0f0e0d0c),
+	CG_WORD(CG_PUC_USED_BUFCNT_SEL0 + 0x8, 0x13121110),
+	CG_WORD(CG_PUC_USED_BUFCNT_SEL0 + 0xc, 0x17161514),
+};
+
+/* One VoQ's rate bucket wide open and enabled: rate and burst at their maximum. */
+static int cg_puc_bucket_open(struct cortina_gpon *cg, u32 access, u32 voq)
+{
+	writel(0x3ffe00bf, cg->pon + access + 4);
+	writel(0xffffffff, cg->pon + access + 8);
+	return cg_puc_ind_write(cg, access, voq);
 }
 
 /* PUC init (vendor aal_puc_init, GPON path) — the US ...
  * dev/MEASURED-cortina-gpon.c.md sec 48. */
 static void cg_puc_init(struct cortina_gpon *cg)
 {
+	const struct hwio io = { .rd = ca_hwio_rd, .wr = ca_hwio_wr, .ctx = (void *)cg->pon };
 	void __iomem *pon = cg->pon;
+	unsigned int dead = 0;		/* table entries this pass missed */
+	const struct gpon_regseq_op *op;
 	u32 tcont, q, v;
-	unsigned int dead = 0;		/* per-T-CONT entries this pass missed */
 
-	/* clear the PUC interrupt-enable (vendor: PUC_PONCNTL_INTENABLE = 0) */
-	writel(0, pon + CG_PUC_PONCNTL_INTEN);
+	if (readl_poll_timeout(pon + CG_PUC_BMSTS, v, v & BIT(0), 10, CG_PUC_READY_US) ||
+	    readl_poll_timeout(pon + CG_PUC_STS, v, v & BIT(31), 10, CG_PUC_READY_US)) {
+		dev_warn(cg->dev, "PUC: not out of reset (bmsts=0x%08x sts=0x%08x)\n",
+			 readl(pon + CG_PUC_BMSTS), readl(pon + CG_PUC_STS));
+		dead++;
+	}
 
-	/* PUCCFG: inccfg=2 (clear-on-read), crccntl=2 (regenerate US CRC),
-	 * invalid_voqdrop_enable=1 (drop frames that hit an invalid VoQ) */
-	v = readl(pon + CG_PUC_PUCCFG);
-	v = (v & ~(GENMASK(18, 16) | GENMASK(1, 0))) | (2u << 16) | 2u;
-	v |= BIT(30);
-	writel(v, pon + CG_PUC_PUCCFG);
-
-	/* VoQ buffer limits, stock's live words; every VoQ selects class A */
-	writel(0x03160320, pon + CG_PUC_LIMIT_A_BP);
-	writel(0x01400170, pon + CG_PUC_LIMIT_B_BP);
-	writel(0x00280028, pon + CG_PUC_LIMIT_C_BP);
-	writel(0x07d0076c, pon + CG_PUC_LIMIT_A_GLB);
-	writel(0x0c000bd0, pon + CG_PUC_LIMIT_B_GLB);
-	writel(0, pon + CG_PUC_LIMIT_C_GLB);
-	for (q = 0; q < CG_PUC_VOQBUFLIMSEL_N; q++)
+	for (op = cg_puc_cfg; op < cg_puc_cfg + ARRAY_SIZE(cg_puc_cfg); op++)
+		hwio_rmw(&io, op->addr, op->msb, op->lsb, op->val);
+	for (q = 0; q < CG_PUC_VOQBUFLIMSEL_N; q++)	/* every VoQ takes limit class A */
 		writel(0x55555555, pon + CG_PUC_VOQBUFLIMSEL0 + q * 4);
-
-	/* VoQ map mode = 8Q (voqmapsel = 0) */
-	writel(0, pon + CG_PUC_VOQMAPCFG);
+	for (q = CG_PUC_QUEUE_PER_TCONT; q < CG_PUC_VOQ_NUM; q++)
+		if (cg_puc_bucket_open(cg, CG_PUC_PIR_ACCESS, q) ||
+		    cg_puc_bucket_open(cg, CG_PUC_CIR_ACCESS, q))
+			dead++;
 
 	/* pvtbl: per-T-CONT VoQ map. Only T-CONT 0 (OMCC) has queues ...
 	 * dev/MEASURED-cortina-gpon.c.md sec 49. */
@@ -1016,14 +1093,6 @@ static void cg_puc_init(struct cortina_gpon *cg)
 	/* the CPU high-priority OMCI inject rides the 9th queue (VoQ 127) */
 	cg_puc_voq_valid(cg, CG_PUC_9TH_QUEUE_VOQ, true);
 
-	/* US OMCI header-A replacement: for an OMCI control frame ...
-	 * dev/MEASURED-cortina-gpon.c.md sec 50. */
-	writel(BIT(31) | (6u << 8) | 6u, pon + CG_PUC_US_OMCI_HDR_A);
-	writel((7u << 8) | 7u, pon + CG_PUC_US_OMCI_HP_HDR_A);
-	v = readl(pon + CG_PUC_GLOBAL_PLOAM_CFG);
-	v = (v & ~GENMASK(21, 16)) | (30u << 16) | BIT(31);
-	writel(v, pon + CG_PUC_GLOBAL_PLOAM_CFG);
-
 	/* That same link type is what makes the control-packet ...
 	 * dev/MEASURED-cortina-gpon.c.md sec 51. */
 	v = readl(pon + CG_PUC_GLOBAL_LNK_TYPE) >> 16;
@@ -1032,40 +1101,12 @@ static void cg_puc_init(struct cortina_gpon *cg)
 			 "PUC control-packet link type is 0x%04x, expected 0x%04x: the upstream OMCI frame count will not match\n",
 			 v, CG_PUC_LNK_TYPE_OMCI);
 
-	/* back-pressure: drop off, bp on, threshold 0x100 */
-	v = readl(pon + CG_PUC_BPCNTL);
-	v = (v & ~(BIT(4) | GENMASK(30, 16))) | BIT(0) | (0x100u << 16);
-	writel(v, pon + CG_PUC_BPCNTL);
-
-	/* BTC (GPON): pfovrhd=5, schmode=FRAGMENT(0), wdaligned=0,
-	 * minrmnwindowsz=5, sch2en=1, lrgfrmfragen=1 (segment >4095B frames) */
-	v = readl(pon + CG_PUC_BTCCFG);
-	v = (v & ~GENMASK(5, 0)) | 5u;
-	v &= ~(BIT(8) | BIT(12));
-	v |= BIT(16) | BIT(25);
-	v = (v & ~GENMASK(31, 27)) | (5u << 27);
-	writel(v, pon + CG_PUC_BTCCFG);
-
-	/* QM<->PUC report-adjust levels (GPON) */
-	writel(0x00c80000, pon + CG_PUC_Q2PQSRCFG01);	/* lv0=0, lv1=0xc8 */
-	writel(0x05c201b8, pon + CG_PUC_Q2PQSRCFG23);	/* lv2=0x1b8, lv3=0x5c2 */
-
-	/* aggregate shaper + PIR (rate limiter off) */
-	v = readl(pon + CG_PUC_CTRL);
-	v = (v | BIT(30)) & ~BIT(26);	/* shp_en=1, rl_en=0 */
-	writel(v, pon + CG_PUC_CTRL);
-	writel(20u | (20u << 5) | (20u << 10), pon + CG_PUC_CTRL1);
-	v = readl(pon + CG_PUC_CTRL2);
-	v = (v & ~GENMASK(4, 0)) | 20u | BIT(26);	/* pirovhd=20, pir_en=1 */
-	writel(v, pon + CG_PUC_CTRL2);
-
-	/* ★ READY MEANS EVERY T-CONT LANDED - see the same note in cg_pdc_init. */
+	/* ★ READY MEANS EVERY ENTRY LANDED - see the same note in cg_pdc_init. */
 	cg->puc_ready = (dead == 0);
 	if (dead)
 		dev_warn(cg->dev,
-			 "PUC: %u of %u pvtbl entr%s could not be programmed - NOT ready, the O5 supervisor will re-run this\n",
-			 dead, (unsigned int)CG_PUC_TCONT_NUM,
-			 dead == 1 ? "y" : "ies");
+			 "PUC: %u step%s could not be programmed - NOT ready, the O5 supervisor will re-run this\n",
+			 dead, dead == 1 ? "" : "s");
 	dev_info(cg->dev,
 		 "PUC: OMCC T-CONT0 VoQs + 9th-queue enabled, puccfg=0x%08x lnk_type=0x%04x\n",
 		 readl(pon + CG_PUC_PUCCFG),

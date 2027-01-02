@@ -467,7 +467,7 @@ enum cortina_ni_win {
 #define CA_NI_NI_PORTORDER_CFG		0xa184		/* ELNATH INTERNAL_PORT_ID_CFG2 (rtl 0xa1c0) */
 #define  CA_NI_NI_PORTORDER_STOCK_VAL	0x0024009bu
 #define  CA_NI_NI_INTERNAL_STOCK_VAL	0x00a87f00u	/* 0xa180: demux_sel[7:0]=0 -> all ports to L3QM */
-#define  CA_NI_NI_AUTOSYNC_STOCK_VAL	0x0000000fu	/* 0xa010 (stock Linux = 0xF, not U-Boot's 0) */
+#define  CA_NI_NI_AUTOSYNC_STOCK_VAL	0x0000000fu	/* 0xa010 (the RTL9607F stock Linux = 0xF, not U-Boot's 0) */
 /* CPU-RX dest -> EQ pools.  profile_sel[3:0] indexes EQ_PROFILE.  ★ The DEEP-
  * QUEUE CPU egress ports (dest 8 AND 9) use profile_sel = 0x0C = 12 (tier-1 stock
  * 0x6188/0x618c=0x0C) -> EQ_PROFILE(12) -> EQ12.  Our OLD 0x0D (profile 13 ->

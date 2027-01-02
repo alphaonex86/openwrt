@@ -1665,10 +1665,10 @@ static bool luna_chip_rx_consume(struct luna_eth *ep, struct sk_buff *skb, struc
 		memmove(skb->data + RTL_CPU_TAG_LEN, skb->data, 2 * ETH_ALEN);
 		skb_pull(skb, RTL_CPU_TAG_LEN);
 	}
-	if (skb->len < 2 * ETH_ALEN || !ether_addr_equal(skb->data + ETH_ALEN, rdev->dev_addr))
+	if (skb->len < 2 * ETH_ALEN || !lan_loop_own_frame(rdev, skb->data + ETH_ALEN))
 		return false;
 	if (rdev == ep->ndev)
-		luna_loop_rx(ep->loop, skb->data, skb->len, luna_gmac_rx_src_port(ep->swm->rx_layout, opts3));
+		lan_loop_rx(ep->loop, skb->data, skb->len, luna_gmac_rx_src_port(ep->swm->rx_layout, opts3));
 	dev_kfree_skb_any(skb);
 	return true;
 }

@@ -42,6 +42,7 @@ config LUNA_ETH_MIB
 
 config LUNA_LOOP
 	tristate
+	select LAN_LOOP
 
 config RTL9602C_ETH
 	tristate "Realtek RTL9602C (Luna) GMAC + switch"

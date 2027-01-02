@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+config LAN_LOOP
+	tristate
+	help
+	  LAN loop detection (lan_loop.c), selected by an Ethernet shell that
+	  can take one of its LAN ports down.

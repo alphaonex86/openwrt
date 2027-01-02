@@ -610,6 +610,16 @@ static inline void cortina_ni_rx_deliver(struct cortina_ni_rx *rx, struct sk_buf
 	napi_gro_receive(&rx->napi, skb);
 }
 
+/* Our own frame came back on a LAN port: the loop detector's witness, and nothing the stack may see. */
+static inline bool cortina_ni_rx_looped(struct cortina_ni *ni, const u8 *f, unsigned int len, u32 hdra_lo)
+{
+	if (!IS_ENABLED(CONFIG_LAN_LOOP) ||
+	    likely(!lan_loop_own_frame(ni->rx->netdev, f + ETH_ALEN)))
+		return false;
+	lan_loop_rx(ni->loop, f, len, FIELD_GET(CA_NI_HDRA_W1_LSPID, hdra_lo));
+	return true;
+}
+
 /* multi-buffer receive: the SOP..EOP descriptor chain Where a ...
  * dev/MEASURED-cortina-ni-rx.c.md sec 23. */
 static inline struct net_device *cortina_ni_rx_wan_dest(u32 hdra_lo, bool *is_l3)
@@ -1107,6 +1117,9 @@ static u32 cortina_ni_rx_frame(struct cortina_ni *ni, unsigned int voq, u64 desc
 		}
 		/* no WAN netdev registered: fall through to eth0 */
 	}
+
+	if (!swid && cortina_ni_rx_looped(ni, buf + off, len, hdra_lo))
+		return rpa;
 
 	/* ★ CPU->LAN egress binding: remember which RJ45 this source ...
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 41. */
@@ -2322,6 +2335,11 @@ static struct cortina_ni *cortina_ni_deepq_ni;
 /* ★★★ THE UNI ADMINISTRATIVE LOCK IS A DESIRED STATE, NOT A ...
  * dev/MEASURED-cortina-ni-rx.c.md sec 74. */
 static u32 cortina_ni_uni_locked_ports;
+#if IS_ENABLED(CONFIG_LAN_LOOP)
+static u32 cortina_ni_uni_loop_ports;	/* held down for a LAN loop, beside the lock */
+#else
+static const u32 cortina_ni_uni_loop_ports;
+#endif
 
 /* ★★★ ONE OUTERMOST LOCK, AND A NON-TORN WORD IS NOT ENOUGH. ...
  * dev/MEASURED-cortina-ni-rx.c.md sec 75. */
@@ -2334,13 +2352,19 @@ bool cortina_ni_uni_port_locked(unsigned int port)
 }
 EXPORT_SYMBOL_GPL(cortina_ni_uni_port_locked);
 
+bool cortina_ni_uni_port_down(unsigned int port)
+{
+	return cortina_ni_uni_port_locked(port) ||
+	       (port < CA_NI_GPHY_COUNT && (READ_ONCE(cortina_ni_uni_loop_ports) & BIT(port)));
+}
+
 /* One read-modify-write of a port's global config with the ...
  * dev/MEASURED-cortina-ni-rx.c.md sec 76. */
 void cortina_ni_uni_port_glb_rmw(struct cortina_ni *ni, unsigned int port,
 				 u32 clr, u32 set, u32 down_bit)
 {
 	mutex_lock(&cortina_ni_uni_lock);
-	if (cortina_ni_uni_port_locked(port)) {
+	if (cortina_ni_uni_port_down(port)) {
 		set |= down_bit;
 		clr &= ~down_bit;
 	} else {
@@ -2352,36 +2376,25 @@ void cortina_ni_uni_port_glb_rmw(struct cortina_ni *ni, unsigned int port,
 }
 EXPORT_SYMBOL_GPL(cortina_ni_uni_port_glb_rmw);
 
-int cortina_ni_uni_admin_set(unsigned int port, bool locked)
+/* Drive @port to what its lock and its loop hold ask, under cortina_ni_uni_lock. */
+static int cortina_ni_uni_gate__locked(unsigned int port)
 {
+	bool down = cortina_ni_uni_port_down(port);
 	struct cortina_ni *ni;
 	void __iomem *gphy, *bank;
-	u32 want, val, glb, mac;
+	u32 val, glb, mac;
 	int rc = 0;
-
-	if (port >= CA_NI_GPHY_COUNT)
-		return -EINVAL;
-
-	mutex_lock(&cortina_ni_uni_lock);
-	/* ★ THE DESIRED STATE IS RECORDED FIRST AND UNCONDITIONALLY.  Even with
-	 *   no NI to drive yet, the next establish or link-up honours it -- so a
-	 *   lock the OLT set during probe is late, never lost. */
-	want = READ_ONCE(cortina_ni_uni_locked_ports);
-	want = locked ? (want | BIT(port)) : (want & ~BIT(port));
-	WRITE_ONCE(cortina_ni_uni_locked_ports, want);
 
 	/* ⚠ EVERY DEREFERENCE OF ni HAPPENS UNDER THIS LOCK, the dev_info included.
 	 *   unpublish() takes the same lock before nulling the publication, so a
 	 *   captured pointer cannot outlive the object. */
 	ni = READ_ONCE(cortina_ni_deepq_ni);
-	if (!ni || !ni->mii) {
-		mutex_unlock(&cortina_ni_uni_lock);
+	if (!ni || !ni->mii)
 		return -ENODEV;		/* recorded, NOT applied: the caller retries */
-	}
 
 	/* ★★ BOTH DIRECTIONS, TOGETHER. Driving only the RX gate ...
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 77. */
-	if (locked) {
+	if (down) {
 		ni_rmw(ni, CA_NI_PORT_RXMAC_CFG(port), CA_NI_PORT_RXMAC_RX_EN, 0);
 		ni_rmw(ni, CA_NI_PORT_GLB_CFG(port), 0,
 		       CA_NI_PORT_GLB_PWR_DWN_RX | CA_NI_PORT_GLB_PWR_DWN_TX);
@@ -2397,12 +2410,12 @@ int cortina_ni_uni_admin_set(unsigned int port, bool locked)
 	 *    the safe answer is to leave the obligation PENDING. */
 	glb = readl(ni_base(ni) + CA_NI_PORT_GLB_CFG(port));
 	mac = readl(ni_base(ni) + CA_NI_PORT_RXMAC_CFG(port));
-	if (!!(glb & CA_NI_PORT_GLB_PWR_DWN_RX) != locked ||
-	    !!(glb & CA_NI_PORT_GLB_PWR_DWN_TX) != locked ||
-	    !!(mac & CA_NI_PORT_RXMAC_RX_EN) == locked) {
+	if (!!(glb & CA_NI_PORT_GLB_PWR_DWN_RX) != down ||
+	    !!(glb & CA_NI_PORT_GLB_PWR_DWN_TX) != down ||
+	    !!(mac & CA_NI_PORT_RXMAC_RX_EN) == down) {
 		dev_err(ni->dev,
 			"UNI port %u: the MAC did not take the %s (glb=0x%08x rxmac=0x%08x)\n",
-			port, locked ? "lock" : "unlock", glb, mac);
+			port, down ? "power-down" : "power-up", glb, mac);
 		rc = -EIO;
 	}
 
@@ -2413,33 +2426,69 @@ int cortina_ni_uni_admin_set(unsigned int port, bool locked)
 		 *   happened at all. */
 		dev_err(ni->dev,
 			"UNI port %u: no GPHY window, the PHY half of the %s was not applied\n",
-			port, locked ? "lock" : "unlock");
+			port, down ? "power-down" : "power-up");
 		rc = rc ? rc : -ENODEV;
 	} else {
 		bank = gphy + CA_NI_GPHY_BANK(port);
 		mutex_lock(&ni->mii->mdio_lock);
 		val = readl(bank + CA_NI_GPHY_BMCR);
-		writel(locked ? (val | CA_NI_GPHY_BMCR_PDOWN)
+		writel(down ? (val | CA_NI_GPHY_BMCR_PDOWN)
 			      : (val & ~CA_NI_GPHY_BMCR_PDOWN),
 		       bank + CA_NI_GPHY_BMCR);
 		val = readl(bank + CA_NI_GPHY_BMCR);
 		mutex_unlock(&ni->mii->mdio_lock);
-		if (!!(val & CA_NI_GPHY_BMCR_PDOWN) != locked) {
+		if (!!(val & CA_NI_GPHY_BMCR_PDOWN) != down) {
 			dev_err(ni->dev,
 				"UNI port %u: the PHY did not take the %s (bmcr=0x%08x)\n",
-				port, locked ? "lock" : "unlock", val);
+				port, down ? "power-down" : "power-up", val);
 			rc = rc ? rc : -EIO;
 		}
 	}
 
+	return rc;
+}
+
+int cortina_ni_uni_admin_set(unsigned int port, bool locked)
+{
+	u32 want;
+	int rc;
+
+	if (port >= CA_NI_GPHY_COUNT)
+		return -EINVAL;
+
+	mutex_lock(&cortina_ni_uni_lock);
+	/* ★ THE DESIRED STATE IS RECORDED FIRST AND UNCONDITIONALLY.  Even with
+	 *   no NI to drive yet, the next establish or link-up honours it -- so a
+	 *   lock the OLT set during probe is late, never lost. */
+	want = READ_ONCE(cortina_ni_uni_locked_ports);
+	want = locked ? (want | BIT(port)) : (want & ~BIT(port));
+	WRITE_ONCE(cortina_ni_uni_locked_ports, want);
+	rc = cortina_ni_uni_gate__locked(port);
 	if (!rc)
-		dev_info(ni->dev, "UNI port %u %s\n", port,
-			 locked ? "LOCKED (RXMAC off, RX and PHY powered down)"
-				: "unlocked");
+		dev_info(cortina_ni_deepq_ni->dev, "UNI port %u %s\n", port,
+			 locked ? "LOCKED (RXMAC off, RX and PHY powered down)" :
+			 cortina_ni_uni_port_down(port) ? "unlocked, still down for a LAN loop" : "unlocked");
 	mutex_unlock(&cortina_ni_uni_lock);
 	return rc;
 }
 EXPORT_SYMBOL_GPL(cortina_ni_uni_admin_set);
+
+#if IS_ENABLED(CONFIG_LAN_LOOP)
+int cortina_ni_uni_loop_set(unsigned int port, bool down)
+{
+	u32 want;
+	int rc;
+
+	if (port >= CA_NI_GPHY_COUNT)
+		return -EINVAL;
+	mutex_lock(&cortina_ni_uni_lock);
+	want = cortina_ni_uni_loop_ports;
+	WRITE_ONCE(cortina_ni_uni_loop_ports, down ? want | BIT(port) : want & ~BIT(port));
+	rc = cortina_ni_uni_gate__locked(port);
+	mutex_unlock(&cortina_ni_uni_lock);
+	return rc;
+}
+#endif
 
 /* Speed and duplex a GPHY with its link up runs; 0 Mbit/s while its negotiation is not complete. */
 static int cortina_ni_gphy_mode(struct mii_bus *mii, int addr, int bmsr, unsigned int *mbps, bool *full)
@@ -2626,7 +2675,7 @@ static void cortina_ni_rx_enable_internal_ports(struct cortina_ni *ni)
 	/* ★ A SIXTH RESTORING WRITER. This runs during probe and ...
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 175. */
 	for (p = 1; p < CA_NI_PORT_MAC_COUNT; p++) {
-		if (cortina_ni_uni_port_locked(p)) {
+		if (cortina_ni_uni_port_down(p)) {
 			writel(CA_NI_PORT_TXMAC_EN_VAL,
 			       ni_base(ni) + CA_NI_PORT_TXMAC_CFG(p));
 			writel(CA_NI_PORT_RX_CNTRL_STOCK_VAL,
@@ -4035,7 +4084,7 @@ static void cortina_ni_rx_gphy_intf_establish_locked(struct cortina_ni *ni,
 	 * this the 1 Hz recovery work undoes an administrative lock within a
 	 * second of it being applied, and nothing reports that it did. */
 	val = readl(bank + CA_NI_GPHY_BMCR);
-	if (cortina_ni_uni_port_locked(port))
+	if (cortina_ni_uni_port_down(port))
 		writel(val | CA_NI_GPHY_BMCR_PDOWN, bank + CA_NI_GPHY_BMCR);
 	else
 		writel(val & ~CA_NI_GPHY_BMCR_PDOWN, bank + CA_NI_GPHY_BMCR);
@@ -4249,7 +4298,7 @@ void cortina_ni_rx_link_up(struct cortina_ni *ni)
 		for (p = 0; p < CA_NI_GPHY_COUNT; p++) {
 			/* a locked UNI is not re-armed by someone else's
 			 * link-up: it stays powered down with its RXMAC off */
-			if (cortina_ni_uni_port_locked(p)) {
+			if (cortina_ni_uni_port_down(p)) {
 				ni_rmw(ni, CA_NI_PORT_GLB_CFG(p), 0,
 				       CA_NI_PORT_GLB_PWR_DWN_RX);
 				ni_rmw(ni, CA_NI_PORT_RXMAC_CFG(p),
@@ -4309,7 +4358,7 @@ void cortina_ni_rx_open(struct cortina_ni *ni)
 	/* port-0 MAC RX on (M2b left it off), stock pattern 0x3001: ...
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 134. */
 	mutex_lock(&cortina_ni_uni_lock);
-	if (cortina_ni_uni_port_locked(CA_NI_RX_PORT)) {
+	if (cortina_ni_uni_port_down(CA_NI_RX_PORT)) {
 		ni_rmw(ni, CA_NI_PORT_RXMAC_CFG(CA_NI_RX_PORT),
 		       CA_NI_PORT_RXMAC_RX_EN, 0);
 		ni_rmw(ni, CA_NI_PORT_GLB_CFG(CA_NI_RX_PORT), 0,

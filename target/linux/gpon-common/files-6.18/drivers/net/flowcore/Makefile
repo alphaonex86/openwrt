@@ -2,6 +2,7 @@
 # drivers/net/flowcore: the hardware-decoupled half of flow offload and the hoisted pure logic,
 # each object gated on the same symbol as the shell it serves (no foreign code in an image).
 obj-y += flowcore_hash.o
+obj-$(CONFIG_LAN_LOOP) += lan_loop.o
 
 # cg_sn_parse wraps the core's gpon_sn_parse().
 ccflags-y += -I$(srctree)/drivers/net/gpon

@@ -548,6 +548,7 @@ source "drivers/net/fddi/Kconfig"
 # Kconfig declares GPON_CORE, which each vendor GPON driver selects.
 # --- end GPON common layer ----------------------------------------------
 source "drivers/net/gpon/Kconfig"
+source "drivers/net/flowcore/Kconfig"
 
 # Not network: the ONU board policy, kept in the one tree every ONU target compiles.
 config ONU_HALT_RESET

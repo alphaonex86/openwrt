@@ -307,7 +307,7 @@ struct luna_eth {
 	u32		dbg_omci_rxlen;	/* length of the last OMCI frame */
 	u8		dbg_omci_rxbuf[48];	/* the last DS OMCI baseline message */
 
-	struct luna_loop	*loop;	/* LAN loop detection (luna_loop.c) */
+	struct lan_loop		*loop;	/* LAN loop detection (lan_loop.c, luna_loop.c) */
 };
 
 static struct luna_eth *g_ep;	/* single-instance, for /proc diag */
@@ -2021,7 +2021,7 @@ static int luna_eth_open(struct net_device *ndev)
 		if (ret)
 			return ret;
 		luna_mib_phy_reapply(ndev);
-		luna_loop_start(ep->loop);
+		lan_loop_start(ep->loop);
 	}
 	netif_carrier_on(ndev);
 	netif_start_queue(ndev);
@@ -2426,7 +2426,7 @@ static int luna_uni_admin_set(void *cookie, unsigned int port, bool locked)
 	WRITE_ONCE(luna_uni_locked_ports,
 		   locked ? (luna_uni_locked_ports | BIT(port))
 			  : (luna_uni_locked_ports & ~BIT(port)));
-	rc = luna_chip_port_gate__locked(ep, port, locked || luna_loop_port_down(ep->loop, port),
+	rc = luna_chip_port_gate__locked(ep, port, locked || lan_loop_port_down(ep->loop, port),
 					!locked, "UNI", &bmcr, &mode);
 	mutex_unlock(&luna_chip_gphy_lock);
 	if (rc)
@@ -2482,7 +2482,7 @@ static int luna_loop_xmit(struct net_device *ndev, struct sk_buff *skb, unsigned
 	return -EBUSY;
 }
 
-static const struct luna_loop_ops luna_eth_loop_ops = {
+static const struct lan_loop_ops luna_eth_loop_ops = {
 	.gate	= luna_loop_gate,
 	.xmit	= luna_loop_xmit,
 };

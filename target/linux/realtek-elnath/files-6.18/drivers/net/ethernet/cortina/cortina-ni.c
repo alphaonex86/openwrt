@@ -1136,6 +1136,12 @@ static int cortina_ni_probe_engine(struct platform_device *pdev)
 			dev_warn(dev, "socket flower offload disabled (%d)\n", ret);
 	}
 
+	if (IS_ENABLED(CONFIG_LAN_LOOP)) {
+		ret = cortina_ni_loop_attach(ni);
+		if (ret)
+			return ret;
+	}
+
 	/* ★ EVERY hand-debugging dump this driver has, in ONE generic ...
 	 * dev/MEASURED-cortina-ni.c.md sec 28. */
 	cortina_ni_debugfs_init(ni);
@@ -1153,6 +1159,9 @@ static int cortina_ni_probe_engine(struct platform_device *pdev)
 	ret = eth_ports_publish(dev, &ni->ports);
 	if (ret)
 		return ret;
+
+	if (IS_ENABLED(CONFIG_LAN_LOOP))
+		lan_loop_start(ni->loop);
 
 	dev_info(dev, "M2c probe complete\n");
 	return 0;

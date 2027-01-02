@@ -21,6 +21,7 @@
 #include "eth_port_netdev.h"
 #include "eth_regs_dump.h"
 #include "eth_rx_geom.h"	/* the one RX frame geometry, chains included */
+#include "lan_loop.h"
 #include "restart_budget.h"
 
 
@@ -90,9 +91,11 @@ u32 cortina_ni_rx_cb_port_free_word(struct cortina_ni *ni, unsigned int port);
 /* -1 when the MDIO read failed: "could not ask" is not "no link". */
 int cortina_ni_rx_phy_link(struct cortina_ni *ni, unsigned int port);
 
-/* Is this switch port administratively LOCKED by the OLT?  Consulted by every
- * writer in this driver that would otherwise restore a port. */
+/* Is this switch port administratively LOCKED by the OLT? */
 bool cortina_ni_uni_port_locked(unsigned int port);
+
+/* Is it held down, by that lock or for a LAN loop?  What every writer that would restore a port asks. */
+bool cortina_ni_uni_port_down(unsigned int port);
 
 /* One RMW of a port's global config with the administrative power-down bit
  * decided inside the critical section, so a stale decision cannot undo a lock
@@ -102,6 +105,12 @@ void cortina_ni_uni_port_glb_rmw(struct cortina_ni *ni, unsigned int port,
 
 /* Drive one UNI's administrative state. -> 0 applied, ... -- dev/MEASURED-cortina-ni.h.md sec 4. */
 int cortina_ni_uni_admin_set(unsigned int port, bool locked);
+
+/* Hold @port down for a LAN loop, or end that hold: an OLT lock outlives it. -> 0 applied, or -errno. Sleeps. */
+int cortina_ni_uni_loop_set(unsigned int port, bool down);
+
+/* LAN loop detection (lan_loop.c) on the copper ports; only with CONFIG_LAN_LOOP. */
+int cortina_ni_loop_attach(struct cortina_ni *ni);
 
 /* The link one UNI's GPHY runs. -> 0, or -errno: it could not be read. Sleeps (MDIO). */
 int cortina_ni_uni_link_get(unsigned int port, bool *up, unsigned int *mbps, bool *full);
@@ -385,6 +394,7 @@ struct cortina_ni {
 		struct restart_budget	budget;
 	} gphy_state;
 #endif
+	struct lan_loop		*loop;	/* NULL without CONFIG_LAN_LOOP */
 };
 
 /* DS PON control-frame hand-off: the NI CPU-RX path ... -- dev/MEASURED-cortina-ni.h.md sec 12. */

@@ -1489,6 +1489,44 @@ static netdev_tx_t cortina_ni_port_xmit(struct sk_buff *skb, struct net_device *
 	return cortina_ni_xmit_ports(skb, ndev, BIT(port));
 }
 
+#if IS_ENABLED(CONFIG_LAN_LOOP)
+/* A loop probe out of one port. A port without a link has no loop, and would only queue it. */
+static int cortina_ni_loop_xmit(struct net_device *ndev, struct sk_buff *skb, unsigned int port)
+{
+	struct cortina_ni *ni = *(struct cortina_ni **)netdev_priv(ndev);
+	netdev_tx_t rc;
+
+	if (!(READ_ONCE(ni->tx->lan_link) & BIT(port))) {
+		dev_kfree_skb_any(skb);
+		return 0;
+	}
+	local_bh_disable();	/* as the stack calls the xmit */
+	rc = cortina_ni_xmit_ports(skb, ndev, BIT(port));
+	local_bh_enable();
+	if (rc != NETDEV_TX_BUSY)
+		return 0;
+	dev_kfree_skb_any(skb);
+	return -EBUSY;
+}
+
+static int cortina_ni_loop_gate(struct net_device *ndev, unsigned int port, bool down)
+{
+	return cortina_ni_uni_loop_set(port, down);
+}
+
+static const struct lan_loop_ops cortina_ni_loop_ops = {
+	.gate	= cortina_ni_loop_gate,
+	.xmit	= cortina_ni_loop_xmit,
+};
+
+int cortina_ni_loop_attach(struct cortina_ni *ni)
+{
+	ni->loop = lan_loop_attach(ni->dev, ni->tx->netdev, GENMASK(CA_NI_LAN_PORT_COUNT - 1, 0),
+				   &cortina_ni_loop_ops, NULL, NULL);
+	return ni->loop ? 0 : -ENOMEM;
+}
+#endif
+
 static void cortina_ni_port_link_up(void *owner, unsigned int port, const struct phy_device *phydev)
 {
 	cortina_ni_link_mirror(owner, port, phydev);

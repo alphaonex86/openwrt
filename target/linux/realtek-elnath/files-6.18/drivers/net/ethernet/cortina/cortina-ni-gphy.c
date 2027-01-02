@@ -102,7 +102,7 @@ static int ca_gphy_bring_up__locked(struct cortina_ni *ni, const struct eth_gphy
 		ret = rtl_gphy_write_rows(&phy, ca_gphy_port_cfg, ARRAY_SIZE(ca_gphy_port_cfg));
 		if (!ret)
 			ret = rtl_gphy_modify(&phy, CA_GPHY_OCP_MII(MII_BMCR), 0,
-					      cortina_ni_uni_port_locked(phy.port) ? BMCR_PDOWN : BMCR_ANRESTART);
+					      cortina_ni_uni_port_down(phy.port) ? BMCR_PDOWN : BMCR_ANRESTART);
 		err = err ? err : ret;
 	}
 	return err;

@@ -17,111 +17,12 @@
  *
  * Copyright (C) 2026 Confiared <contact@confiared.com>
  */
-#if IS_ENABLED(CONFIG_IP_MROUTE) && IS_ENABLED(CONFIG_BRIDGE_IGMP_SNOOPING) && \
-	IS_ENABLED(CONFIG_NET_SWITCHDEV)
-#include <linux/if_bridge.h>
-#include <linux/mroute.h>
-#include <linux/mroute_base.h>
+#ifdef ETH_IPMR_WATCH
 #include <net/arp.h>
-#include <net/fib_notifier.h>
-#include <net/route.h>
-#include <net/switchdev.h>
 
 #define IPMC_TRAN(i)		(0x2A0C0 + 4 * (i))
 #define LUT_CFG_IPMC_DIP_HASH	BIT(23)	/* IPv4 groups keyed by DIP + FID/VID, not by MAC */
 #define SW_TBL_VLAN_RD(vid)	(SW_TBL_VLAN_WR(vid) & ~L2_CMD_WR)
-
-static void ipmc_sg_note(struct rtl9602c_ipmc *m, const struct mfc_cache *c, bool del)
-{
-	const struct mr_mfc *r = &c->_c;
-	struct ipmc_sg s = { .src = ntohl(c->mfc_origin), .grp = ntohl(c->mfc_mcastgrp),
-			     .parent = r->mfc_parent };
-	unsigned int i, v;
-
-	for (v = r->mfc_un.res.minvif; v < r->mfc_un.res.maxvif && v < IPMC_VIFS; v++)
-		if (r->mfc_un.res.ttls[v] < 255)
-			s.oifs |= BIT(v);
-	for (i = 0; i < m->n_sg; i++)
-		if (m->sg[i].src == s.src && m->sg[i].grp == s.grp)
-			break;
-	if (del) {
-		if (i < m->n_sg)
-			m->sg[i] = m->sg[--m->n_sg];
-		if (!m->n_sg)
-			m->lost = false;
-		return;
-	}
-	if (i == m->n_sg) {
-		if (m->n_sg == IPMC_GROUPS) {
-			m->lost = true;	/* an untracked sibling could forbid a group */
-			return;
-		}
-		m->n_sg++;
-	}
-	m->sg[i] = s;
-}
-
-/* Atomic context: copy, then let the work program the switch. */
-static int rtl9602c_ipmc_fib_event(struct notifier_block *nb, unsigned long event, void *ptr)
-{
-	struct rtl9602c_ipmc *m = container_of(nb, struct rtl9602c_ipmc, fib_nb);
-	struct vif_entry_notifier_info *vif = ptr;
-	struct mfc_entry_notifier_info *mfc = ptr;
-
-	if (vif->info.family != RTNL_FAMILY_IPMR)
-		return NOTIFY_DONE;
-	spin_lock_bh(&m->lock);
-	switch (event) {
-	case FIB_EVENT_VIF_ADD:
-	case FIB_EVENT_VIF_DEL:
-		m->n_vif += event == FIB_EVENT_VIF_ADD ? 1 : -1;
-		if (vif->tb_id == RT_TABLE_DEFAULT && vif->vif_index < IPMC_VIFS)
-			m->vif_ifindex[vif->vif_index] =
-				event == FIB_EVENT_VIF_ADD ? vif->dev->ifindex : 0;
-		break;
-	case FIB_EVENT_ENTRY_ADD:
-	case FIB_EVENT_ENTRY_REPLACE:
-	case FIB_EVENT_ENTRY_DEL:
-		if (mfc->tb_id == RT_TABLE_DEFAULT)
-			ipmc_sg_note(m, (const struct mfc_cache *)mfc->mfc,
-				     event == FIB_EVENT_ENTRY_DEL);
-		break;
-	default:
-		spin_unlock_bh(&m->lock);
-		return NOTIFY_DONE;
-	}
-	spin_unlock_bh(&m->lock);
-	mod_delayed_work(system_wq, &m->sync, 0);
-	return NOTIFY_DONE;
-}
-
-/* A port joined or left a group: who the CPU must still serve may have changed. */
-static int rtl9602c_ipmc_mdb_event(struct notifier_block *nb, unsigned long event, void *ptr)
-{
-	struct rtl9602c_ipmc *m = container_of(nb, struct rtl9602c_ipmc, mdb_nb);
-	struct switchdev_notifier_port_obj_info *info = ptr;
-
-	if ((event == SWITCHDEV_PORT_OBJ_ADD || event == SWITCHDEV_PORT_OBJ_DEL) &&
-	    info->obj->id == SWITCHDEV_OBJ_ID_PORT_MDB)
-		mod_delayed_work(system_wq, &m->sync, 0);
-	return NOTIFY_DONE;
-}
-
-static bool ipmc_src_via_wan(struct luna_eth *ep, u32 src)
-{
-	struct flowi4 fl4 = { .daddr = htonl(src) };
-	struct net_device *dev;
-	struct rtable *rt;
-	bool wan;
-
-	rt = ip_route_output_key(dev_net(ep->ndev), &fl4);
-	if (IS_ERR(rt))
-		return false;
-	dev = rt->dst.dev;
-	wan = dev == ep->wan_ndev || (is_vlan_dev(dev) && vlan_dev_real_dev(dev) == ep->wan_ndev);
-	ip_rt_put(rt);
-	return wan;
-}
 
 /* Nothing else ARPs for an on-link source (an IPTV server in the WAN subnet): ask, so
  * the retry finds the next hop the interface tables need. */
@@ -144,73 +45,12 @@ static void ipmc_kick_next_hop(struct luna_eth *ep, u32 src)
 	ip_rt_put(rt);
 }
 
-/* -> the (S,G) count copied to m->snap, with every VIF classified and the groups a
- * non-switch bridge port joined in m->keep_cpu; 0 and m->why when none may route. */
-static unsigned int ipmc_snapshot(struct luna_eth *ep, struct rtl9602c_ipmc *m)
+/* Every wired port sits behind the one LAN netdev. */
+static u32 ipmc_ports(void *ctx, const struct net_device *dev)
 {
-	int ifindex[IPMC_VIFS];
-	struct net_device *br, *dev;
-	struct br_ip_list *e, *tmp;
-	LIST_HEAD(joined);
-	unsigned int v, n_sg = 0;
+	struct luna_eth *ep = ctx;
 
-	m->n_keep = 0;
-	rtnl_lock();
-	m->cpu.n = 0;
-	if (ep->wan_ndev)
-		eth_mc_wan_joins(ep->wan_ndev, &m->cpu);
-	br = netdev_master_upper_dev_get(ep->ndev);
-	spin_lock_bh(&m->lock);
-	m->sg_lost = m->lost;
-	n_sg = m->n_snap = m->lost ? 0 : m->n_sg;
-	memcpy(m->snap, m->sg, n_sg * sizeof(*m->sg));
-	memcpy(ifindex, m->vif_ifindex, sizeof(ifindex));
-	spin_unlock_bh(&m->lock);
-
-	for (v = 0; v < IPMC_VIFS; v++) {
-		dev = ifindex[v] ? __dev_get_by_index(dev_net(ep->ndev), ifindex[v]) : NULL;
-		m->vif_vid[v] = 0;
-		if (!dev) {
-			m->vif_kind[v] = IPMC_VIF_NONE;
-		} else if (dev == br) {
-			m->vif_kind[v] = IPMC_VIF_LAN;
-		} else if (dev == ep->wan_ndev ||
-			   (is_vlan_dev(dev) && vlan_dev_real_dev(dev) == ep->wan_ndev)) {
-			m->vif_kind[v] = IPMC_VIF_WAN;
-			m->vif_vid[v] = is_vlan_dev(dev) ? vlan_dev_vlan_id(dev) : 0;
-		} else {
-			m->vif_kind[v] = IPMC_VIF_OTHER;
-		}
-	}
-	if (m->sg_lost) {
-		m->why = "more (S,G) routes than tracked";
-		goto out;
-	}
-	if (!n_sg)
-		m->why = "no multicast route";
-	if (!br || !netif_is_bridge_master(br) || !br_multicast_enabled(br)) {
-		m->why = "the LAN port is in no bridge running IGMP snooping";
-		n_sg = 0;
-		goto out;
-	}
-	for (v = 0; v < n_sg; v++)
-		m->snap[v].via_wan = ipmc_src_via_wan(ep, m->snap[v].src);
-	br_multicast_list_adjacent(ep->ndev, &joined);
-	list_for_each_entry_safe(e, tmp, &joined, list) {
-		if (e->addr.proto == htons(ETH_P_IP)) {
-			if (m->n_keep < IPMC_GROUPS)
-				m->keep_cpu[m->n_keep++] = ntohl(e->addr.dst.ip4);
-			else
-				n_sg = 0;	/* a WiFi group not tracked: route nothing */
-		}
-		list_del(&e->list);
-		kfree(e);
-	}
-	if (!n_sg && m->n_keep >= IPMC_GROUPS)
-		m->why = "more groups joined beyond the switch than tracked";
-out:
-	rtnl_unlock();
-	return n_sg;
+	return dev == ep->ndev;
 }
 
 /* The LAN interface row the TRAN entry rewrites through, programmed as the first
@@ -231,7 +71,7 @@ static int ipmc_provision(struct luna_eth *ep, u32 src)
 	}
 	mutex_unlock(&rtl9602c_l34_tc_mutex);
 	if (ret)
-		ep->cs.l34.ipmc.why = why;
+		ep->cs.l34.ipmc.r.why = why;
 	return ret;
 }
 
@@ -348,9 +188,9 @@ static int ipmc_add_cb(void *ctx, struct eth_mc_entry *e)
 /* Encode next[*n]: the routed group `s` toward the LAN ports, else the join `k` toward the CPU.
  * -> false when its VLAN cannot be read. */
 static bool ipmc_encode(struct luna_eth *ep, struct rtl9602c_ipmc *m, unsigned int n,
-			const struct ipmc_sg *s, const struct eth_mc_key *k)
+			const struct eth_ipmr_sg *s, const struct eth_mc_key *k)
 {
-	u16 vid = s ? (s->parent < IPMC_VIFS ? m->vif_vid[s->parent] : 0) : k->vid, key;
+	u16 vid = s ? (s->parent < ETH_IPMR_VIFS ? m->r.vif_vid[s->parent] : 0) : k->vid, key;
 	struct eth_mc_entry *e = &m->next[n];
 	u8 lan = BIT(ep->swm->n_copper) - 1;
 	u32 vlan;
@@ -374,7 +214,7 @@ static bool ipmc_encode(struct luna_eth *ep, struct rtl9602c_ipmc *m, unsigned i
 	return true;
 }
 
-/* Under l34.lock: the LUT holds exactly the n_want routed groups of m->want, and an entry toward
+/* Under l34.lock: the LUT holds exactly the routed groups of m->r.want, and an entry toward
  * the CPU for every other group the host joined on the WAN or ipmr routes from it.
  * -> false when one of them is not in the LUT: the fibre's multicast must then reach the CPU. */
 static bool ipmc_apply(struct luna_eth *ep, struct rtl9602c_ipmc *m, unsigned int n_want)
@@ -388,12 +228,15 @@ static bool ipmc_apply(struct luna_eth *ep, struct rtl9602c_ipmc *m, unsigned in
 		l34_wr(l, IPMC_TRAN(L34_NETIF_LAN), l34_ipmc_tran_encode(lan, L34_NETIF_LAN));
 	l34_wr(l, SW_LUT_CFG, l34_rd(l, SW_LUT_CFG) | LUT_CFG_IPMC_DIP_HASH);
 	for (i = 0; i < n_want; i++)
-		if (ipmc_encode(ep, m, n, &m->snap[m->want[i]], NULL))
+		if (ipmc_encode(ep, m, n, &m->r.snap[m->r.want[i]], NULL))
 			n++;
 	/* a group ipmr routes from the WAN, not by the switch: the CPU needs its frames */
-	for (i = 0; i < m->n_snap; i++)
-		if (m->snap[i].parent < IPMC_VIFS && m->vif_kind[m->snap[i].parent] == IPMC_VIF_WAN)
-			eth_mc_key_add(&m->cpu, m->snap[i].grp, NULL, m->vif_vid[m->snap[i].parent]);
+	for (i = 0; i < m->r.n_snap; i++) {
+		const struct eth_ipmr_sg *s = &m->r.snap[i];
+
+		if (s->parent < ETH_IPMR_VIFS && m->r.vif_kind[s->parent] == ETH_IPMR_VIF_WAN)
+			eth_mc_key_add(&m->cpu, s->grp, NULL, m->r.vif_vid[s->parent]);
+	}
 	for (i = 0; i < m->cpu.n && n < MC_ENTRIES; i++)
 		if (ipmc_encode(ep, m, n, NULL, &m->cpu.k[i]))
 			eth_mc_next_keep(m->next, &n, mc_same_key);
@@ -409,46 +252,43 @@ static bool ipmc_apply(struct luna_eth *ep, struct rtl9602c_ipmc *m, unsigned in
 /* ndo_set_rx_mode of the WAN, atomic: the host joined or left a group there. */
 static void rtl9602c_ipmc_kick(struct luna_eth *ep)
 {
-	struct rtl9602c_ipmc *m = &ep->cs.l34.ipmc;
-
-	if (READ_ONCE(m->watching))
-		mod_delayed_work(system_wq, &m->sync, 0);
+	eth_ipmr_kick(&ep->cs.l34.ipmc.r);
 }
 
 static void rtl9602c_ipmc_sync(struct work_struct *work)
 {
-	struct rtl9602c_ipmc *m = container_of(to_delayed_work(work), struct rtl9602c_ipmc, sync);
+	struct rtl9602c_ipmc *m = container_of(to_delayed_work(work), struct rtl9602c_ipmc, r.sync);
 	struct luna_eth *ep = container_of(m, struct luna_eth, cs.l34.ipmc);
-	unsigned int n_sg, n_want = 0;
 	bool all;
 	int ret;
 
-	if (!READ_ONCE(m->watching))
+	if (!READ_ONCE(m->r.watching))
 		return;
-	n_sg = ipmc_snapshot(ep, m);
-	if (n_sg) {
-		n_want = l34_ipmc_wanted(m->snap, n_sg, m->vif_kind, m->keep_cpu, m->n_keep,
-					 m->want, IPMC_GROUPS);
-		m->why = n_want ? NULL : "no route goes from the WAN to the LAN bridge alone";
-	}
-	if (n_want) {
-		ret = ipmc_provision(ep, m->snap[m->want[0]].src);
+	rtnl_lock();
+	m->cpu.n = 0;
+	if (ep->wan_ndev)
+		eth_mc_wan_joins(ep->wan_ndev, &m->cpu);
+	eth_ipmr_decide(&m->r, netdev_master_upper_dev_get(ep->ndev), ep->wan_ndev, ipmc_ports, ep);
+	rtnl_unlock();
+	if (m->r.n_want) {
+		u32 src = m->r.snap[m->r.want[0]].src;
+
+		ret = ipmc_provision(ep, src);
 		if (ret == -EAGAIN) {	/* next hop or WAN address not there yet: the stream must not wait for another event */
-			ipmc_kick_next_hop(ep, m->snap[m->want[0]].src);
-			mod_delayed_work(system_wq, &m->sync, HZ / 10);	/* ARP answers in ms; each 1 s of wait is 1 s of a stream on the CPU */
+			ipmc_kick_next_hop(ep, src);
+			mod_delayed_work(system_wq, &m->r.sync, HZ / 10);	/* ARP answers in ms; each 1 s of wait is 1 s of a stream on the CPU */
 		}
 		if (ret)
-			n_want = 0;
+			m->r.n_want = 0;
 	}
 	mutex_lock(&ep->cs.l34.lock);
-	all = ipmc_apply(ep, m, n_want);
-	m->n_want = n_want;
+	all = ipmc_apply(ep, m, m->r.n_want);
 	mutex_unlock(&ep->cs.l34.lock);
 	if (ep->wan_ndev) {
 		WRITE_ONCE(m->promiscuity, READ_ONCE(ep->wan_ndev->promiscuity));
 		WRITE_ONCE(m->capturers, eth_mc_capturers(m->promiscuity, READ_ONCE(ep->wan_ndev->uc_promisc)));
 	}
-	WRITE_ONCE(m->overflow, !all || m->sg_lost);
+	WRITE_ONCE(m->overflow, !all || m->r.sg_lost);
 	rtl9602c_pon_mc_policy(ep);
 }
 
@@ -457,12 +297,9 @@ static void rtl9602c_ipmc_stop(void *data)
 	struct luna_eth *ep = data;
 	struct rtl9602c_ipmc *m = &ep->cs.l34.ipmc;
 
-	WRITE_ONCE(m->watching, false);
-	unregister_fib_notifier(&init_net, &m->fib_nb);
-	unregister_switchdev_blocking_notifier(&m->mdb_nb);
-	cancel_delayed_work_sync(&m->sync);
+	eth_ipmr_stop(&m->r);
 	rtl9602c_pon_mc_policy(ep);
-	m->n_snap = m->cpu.n = 0;
+	m->r.n_snap = m->cpu.n = 0;
 	mutex_lock(&ep->cs.l34.lock);
 	ipmc_apply(ep, m, 0);
 	mutex_unlock(&ep->cs.l34.lock);
@@ -473,26 +310,10 @@ static void rtl9602c_ipmc_stop(void *data)
 static int rtl9602c_ipmc_start(struct luna_eth *ep)
 {
 	struct rtl9602c_ipmc *m = &ep->cs.l34.ipmc;
-	int ret;
 
-	spin_lock_init(&m->lock);
-	INIT_DELAYED_WORK(&m->sync, rtl9602c_ipmc_sync);
 	m->cpu.k = m->cpu_key;
 	m->cpu.max = MC_CPU_KEYS;
-	m->why = "no multicast route yet";
-	m->mdb_nb.notifier_call = rtl9602c_ipmc_mdb_event;
-	ret = register_switchdev_blocking_notifier(&m->mdb_nb);
-	if (ret)
-		return ret;
-	m->fib_nb.notifier_call = rtl9602c_ipmc_fib_event;
-	ret = register_fib_notifier(&init_net, &m->fib_nb, NULL, NULL);
-	if (ret) {
-		unregister_switchdev_blocking_notifier(&m->mdb_nb);
-		return ret;
-	}
-	WRITE_ONCE(m->watching, true);
-	mod_delayed_work(system_wq, &m->sync, 0);	/* the joins made before this moment */
-	return 0;
+	return eth_ipmr_start(&m->r, rtl9602c_ipmc_sync);
 }
 #else
 static void rtl9602c_ipmc_kick(struct luna_eth *ep)
@@ -505,7 +326,7 @@ static void rtl9602c_ipmc_stop(void *data)
 
 static int rtl9602c_ipmc_start(struct luna_eth *ep)
 {
-	ep->cs.l34.ipmc.why = "built without IP_MROUTE, BRIDGE_IGMP_SNOOPING or NET_SWITCHDEV";
+	ep->cs.l34.ipmc.r.why = "built without IP_MROUTE, BRIDGE_IGMP_SNOOPING or NET_SWITCHDEV";
 	return -EOPNOTSUPP;
 }
 #endif

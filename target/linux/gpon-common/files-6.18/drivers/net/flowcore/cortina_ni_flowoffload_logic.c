@@ -99,6 +99,7 @@ void cn_l3e_build_hdri(const struct cn_l3e_key *k, int profile,
 	cn_l3e_hdri_set(h, CN_HDRI_IP_PROTO,   8, k->ip_protocol);
 	cn_l3e_hdri_set(h, CN_HDRI_IP_VER,     1, k->ip_ver);
 	cn_l3e_hdri_set(h, CN_HDRI_IP_VLD,     1, k->ip_vld);
+	cn_l3e_hdri_set(h, CN_HDRI_LSPID,      6, k->lspid);
 	/* profile id stamp -> HDR_I t2_ctrl (mirrors stock; masked under mask 0) */
 	cn_l3e_hdri_set(h, CN_HDRI_T2_CTRL,    4, profile & 0xf);
 

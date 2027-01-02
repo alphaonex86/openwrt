@@ -31,6 +31,7 @@ u32 cn_l3e_proc_parse_ip(const char *s);
 #define CN_HDRI_IP_PROTO		492	/* IP protocol, 8b */
 #define CN_HDRI_IP_VER			504	/* 1b: 0 = IPv4 */
 #define CN_HDRI_IP_VLD			505	/* 1b: 1 = has an IP header */
+#define CN_HDRI_LSPID			822	/* 6b ingress port, from the stock a_cut printer */
 /* profile id stamp: HDR_I t2_ctrl (== the SW key's ctrl_set_id). */
 #define CN_HDRI_T2_CTRL			961	/* 4b, a_cut */
 

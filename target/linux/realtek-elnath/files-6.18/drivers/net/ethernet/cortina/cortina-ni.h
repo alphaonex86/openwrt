@@ -408,6 +408,8 @@ int cortina_ni_pon_tx(const u8 *pdu, unsigned int len);
 /* DS PON DATA (WAN) delivery: frames whose RX HEADER_A.lspid ...
  * dev/MEASURED-cortina-ni.h.md sec 35. */
 void cortina_ni_pon_wan_ndev_set(struct net_device *ndev);
+/* Under RTNL it stays registered. */
+struct net_device *cortina_ni_pon_wan_ndev_get(void);
 /* Every WAN frame's VID, both directions; cortina-gpon renders /proc/gpon_vlan. */
 extern struct gpon_vlan_census cortina_vlan_census;
 /* The OLT's downstream multicast tag control (ME 309/65531 #16), refreshed by cortina-gpon per OMCI message. */
@@ -492,6 +494,8 @@ int cortina_ni_setup_tc(struct net_device *dev, enum tc_setup_type type,
 void cortina_ni_flowoffload_exit(void);
 /* Stop the periodic sweep and wait for it, while its context is still valid. */
 void cortina_ni_flowoffload_quiesce(void);
+void cortina_ni_ipmr_kick(void);
+void cortina_ni_ipmr_stop(void);
 /* true only when the hw_l3_fwd experiment is armed AND the L3FE engine init
  * succeeded; the GPON driver keys the DS data-GEM PDC route on it (LDPID
  * L3_WAN into the L3FE vs the proven CPU_0 + FE-bypass delivery). */
@@ -578,6 +582,8 @@ static inline void cortina_ni_pppoe_punt_inspect(const u8 *f, unsigned int len)
  * dev/MEASURED-cortina-ni.h.md sec 26. */
 static inline void cortina_ni_flowoffload_exit(void) { }
 static inline void cortina_ni_flowoffload_quiesce(void) { }
+static inline void cortina_ni_ipmr_kick(void) { }
+static inline void cortina_ni_ipmr_stop(void) { }
 #endif
 void cortina_ni_rx_open(struct cortina_ni *ni);
 void cortina_ni_rx_stop(struct cortina_ni *ni);

@@ -1372,15 +1372,13 @@ enum cortina_ni_win {
  *     lspid stays the CPU logical port. --- */
 #define CA_NI_LSPID_PON			0x07	/* PON logical port (AAL_LPORT_PON); DS RX lspid key */
 /* AAL_LPORT_L3_WAN: when HW L3-forwarding is armed the PON PDC stamps DS data
- * GEMs with ldpid = L3_WAN so they enter the L3FE.  A terminating / not-yet-
- * offloaded frame MISSES the T2 hash and the CLS default action punts it to
- * CPU_0 (mcgid 0x10) - but STG0's LPB profile has already rewritten HDR_I.lspid
- * from PON to L3_WAN, so the frame reaches the CPU carrying lspid = L3_WAN, not
- * PON.  This is still WAN-ingress terminating traffic (the DHCP OFFER, ICMP to
- * the router, etc.) that belongs on the GPON WAN netdev.  LAN traffic never
- * carries this lspid (LAN ingress = NI ports 0..6 bridged or L3_LAN 0x19 routed),
- * so it is an unambiguous WAN-side key. */
-#define CA_NI_LSPID_L3_WAN		0x18	/* AAL_LPORT_L3_WAN; DS RX lspid after L3FE miss-punt */
+ * GEMs with ldpid = L3_WAN so they enter the L3FE; a frame that misses the T2
+ * hash is punted to CPU_0 (mcgid 0x10).  STG0 (0x3400 bit 19) keeps lspid = PON
+ * on a frame not addressed to the router's MAC: multicast misses reach the CPU
+ * as PON (X400AXF 2027-01-01, 3 runs: PON +47/+49/+63, L3_WAN +0).  A frame that
+ * does carry L3_WAN is WAN ingress too: LAN traffic never does (NI ports 0..6
+ * bridged or L3_LAN 0x19 routed), so both go to the GPON WAN netdev. */
+#define CA_NI_LSPID_L3_WAN		0x18	/* AAL_LPORT_L3_WAN; the other WAN-side DS RX lspid */
 #define CA_NI_PON_DATA_TCONT		1	/* hw data T-CONT (0 = OMCC) */
 #define CA_NI_PON_DATA_COS		0	/* data queue 0 -> VoQ 8 */
 /* ldpid of an arbitrary hw T-CONT's queue: the upstream logical ports are one

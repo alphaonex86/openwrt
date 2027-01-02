@@ -59,6 +59,7 @@
 /* the engine has 7 hash profiles (0..6), stride 0x2c from HS_PROFILE0_INI */
 #define L3FE_MAIN_HASH_PROFILE_MAX	6u
 #define L3FE_5TUPLE_MASK_ID		8
+#define L3FE_MC_MASK_ID			9	/* routed multicast: source + group */
 
 /* L3FE PE config (direct MMIO): the GEM-map mode for PON US ...
  * dev/MEASURED-cortina-l3fe.c.md sec 3. */
@@ -240,7 +241,7 @@ static_assert((L3FE_MASK5_W0 & GENMASK(31, L3FE_MASK_L4_DP_LSB)) == 0,
 static_assert((L3FE_MASK5_W1 &
 	       GENMASK(L3FE_MASK_L4_SP_LSB + L3FE_MASK_L4_PORT_BITS - 1 - 32, 0)) == 0,
 	      "5-tuple mask word1: l4_sp field top bits must be 0 = exact-port match");
-static const u32 l3fe_mask_lo[9][4] = {
+static const u32 l3fe_mask_lo[10][4] = {
 	{ 0x000003ff, 0x0221f000, 0x15001402, 0xc0f03fe1 },
 	{ 0xffffffff, 0x027fffff, 0x1f403000, 0xc0f01fe1 },
 	{ 0xffffffff, 0x027fffff, 0xff3ff002, 0xffffffff },
@@ -254,8 +255,10 @@ static const u32 l3fe_mask_lo[9][4] = {
 	 * ip_da/ip_sa keep-length 0x080 as stock mask 0: the whole IPv6
 	 * address, and still the whole /32 of an IPv4 one. */
 	{ L3FE_MASK5_W0, L3FE_MASK5_W1, L3FE_MASK5_W2, L3FE_MASK5_W3 },
+	/* mask 9: IPv4 source + group + ingress port, stock mask 3 less ECN, DSCP, VLAN and mdata: an ipmr route names none */
+	{ 0xffffffff, 0x027fffff, 0xff3ff402, 0xffffffff },
 };
-static const u32 l3fe_mask_hi[9][4] = {
+static const u32 l3fe_mask_hi[10][4] = {
 	{ 0xffff807f, 0xffffffff, 0xfeffffff, 0xffffffff },
 	{ 0xffff807f, 0xffffffff, 0xfeffffff, 0xffffffff },
 	{ 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff },
@@ -266,6 +269,7 @@ static const u32 l3fe_mask_hi[9][4] = {
 	{ 0x007f807f, 0xff800000, 0xfeffffff, 0xffffffff },
 	/* mask 8: 5-tuple only - exclude all L2/lspid/dscp/vlan/pppoe */
 	{ 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff },
+	{ 0xffffffff, 0xffffffff, 0xfeffffff, 0xffffffff },
 };
 /* The HASH-PROFILE block -- RE'd 2026-08-29 from the stock ...
  * dev/MEASURED-cortina-l3fe.c.md sec 17. */
@@ -275,8 +279,9 @@ static const u32 l3fe_profile_regs[][2] = {
 	/* -- profile 1 (0x372c): defact 1, tuple 1 -- */
 	{ 0x372c, 0x00000001 }, { 0x3730, 0x00000001 },
 	{ 0x3750, 0x06140000 }, { 0x3754, 0x06000000 },
-	/* -- profile 2 (0x3758): defact acts a=1,b=0 + [1:0]=2, tuples 2, 3|F -- */
-	{ 0x3758, 0x00004012 }, { 0x375c, 0x00000002 }, { 0x3760, 0x00000103 },
+	/* -- profile 2 (0x3758), multicast: defact acts a=1,b=0 + [1:0]=2, tuples 2, 9 (stock 3)|F -- */
+	{ 0x3758, 0x00004012 }, { 0x375c, 0x00000002 },
+	{ 0x3760, 0x00000100 | L3FE_MC_MASK_ID },
 	{ 0x377c, 0x06140000 }, { 0x3780, 0x06000000 },
 	/* -- profile 3 (0x3784): acts a=1,b=1 + [1:0]=1, tuple 4 -- */
 	{ 0x3784, 0x00084211 }, { 0x3788, 0x00000004 },
@@ -301,7 +306,7 @@ int cortina_l3fe_classify_setup(void __iomem *ne)
 
 	/* masks 0-7 = stock; mask 8 = the spare 5-tuple NAPT mask (unused
 	 * unless a profile's maskptr is re-pointed at it under hw_l3_fwd) */
-	for (i = 0; i < 9; i++) {
+	for (i = 0; i < (int)ARRAY_SIZE(l3fe_mask_lo); i++) {
 		ret = cortina_l3fe_mask_write(ne, i, l3fe_mask_lo[i],
 					      l3fe_mask_hi[i]);
 		if (ret)

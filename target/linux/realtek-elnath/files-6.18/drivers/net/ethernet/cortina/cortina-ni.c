@@ -1039,6 +1039,7 @@ static void cortina_ni_teardown(void *data)
 {
 	struct cortina_ni *ni = data;
 
+	cortina_ni_ipmr_stop();			/* it names the sockets         */
 	eth_ports_withdraw(&ni->ports);		/* the sockets ride eth0's rings */
 	cortina_ni_rx_unpublish();		/* no new reader of this ni     */
 	cortina_ni_tx_withdraw(ni);		/* PON entry, then the netdev   */
@@ -1124,7 +1125,14 @@ static int cortina_ni_probe_engine(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	/* L3FE flow-engine arm + verify (nf_flow_table HW offload, phase 1).
+	if (IS_ENABLED(CONFIG_LAN_LOOP)) {
+		ret = cortina_ni_loop_attach(ni);
+		if (ret)
+			return ret;
+	}
+
+	/* No failure return from here to the teardown action: this registers notifiers.
+	 * L3FE flow-engine arm + verify (nf_flow_table HW offload, phase 1).
 	 * Non-fatal: on any error the offload stays disabled and the normal
 	 * datapath is untouched. */
 	ret = cortina_ni_flowoffload_probe(ni);
@@ -1134,12 +1142,6 @@ static int cortina_ni_probe_engine(struct platform_device *pdev)
 		ret = cortina_ni_l2flow_probe(ni);
 		if (ret)
 			dev_warn(dev, "socket flower offload disabled (%d)\n", ret);
-	}
-
-	if (IS_ENABLED(CONFIG_LAN_LOOP)) {
-		ret = cortina_ni_loop_attach(ni);
-		if (ret)
-			return ret;
 	}
 
 	ret = IS_ENABLED(CONFIG_CORTINA_NI_PTP) ? cortina_ni_ptp_probe(ni) : 0;

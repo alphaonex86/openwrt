@@ -25,8 +25,9 @@
 #include <linux/workqueue.h>
 
 #include "gpon_edge.h"	/* core: the router edge, read from the live kernel */
-#include "rtl9602c_l34_logic.h"	/* struct ipmc_sg, IPMC_VIFS */
+#include "rtl9602c_l34_logic.h"
 #include "eth_arp_rows.h"	/* core: the LAN ARP rows and their L2 mark */
+#include "eth_ipmr_watch.h"	/* core: the routed groups a switch may take */
 #include "eth_mc_filter.h"	/* core: the WAN's joins, the entry table kept equal to a list */
 
 /* Indirect table-access block (byte offsets within the switch-core MMIO). */
@@ -198,32 +199,12 @@ struct l34_flow {
 };
 
 
-/* Routed IPv4 multicast in the switch (rtl9602c_ipmc.c): what ipmr and the bridge
- * said, copied in atomic context, and the groups the LUT holds: the routed ones and
- * the ones the CPU joined on the WAN (every other multicast from the fibre is dropped). */
-#define IPMC_GROUPS	32
+/* Routed IPv4 multicast in the switch (rtl9602c_ipmc.c): the groups the LUT holds, the routed ones and the ones the
+ * CPU joined on the WAN (every other multicast from the fibre is dropped). */
 #define MC_CPU_KEYS	48	/* groups or addresses the host joined on the WAN, every VLAN of it */
-#define MC_ENTRIES	(IPMC_GROUPS + MC_CPU_KEYS)
+#define MC_ENTRIES	(ETH_IPMR_ROUTES + MC_CPU_KEYS)
 struct rtl9602c_ipmc {
-	struct notifier_block	fib_nb, mdb_nb;
-	struct delayed_work	sync;
-	spinlock_t		lock;		/* the notifier copies below */
-	int			vif_ifindex[IPMC_VIFS];
-	unsigned int		n_vif;		/* every multicast routing interface, any table */
-	bool			watching;	/* n_vif is followed: its 0 means no multicast router */
-	struct ipmc_sg		sg[IPMC_GROUPS];
-	unsigned int		n_sg;
-	bool			lost;		/* an (S,G) did not fit: route nothing */
-	/* the sync work's own (one work item never runs twice at once) */
-	struct ipmc_sg		snap[IPMC_GROUPS];
-	u8			vif_kind[IPMC_VIFS];
-	u16			vif_vid[IPMC_VIFS];
-	u32			keep_cpu[IPMC_GROUPS];
-	unsigned int		n_keep;
-	unsigned int		want[IPMC_GROUPS];
-	unsigned int		n_want;
-	unsigned int		n_snap;		/* snap[] holds every (S,G), routed or not */
-	bool			sg_lost;
+	struct eth_ipmr		r;		/* what ipmr and the bridge say */
 	struct eth_mc_key	cpu_key[MC_CPU_KEYS];
 	struct eth_mc_keys	cpu;		/* the joins toward the CPU, keys in cpu_key */
 	unsigned int		n_cpu_hw;
@@ -234,7 +215,6 @@ struct rtl9602c_ipmc {
 	struct eth_mc_entry	hw[MC_ENTRIES];	/* under rtl9602c_l34.lock */
 	unsigned int		n_hw;
 	u32			installs, removals, failures;
-	const char		*why;		/* the last reason nothing is routed */
 };
 
 struct rtl9602c_l34 {

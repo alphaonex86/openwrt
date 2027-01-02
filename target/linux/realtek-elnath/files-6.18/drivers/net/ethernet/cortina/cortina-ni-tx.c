@@ -102,6 +102,7 @@ bool cortina_ni_lan_tx_link_set(struct cortina_ni *ni, u32 link)
 	for (i = 0; i < CA_NI_LAN_FDB_SIZE; i++)
 		WRITE_ONCE(tx->lan_fdb[i], 0);
 	tx->lan_flush++;
+	cortina_ni_ipmr_kick();
 	return true;
 }
 

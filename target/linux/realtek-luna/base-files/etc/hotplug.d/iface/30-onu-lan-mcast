@@ -1,5 +1,5 @@
 #!/bin/sh
-# The LAN bridge as the switch's multicast routing needs it (rtl9602c_ipmc.c):
+# The LAN bridge as the switch's multicast routing needs it (eth_ipmr_watch.h):
 # IGMP snooping, so its MDB names the groups a WiFi station joined (those stay on
 # the CPU), and the bridge itself a permanent multicast router port, so every
 # LAN report reaches igmpproxy. With the default (1, learned from queries) the

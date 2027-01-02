@@ -253,22 +253,6 @@ void l34_l2mc_cpu_encode(u32 *w, const u8 *mac, u16 key, bool ivl, u8 cpu_port, 
 u32 l34_ipmc_tran_encode(u8 untag_ports, u8 netif);
 u16 l34_vlan_lut_key(u32 vlan_entry, u16 vid, bool *ivl);
 
-/* One ipmr (S,G) route as the offload judges it: its parent VIF, the VIFs it
- * forwards to (bit v = TTL threshold below 255), and whether its source routes
- * out of the WAN (the RPF check: igmpproxy also roots LAN sources at the WAN). */
-#define IPMC_VIFS		32	/* MAXVIFS */
-enum ipmc_vif_kind { IPMC_VIF_NONE, IPMC_VIF_WAN, IPMC_VIF_LAN, IPMC_VIF_OTHER };
-struct ipmc_sg {
-	u32	src, grp;
-	u8	parent;
-	bool	via_wan;
-	u32	oifs;
-};
-unsigned int l34_ipmc_wanted(const struct ipmc_sg *sg, unsigned int n_sg,
-			     const u8 *vif_kind, const u32 *keep_cpu,
-			     unsigned int n_keep, unsigned int *out,
-			     unsigned int max);
-
 /* blackhole-safety: an interface program is ALL-OR-NOTHING */
 #define L34_WORDS_MAX		4	/* NETIF, the widest entry programmed here */
 

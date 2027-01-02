@@ -1462,10 +1462,10 @@ static int l34_proc_show(struct seq_file *sf, void *v)
 	}
 	seq_printf(sf, "hits_now %u\nhits_seen %u\n", now, l->hits_seen);
 	seq_printf(sf, "ipmc routes %u wanted %u kept_for_cpu %u in_switch %u installs %u removals %u failures %u why %s\n",
-		   l->ipmc.n_sg, l->ipmc.n_want, l->ipmc.n_keep, l->ipmc.n_hw, l->ipmc.installs,
-		   l->ipmc.removals, l->ipmc.failures, l->ipmc.why ?: "-");
+		   l->ipmc.r.n_sg, l->ipmc.r.n_want, l->ipmc.r.n_keep, l->ipmc.n_hw, l->ipmc.installs,
+		   l->ipmc.removals, l->ipmc.failures, l->ipmc.r.why ?: "-");
 	seq_printf(sf, "wan multicast joins %u to_cpu %u fibre_unjoined %s\n", l->ipmc.cpu.n, l->ipmc.n_cpu_hw,
-		   !READ_ONCE(l->ipmc.watching) ? "to the CPU (not followed)" :
+		   !READ_ONCE(l->ipmc.r.watching) ? "to the CPU (not followed)" :
 		   READ_ONCE(l->ipmc.overflow) ? "to the CPU (a join has no entry)" :
 		   READ_ONCE(l->ipmc.capturers) ? "to the CPU (a capture or a bridge port holds the WAN promiscuous)" :
 		   "dropped");

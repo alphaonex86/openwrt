@@ -353,6 +353,13 @@ void cortina_ni_pon_wan_ndev_set(struct net_device *ndev)
 }
 EXPORT_SYMBOL_GPL(cortina_ni_pon_wan_ndev_set);
 
+#ifdef CONFIG_CORTINA_NI_FLOWOFFLOAD
+struct net_device *cortina_ni_pon_wan_ndev_get(void)
+{
+	return READ_ONCE(cortina_ni_pon_wan_ndev);
+}
+#endif
+
 /* ★ TEMP DIAG rx_stack_tap implementation (REVERT with ...
  * dev/MEASURED-cortina-ni-rx.c.md sec 21. */
 #define CA_NI_L3FE_DBG_ADDR		0x30b8

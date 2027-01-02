@@ -301,7 +301,7 @@ static void rtl9602c_pon_mc_policy(struct luna_eth *ep)
 {
 	const struct rtl9602c_ipmc *m = &ep->cs.l34.ipmc;
 
-	luna_pon_mc_admit(ep->sw, ep->swm, eth_mc_miss_drop(READ_ONCE(m->watching), !READ_ONCE(m->overflow),
+	luna_pon_mc_admit(ep->sw, ep->swm, eth_mc_miss_drop(READ_ONCE(m->r.watching), !READ_ONCE(m->overflow),
 							     READ_ONCE(m->capturers)));
 }
 

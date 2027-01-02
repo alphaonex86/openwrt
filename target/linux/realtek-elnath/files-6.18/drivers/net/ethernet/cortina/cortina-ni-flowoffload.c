@@ -3054,6 +3054,8 @@ free:
 	return ret;
 }
 
+#include "cortina-ni-ipmc.c"
+
 /* Pull every installed flow out of the hardware and release ...
  * dev/MEASURED-cortina-ni-flowoffload.c.md sec 102. */
 void cortina_ni_flowoffload_quiesce(void)
@@ -3365,6 +3367,7 @@ int cortina_ni_l3fe_debug_show(struct seq_file *m, void *v)
 		gpon_flow_offload_diag(cn_fo, &d, line, sizeof(line));
 		seq_printf(m, "%s\n", line);
 	}
+	cn_ipmr_show(m);
 	cache_cnt = readl(l3e->ne_base + CN_L3E_HS_CACHE_CNT);
 	seq_printf(m,
 		   "install_ok=%d auto_flows=%d hw_hits=%d HS_CACHE_CNT(0x38c0)=%u(PHANTOM,do-not-use) live_pon{gem=%u tcont=%u} pppoe_sess=%#x gran(0x3924)=0x%08x\n",
@@ -4112,6 +4115,9 @@ int cortina_ni_flowoffload_probe(struct cortina_ni *ni)
 		cn_l3e_free_shadow(l3e);
 		goto err_free_carve;
 	}
+	ret = cn_ipmr_start(l3e);
+	if (ret)
+		dev_warn(ni->dev, "l3fe: multicast routes not followed (%d): the CPU forwards multicast\n", ret);
 
 	mutex_lock(&cn_flow_offload_mutex);
 	cn_router_macs_update();	/* gpon0 may have come since the read above */

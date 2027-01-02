@@ -333,45 +333,6 @@ u16 l34_vlan_lut_key(u32 vlan_entry, u16 vid, bool *ivl)
 	return *ivl ? vid : l34_field_get(&vlan_entry, SW_VLAN_FID_LSP, 1);
 }
 
-static bool ipmc_sg_offloadable(const struct ipmc_sg *s, const u8 *vif_kind)
-{
-	unsigned int v;
-
-	if (!s->via_wan || s->parent >= IPMC_VIFS || vif_kind[s->parent] != IPMC_VIF_WAN ||
-	    !s->oifs)
-		return false;
-	for (v = 0; v < IPMC_VIFS; v++)
-		if ((s->oifs & (1u << v)) && vif_kind[v] != IPMC_VIF_LAN)
-			return false;
-	return true;
-}
-
-/* The groups the switch may route WAN -> LAN: every (S,G) of the group comes from
- * the WAN and goes to the LAN bridge alone, and no listener only the CPU reaches
- * (keep_cpu) joined it. out[] = the index of one (S,G) per group. */
-unsigned int l34_ipmc_wanted(const struct ipmc_sg *sg, unsigned int n_sg,
-			     const u8 *vif_kind, const u32 *keep_cpu,
-			     unsigned int n_keep, unsigned int *out,
-			     unsigned int max)
-{
-	unsigned int i, j, n = 0;
-	bool ok;
-
-	for (i = 0; i < n_sg && n < max; i++) {
-		ok = true;
-		for (j = 0; j < n_sg && ok; j++)
-			if (sg[j].grp == sg[i].grp &&
-			    (j < i || !ipmc_sg_offloadable(&sg[j], vif_kind)))
-				ok = false;	/* seen already, or a sibling is not ours */
-		for (j = 0; j < n_keep && ok; j++)
-			if (keep_cpu[j] == sg[i].grp)
-				ok = false;
-		if (ok)
-			out[n++] = i;
-	}
-	return n;
-}
-
 /* ===== hoisted from rtl9602c_eth.c (same shell TU) ===================== The verbatim rule holds
  * per function below */
 void rtl9602c_wan_mac_add(u8 *out, const u8 *base, unsigned int add)

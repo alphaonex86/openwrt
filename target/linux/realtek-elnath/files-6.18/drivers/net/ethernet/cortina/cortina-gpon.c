@@ -2278,9 +2278,9 @@ static void cg_data_try_install(struct cortina_gpon *cg,
 		u32 d0, d1;
 
 		cg_pdc_map_entry(idx, CG_OMCC_US_GEM_IDX_NUM, &d0, &d1);
-		if (i == 0 && cortina_ni_hw_l3_fwd_active() && cg_hw_l3_ds) {
-			cg_log("PDC: data GEM idx %u -> L3_WAN (HW L3-forward DS armed)\n",
-			       idx);
+		if (cortina_ni_hw_l3_fwd_active() && cg_hw_l3_ds) {	/* the multicast GEM too, as stock maps 8..255 */
+			cg_log("PDC: %s GEM idx %u -> L3_WAN (HW L3-forward DS armed)\n",
+			       i ? "multicast" : "data", idx);
 		} else {
 			d0 = CG_PDC_D0_LDPID(CG_LPORT_CPU_0) |
 			     CG_PDC_D0_LSPID(CG_LPORT_PON) |

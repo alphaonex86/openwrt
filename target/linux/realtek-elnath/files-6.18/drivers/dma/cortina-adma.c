@@ -206,6 +206,7 @@ static int cortina_adma_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	void __iomem *chans, *glb, *route, *axi;
 	struct cortina_adma *a;
+	u32 mask = GENMASK(ADMA_CHANNELS - 1, 0);	/* the others belong to another master */
 	int i, ret;
 
 	a = devm_kzalloc(dev, sizeof(*a), GFP_KERNEL);
@@ -241,9 +242,14 @@ static int cortina_adma_probe(struct platform_device *pdev)
 	a->dma.device_synchronize = cortina_adma_synchronize;
 	a->dma.device_free_chan_resources = cortina_adma_free_chan_resources;
 
+	ret = of_property_read_u32(dev->of_node, "dma-channel-mask", &mask);
+	if (ret && ret != -EINVAL)
+		return dev_err_probe(dev, ret, "dma-channel-mask\n");
 	for (i = 0; i < ADMA_CHANNELS; i++) {
 		struct cortina_adma_chan *ch = &a->chan[i];
 
+		if (!(mask & BIT(i)))
+			continue;
 		ch->base = chans + i * ADMA_CHAN_STRIDE;
 		ch->irq = platform_get_irq(pdev, i);
 		if (ch->irq < 0)
@@ -262,7 +268,7 @@ static int cortina_adma_probe(struct platform_device *pdev)
 	ret = dmaenginem_async_device_register(&a->dma);
 	if (ret)
 		return dev_err_probe(dev, ret, "register\n");
-	dev_info(dev, "%d memcpy channels\n", ADMA_CHANNELS);
+	dev_info(dev, "%d memcpy channels\n", hweight32(mask & GENMASK(ADMA_CHANNELS - 1, 0)));
 	return 0;
 }
 

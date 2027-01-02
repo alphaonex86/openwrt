@@ -33,6 +33,9 @@
 #include <net/flow_offload.h>
 #include <net/pkt_cls.h>
 #include <net/netfilter/nf_flow_table.h>
+#ifdef CONFIG_RV32_REMOTEPROC
+#include <linux/remoteproc/rtl9607f-pe-wifi.h>
+#endif
 
 #include "gpon_flow.h"	/* the core's TC->5-tuple decode */
 #include "gpon_flow_block.h"
@@ -986,6 +989,7 @@ static_assert(CN_TUN_AN_SEL == CN_L3E_WAN_AN_SEL);
 /* ★★ TRUE GROUP_18 LAYOUT (tier-2, recovered from the stock ...
  * dev/MEASURED-cortina-ni-flowoffload.c.md sec 42. */
 #define CN_L3E_LAN_EGR_MCGID(ldpid)	((ldpid) & 0xff)
+#define CN_L3E_MDATA_VLD		BIT(9)	/* in the same field: mdata_byte reaches the CPU port */
 #define CN_L3E_LAN_PORT_LDPID_MAX	6u	/* NI ports 0..6 (ARB identity map) */
 
 /* LIVE PPPoE WAN session push (0 = torn down / IPoE). Same ...
@@ -1271,6 +1275,37 @@ static void cn_l3e_set_ds_egress(struct cn_l3e_act *act, u32 lan_ldpid)
 	act->egr_l3_if_idx = CN_L3E_LAN_L3IF_IDX;
 	act->smac_trans = 0;		/* the L3-IF supplies the SMAC; the vendor
 					 * explicitly clears this on the routed path */
+}
+
+/* The packet engine that sends this WiFi station's downlink -> 0 and its @path, or an error: the CPU sends it. */
+static int cn_flow_pe_path(struct net_device *odev, const u8 *da, struct net_device_path *path)
+{
+#ifdef CONFIG_RV32_REMOTEPROC
+	struct net_device_path_stack stack;
+	int ret;
+
+	if (!odev)
+		return -ENODEV;
+	rcu_read_lock();
+	ret = dev_fill_forward_path(odev, da, &stack);
+	rcu_read_unlock();
+	if (ret < 0 || stack.num_paths != 1 || stack.path[0].type != DEV_PATH_MTK_WDMA)
+		return -EOPNOTSUPP;
+	*path = stack.path[0];
+	return 0;
+#else
+	return -EOPNOTSUPP;
+#endif
+}
+
+/* The frame goes whole to the packet engine's queues with the station's slot; the engine writes its addresses. */
+static void cn_l3e_set_pe_egress(struct cn_l3e_act *act, const struct net_device_path *path)
+{
+#ifdef CONFIG_RV32_REMOTEPROC
+	act->mcgid = path->mtk_wdma.queue | CN_L3E_MDATA_VLD;
+	act->mdata_byte = path->mtk_wdma.wcid << PEW_MDATA_SLOT_SHIFT;
+	act->deepq = 1;
+#endif
 }
 
 /* Apply the hw_ds_probe override to a fully-built DS action - ...
@@ -2202,7 +2237,8 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 		return -ENODEV;
 	struct cn_l3e_act act = {};
 	struct net_device *odev = ctx->odev;
-	bool ds_leg = ctx->ds_leg, vlan_wan = false;
+	bool ds_leg = ctx->ds_leg, vlan_wan = false, to_pe = false;
+	struct net_device_path pe_path = {};
 	u16 vlan_wan_vid = 0;			/* 0 = untagged WAN = untouched */
 	int tag = CN_WAN_TAG_NONE;		/* where the WAN tag comes from */
 	int profile, err;
@@ -2260,7 +2296,10 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 		 * station's MAC can sit in that FDB too, and the flow then leaves
 		 * by a LAN port while its station waits.  Only ours egress here. */
 		if (!odev || !odev->netdev_ops ||
-		    odev->netdev_ops->ndo_setup_tc != cortina_ni_setup_tc) {
+		    odev->netdev_ops->ndo_setup_tc != cortina_ni_setup_tc)
+			to_pe = !cn_flow_pe_path(odev, gw_dmac, &pe_path);
+		if (!to_pe && (!odev || !odev->netdev_ops ||
+			       odev->netdev_ops->ndo_setup_tc != cortina_ni_setup_tc)) {
 			cn_rep_dbg("refuse: DS leg egress %s is not an NI port (keeps SW path)\n",
 				   odev ? netdev_name(odev) : "none");
 			cn_flow_refused_last_line = __LINE__;
@@ -2437,6 +2476,11 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 		act.mac_da_idx_vld = 1;
 		cn_rep_dbg("A2 next-hop DMAC %pM -> L2-FDB[%d] (mac_da_idx=egr_lutidx), egress SMAC via L3-IF[%u]\n",
 			   gw_dmac, lut, CN_L3E_IPOE_L3IF_IDX);
+	} else if (to_pe) {
+		cn_l3e_set_ds_egress(&act, pe_path.mtk_wdma.queue);
+		cn_l3e_set_ds_wan_vlan(&act, tag != CN_WAN_TAG_NONE);
+		cn_l3e_set_pe_egress(&act, &pe_path);
+		cn_rep_dbg("DS next-hop %pM -> packet engine, slot %u\n", gw_dmac, pe_path.mtk_wdma.wcid);
 	} else {
 		/* ★ DS next hop + LAN egress port, both from the ONE L2FE FDB ...
 		 * dev/MEASURED-cortina-ni-flowoffload.c.md sec 92. */

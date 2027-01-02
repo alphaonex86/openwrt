@@ -5,9 +5,12 @@
  * e.g. the RTL9607F packet engines (cortina,pe-rproc). Reset bits, clock gate and memory come from DT.
  */
 #include <linux/delay.h>
+#include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/list.h>
 #include <linux/log2.h>
 #include <linux/sizes.h>
+#include <linux/spinlock.h>
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -38,6 +41,12 @@
 #define RV32_RESET_VECTOR	0xbfc00000
 #define RV32_ATU_WRITE		BIT(31)
 
+/* The peripheral block (DT reg 1, shared by the cores): a firmware rings its host by letting timer 5 expire. */
+#define RV32_PER_TIMER5		BIT(5)
+#define RV32_PER_INT_STAT	0x08
+#define RV32_PER_INT_EN		0x10
+#define RV32_PER_TIMER5_ACK	0xd4
+
 struct rv32_rproc {
 	struct device *dev;
 	struct rproc *rproc;
@@ -45,6 +54,7 @@ struct rv32_rproc {
 	u32 rst_reg, rst_first, rst_second;	/* deassert order: first, 1 ms, second */
 	u32 gate_reg, gate_bit;			/* set = clock gated */
 	void __iomem *atu;			/* NULL: the core's address 0 already is mem_pa (virt) */
+	void __iomem *per;			/* NULL: no doorbell, the firmware cannot call the host */
 	void __iomem *mem;
 	phys_addr_t mem_pa;			/* the bus address of the core's address 0 */
 	size_t mem_size;
@@ -54,7 +64,12 @@ struct rv32_rproc {
 	unsigned int misses, healthy;		/* periods in a row without / with a new heartbeat */
 	unsigned int restarts;			/* since the last healthy period */
 	struct delayed_work watch;
+	struct work_struct give_up;
+	struct list_head doorbell;		/* in rv32_doorbells */
 };
+
+static LIST_HEAD(rv32_doorbells);		/* the cores sharing the doorbell line */
+static DEFINE_SPINLOCK(rv32_doorbells_lock);
 
 static int rv32_rproc_bits(struct rv32_rproc *rp, u32 reg, u32 mask, u32 val)
 {
@@ -96,10 +111,27 @@ static void rv32_rproc_atu_map(struct rv32_rproc *rp)
 	rv32_rproc_atu_entry(rp, RV32_ATU_ENTRY_RAM, 0, rp->mem_size);
 }
 
-/* Lets remoteproc restart the core; out of restarts, holds it in reset until user space re-enables the recovery. */
+/* Not from the watch, which the stop waits for. */
+static void rv32_rproc_give_up(struct work_struct *work)
+{
+	struct rv32_rproc *rp = container_of(work, struct rv32_rproc, give_up);
+	int ret = rproc_shutdown(rp->rproc);
+
+	if (ret)
+		dev_err(rp->dev, "the stop after the last restart failed: %d\n", ret);
+}
+
+static void rv32_rproc_give_up_cancel(void *data)
+{
+	struct rv32_rproc *rp = data;
+
+	cancel_work_sync(&rp->give_up);
+}
+
+/* Lets remoteproc restart the core; out of restarts, holds it in reset and stops it as user space would: its rpmsg
+ * device goes, so what used it falls back to the host. User space may start it again. */
 static void rv32_rproc_fault(struct rv32_rproc *rp, enum rproc_crash_type type, const char *what)
 {
-	struct rproc *rproc = rp->rproc;
 	bool stop = rp->restarts >= RV32_RESTART_MAX;
 
 	dev_err(rp->dev, "%s: magic 0x%08x state %u mcause 0x%x mepc 0x%x mtval 0x%x%s\n", what,
@@ -108,10 +140,11 @@ static void rv32_rproc_fault(struct rv32_rproc *rp, enum rproc_crash_type type, 
 		stop ? "; left stopped after " __stringify(RV32_RESTART_MAX) " restarts" : "");
 	rp->restarts = stop ? 0 : rp->restarts + 1;
 	if (stop) {
-		rproc->recovery_disabled = true;
 		rv32_rproc_hold(rp);	/* logs its own failure */
+		schedule_work(&rp->give_up);
+	} else {
+		rproc_report_crash(rp->rproc, type);
 	}
-	rproc_report_crash(rproc, type);
 }
 
 static void rv32_rproc_watch(struct work_struct *work)
@@ -373,12 +406,9 @@ static int rv32_rproc_parse_fw(struct rproc *rproc, const struct firmware *fw)
 	return ret;
 }
 
-/* No doorbell register is known yet: the firmware polls its rings, so .kick only says so once. */
+/* Nothing rings the core: the firmware polls its rings. */
 static void rv32_rproc_kick(struct rproc *rproc, int vq_id)
 {
-	struct rv32_rproc *rp = rproc->priv;
-
-	dev_warn_once(rp->dev, "no doorbell known: vq %d kick dropped, the firmware polls\n", vq_id);
 }
 
 static const struct rproc_ops rv32_rproc_ops = {
@@ -454,6 +484,68 @@ static int rv32_rproc_of(struct rv32_rproc *rp, struct device_node *np)
 	return 0;
 }
 
+/* One line and one status bit for every core: whoever acknowledges makes every core's thread look at its rings,
+ * after the acknowledge, so a doorbell rung meanwhile interrupts again. */
+static irqreturn_t rv32_rproc_doorbell(int irq, void *data)
+{
+	struct rv32_rproc *rp = data;
+
+	if (!(readl(rp->per + RV32_PER_INT_STAT) & RV32_PER_TIMER5))
+		return IRQ_NONE;
+	writel(1, rp->per + RV32_PER_TIMER5_ACK);
+	spin_lock(&rv32_doorbells_lock);
+	list_for_each_entry(rp, &rv32_doorbells, doorbell)
+		irq_wake_thread(irq, rp);
+	spin_unlock(&rv32_doorbells_lock);
+	return IRQ_HANDLED;
+}
+
+static irqreturn_t rv32_rproc_rings(int irq, void *data)
+{
+	struct rv32_rproc *rp = data;
+	int id;
+
+	for (id = 0; id <= rp->rproc->max_notifyid; id++)
+		rproc_vq_interrupt(rp->rproc, id);
+	return IRQ_HANDLED;
+}
+
+static void rv32_rproc_doorbell_unlink(void *data)
+{
+	struct rv32_rproc *rp = data;
+
+	spin_lock_irq(&rv32_doorbells_lock);
+	list_del(&rp->doorbell);
+	spin_unlock_irq(&rv32_doorbells_lock);
+}
+
+static int rv32_rproc_doorbell_of(struct rv32_rproc *rp, struct platform_device *pdev)
+{
+	struct resource *res = platform_get_resource(pdev, IORESOURCE_MEM, 1);
+	int irq, ret;
+
+	if (!res)
+		return 0;
+	rp->per = devm_ioremap(rp->dev, res->start, resource_size(res));	/* not requested: the cores share it */
+	if (!rp->per)
+		return dev_err_probe(rp->dev, -ENOMEM, "map %pR\n", res);
+	irq = platform_get_irq(pdev, 0);
+	if (irq < 0)
+		return irq;
+	spin_lock_irq(&rv32_doorbells_lock);
+	list_add_tail(&rp->doorbell, &rv32_doorbells);
+	spin_unlock_irq(&rv32_doorbells_lock);
+	ret = devm_add_action_or_reset(rp->dev, rv32_rproc_doorbell_unlink, rp);
+	if (ret)
+		return ret;
+	ret = devm_request_threaded_irq(rp->dev, irq, rv32_rproc_doorbell, rv32_rproc_rings, IRQF_SHARED,
+					dev_name(rp->dev), rp);
+	if (ret)
+		return dev_err_probe(rp->dev, ret, "irq %d\n", irq);
+	writel(RV32_PER_TIMER5, rp->per + RV32_PER_INT_EN);	/* alone: nothing acknowledges the other sources */
+	return 0;
+}
+
 static int rv32_rproc_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -472,6 +564,10 @@ static int rv32_rproc_probe(struct platform_device *pdev)
 	rp->dev = dev;
 	rp->rproc = rproc;
 	INIT_DELAYED_WORK(&rp->watch, rv32_rproc_watch);
+	INIT_WORK(&rp->give_up, rv32_rproc_give_up);
+	ret = devm_add_action_or_reset(dev, rv32_rproc_give_up_cancel, rp);
+	if (ret)
+		return ret;
 	ret = rv32_rproc_of(rp, dev->of_node);
 	if (ret)
 		return ret;
@@ -482,6 +578,9 @@ static int rv32_rproc_probe(struct platform_device *pdev)
 	rproc->auto_boot = false;	/* started from user space once the rootfs holds the firmware */
 	rproc->has_iommu = false;
 	platform_set_drvdata(pdev, rproc);
+	ret = rv32_rproc_doorbell_of(rp, pdev);
+	if (ret)
+		return ret;
 	ret = devm_rproc_add(dev, rproc);
 	if (ret)
 		return dev_err_probe(dev, ret, "rproc_add\n");

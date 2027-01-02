@@ -7,7 +7,7 @@ RTW89_DIR := $(LINUX_DIR)/drivers/net/wireless/realtek/rtw89
 define KernelPackage/rtw89-elnath
   SUBMENU:=Wireless Drivers
   TITLE:=Realtek rtw89 8852CE + 8192XB (RTL9607F boards)
-  DEPENDS:=@TARGET_realtek_elnath_rtl9607f
+  DEPENDS:=@TARGET_realtek_elnath_rtl9607f +kmod-nf-flow
   KCONFIG:=CONFIG_RTW89 CONFIG_RTW89_CORE CONFIG_RTW89_PCI \
 	CONFIG_RTW89_8852C CONFIG_RTW89_8852CE CONFIG_RTW89_8192XB CONFIG_RTW89_8192XBE
   FILES:=$(RTW89_DIR)/rtw89_core.ko $(RTW89_DIR)/rtw89_pci.ko \

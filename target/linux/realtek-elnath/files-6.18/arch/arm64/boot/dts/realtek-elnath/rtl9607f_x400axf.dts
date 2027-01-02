@@ -197,19 +197,21 @@
 	};
 };
 
-/* The packet engines' board words, handed to cortina-pe.elf as its host resource: <DMA-LSO VP, DMA-LSO window as
- * the PE sees it>. Stock's PE0/1/2 own VP 9/10/11 (PE-WIFI-OFFLOAD.md); the host keeps VP 2..5. No PER doorbell
- * word: the host takes no PE interrupt yet. */
+/* The packet engines' board words, the firmware's host resource: <DMA-LSO VP, DMA-LSO window as the PE sees it,
+ * peripheral block (doorbell)>, PE1 also <NE window, its LDMA channel, FBM pool 4, its 80 4-KiB
+ * buffers (PE1's carve-out)>. Stock's PE0/1/2 own VP 9/10/11
+ * (PE-WIFI-OFFLOAD.md); the host keeps VP 2..5. PE1 sends the 5 GHz downlink. */
 &pe0_rproc {
-	firmware-cfg = <9 0xf7001000>;
+	firmware-cfg = <9 0xf7001000 0xf4329000>;
 };
 
 &pe1_rproc {
-	firmware-cfg = <10 0xf7001000>;
+	firmware-name = "cortina-pe1.elf";
+	firmware-cfg = <10 0xf7001000 0xf4329000 0xf4300000 0x90301240 0x90300d00 0x03110000 80>;
 };
 
 &pe2_rproc {
-	firmware-cfg = <11 0xf7001000>;
+	firmware-cfg = <11 0xf7001000 0xf4329000>;
 };
 
 &soc_thermal {

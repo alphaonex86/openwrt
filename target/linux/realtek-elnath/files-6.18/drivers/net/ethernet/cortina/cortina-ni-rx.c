@@ -3325,7 +3325,17 @@ static const struct cortina_ni_reg_run cortina_ni_stock_qm_cfg[] = {
 	{ CA_NI_QM_CPU_EPP_FIFO_CFG(2, 1), 3, 0x00000005 },	/* ..0x6718 */
 	{ CA_NI_QM_CPU_EPP_FIFO_CFG(2, 4), 1, 0x00000006 },
 	{ CA_NI_QM_CPU_EPP_FIFO_CFG(2, 5), 3, 0x00000005 },	/* ..0x6728 */
-	{ CA_NI_QM_CPU_EPP_FIFO_CFG(3, 0), 40, 0x00000007 },	/* ..0x67c8: ports 3-7, q0..7 */
+	{ CA_NI_QM_CPU_EPP_FIFO_CFG(3, 0), 1, 0x00000006 },	/* port 3 = our PE1's rings, not stock's 7 */
+	{ CA_NI_QM_CPU_EPP_FIFO_CFG(3, 1), 7, 0x00000005 },
+	{ CA_NI_QM_CPU_EPP_FIFO_CFG(4, 0), 32, 0x00000007 },	/* ..0x67c8: ports 4-7, q0..7 */
+	/* port 3's buffers: EQ7, which refills from FBM pool 4 (CFG2: 4 KiB, below 0x20 * 8); PE1 pushes them there */
+	{ CA_NI_QM_DEST_PORT_EQ_CFG(3), 1, 7 },
+	{ CA_NI_QM_EQ_PROFILE(7), 1, 0x000000f7 },
+	{ CA_NI_QM_CFG0_EQ(7), 1, 0x00000001 },
+	{ CA_NI_QM_CFG1_EQ(7), 1, 0x01000000 },
+	{ CA_NI_QM_CFG2_EQ(7), 1, 0x000020cd },
+	{ CA_NI_QM_CFG3_EQ(7), 2, 0x00000000 },	/* and CFG4 */
+	{ CA_NI_QM_DEST_PORT_PKT_BUF_CFG(3), 1, 0x18041804 },
 	/* ★ 0x67cc CONFIRMED TOXIC + REQUIRED: per-queue CPU-EPP-FIFO ...
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 182. */
 	{ 0x69b4, 1, 0x80080000 },
@@ -3397,6 +3407,54 @@ static void cortina_ni_rx_eqm_tail(struct cortina_ni *ni, const struct eth_reg_v
 			dev_warn(ni->dev, "RX: EQM word 0x%04x reads 0x%08x, wrote 0x%08x\n",
 				 words[i].off, got, words[i].val);
 	}
+}
+
+/* FBM: soft reset, then the global words (stock aal_fbm_init) with the @pools enabled (one bit each) */
+static void cortina_ni_rx_fbm_start(struct cortina_ni *ni, void __iomem *fbm_glb, void __iomem *axi, void __iomem *ni_glb,
+				    u8 pools)
+{
+	/* (1) aal_fbm_reset: soft-reset the FBM via NI GLB-ctrl +0xa0 bit17, pulse 1->0. */
+	if (ni_glb) {
+		BUILD_BUG_ON(CA_NI_GLB_FBM_RESET != CA_NI_GLB_BLOCK_RESET);
+		syscon_shared_write_bits(&ni->glb_rst, CA_NI_GLB_FBM_RESET_BIT, CA_NI_GLB_FBM_RESET_BIT);
+		cortina_ni_rx_settle();
+		syscon_shared_write_bits(&ni->glb_rst, CA_NI_GLB_FBM_RESET_BIT, 0);
+		cortina_ni_rx_settle();
+	}
+
+	/* (2) +0x04 mode, +0x70 ECC, +0x00 low byte = the pools' enable bits (NOT POOL+0x30) */
+	writel(0x00060100, fbm_glb + CA_NI_QM_FBM_GLB_MODE);
+	writel(0xE0C04025, fbm_glb + CA_NI_QM_FBM_GLB_ECC);
+	writel(0x01010900 | pools, fbm_glb + CA_NI_QM_FBM_GLB_POOL_EN);
+
+	writel(0x00000200, axi + 0x00);
+}
+
+/* One pool's block @p (stock aal_fbm_pool_init): @exstack = the 4 KiB page its free list spills to, [31:4], and @depth
+ * words of it; @span = bytes, a multiple of 64. */
+static void cortina_ni_rx_fbm_pool(void __iomem *p, u32 exstack, u32 depth, u32 span)
+{
+	writel(0xC0400300, p + CA_NI_QM_FBM_POOL_CFG0);
+	writel(exstack, p + CA_NI_QM_FBM_POOL_EXSTACK);
+	writel(depth, p + CA_NI_QM_FBM_POOL_DEPTH);
+	writel(((span / 64) - 1) << 6, p + CA_NI_QM_FBM_POOL_COUNT);
+}
+
+/* FBM pool 4: the free 4 KiB buffers of CPU port 3, pushed and given back by PE1's firmware. Before EQ7, which refills from it. */
+static void cortina_ni_rx_pe_pool_init(struct cortina_ni *ni)
+{
+	void __iomem *fbm_glb = ni->win[CA_NI_WIN_FBM_GLB], *axi = ni->win[CA_NI_WIN_FBM_AXI];
+	void __iomem *pool = ni->win[CA_NI_WIN_FBM_POOL];
+
+	if (!CA_NI_STOCK_TABLES_ELNATH)
+		return;
+	if (!fbm_glb || !axi || !pool) {
+		dev_err(ni->dev, "pe-pool: no FBM window in the device tree, the packet engine gets no frame\n");
+		return;
+	}
+	cortina_ni_rx_fbm_start(ni, fbm_glb, axi, ni->win[CA_NI_WIN_GLB], BIT(4));
+	cortina_ni_rx_fbm_pool(pool + CA_NI_QM_FBM_POOL(4), (0x03168000 >> 12) << 4, 0x400, 4096);	/* spill area: PE1's carve-out, after its rings */
+	dev_info(ni->dev, "fbm: up, pool 4 is PE1's\n");
 }
 
 static int cortina_ni_rx_eq_init(struct cortina_ni *ni)
@@ -3563,6 +3621,8 @@ static int cortina_ni_rx_eq_init(struct cortina_ni *ni)
 	 * advances.  Uses the bounded DATA0->ACCESS(GO)->poll protocol (no hang). */
 	cortina_ni_rx_axi_attrib_init(ni);
 
+	cortina_ni_rx_pe_pool_init(ni);
+
 	/* ★ config block RE-ENABLED with the suspect HW-triggers (0x67cc + 0x69xx)
 	 * excluded from the table (see cortina_ni_stock_qm_cfg) - bisecting the hang.
 	 * DWRR weights + per-queue profile-sel only. */
@@ -3646,22 +3706,7 @@ static void cortina_ni_rx_fbm_init(struct cortina_ni *ni)
 		return;
 	}
 
-	/* (1) aal_fbm_reset: soft-reset the FBM via NI GLB-ctrl +0xa0 bit17, pulse 1->0. */
-	if (ni_glb) {
-		BUILD_BUG_ON(CA_NI_GLB_FBM_RESET != CA_NI_GLB_BLOCK_RESET);
-		syscon_shared_write_bits(&ni->glb_rst, CA_NI_GLB_FBM_RESET_BIT, CA_NI_GLB_FBM_RESET_BIT);
-		cortina_ni_rx_settle();
-		syscon_shared_write_bits(&ni->glb_rst, CA_NI_GLB_FBM_RESET_BIT, 0);
-		cortina_ni_rx_settle();
-	}
-
-	/* (2) aal_fbm_init GLB config: +0x04 mode, +0x70 ECC, +0x00 low byte 0xFF =
-	 * enable pools 0-7 (★ THE pool enable is this GLB bit, NOT POOL+0x30). */
-	writel(0x00060100, fbm_glb + CA_NI_QM_FBM_GLB_MODE);
-	writel(0xE0C04025, fbm_glb + CA_NI_QM_FBM_GLB_ECC);
-	writel(0x010109FF, fbm_glb + CA_NI_QM_FBM_GLB_POOL_EN);
-
-	writel(0x00000200, axi + 0x00);
+	cortina_ni_rx_fbm_start(ni, fbm_glb, axi, ni_glb, 0xff);
 
 	/* (3) aal_fbm_pool_init per pool (id*0x80): geometry + the EXSTACK pointer-spill
 	 * region.  +0x04 = exstack_phys>>12 in [31:4]; +0x08 = spill depth; +0x0c =
@@ -3670,10 +3715,7 @@ static void cortina_ni_rx_fbm_init(struct cortina_ni *ni)
 		void __iomem *p = pool + CA_NI_QM_FBM_POOL(cortina_ni_fbm_pools[k].id);
 		u32 exstack = (cortina_ni_fbm_pools[k].exstack >> 12) << 4;
 
-		writel(0xC0400300, p + CA_NI_QM_FBM_POOL_CFG0);
-		writel(exstack, p + CA_NI_QM_FBM_POOL_EXSTACK);
-		writel(CA_NI_RX_FBM_EXSTACK_DEPTH, p + CA_NI_QM_FBM_POOL_DEPTH);
-		writel(((CA_NI_RX_FBM_POOL0_COUNT / 64) - 1) << 6, p + CA_NI_QM_FBM_POOL_COUNT);
+		cortina_ni_rx_fbm_pool(p, exstack, CA_NI_RX_FBM_EXSTACK_DEPTH, CA_NI_RX_FBM_POOL0_COUNT);
 
 		dev_info(ni->dev,
 			 "fbm cfg pool%u: cfg0=0x%08x exstack(0x04)=0x%08x depth=0x%08x cnt=0x%08x\n",
@@ -3796,10 +3838,9 @@ static void cortina_ni_rx_axi_reo_init(struct cortina_ni *ni)
 /* L3QM CPU-EPP ring init (stock aal_l3qm_init_cpu_epp, port0/voq0)    */
 /* ------------------------------------------------------------------ */
 
-/* Stock QM drain-ring bases of the PE ports (X400AXF read 2026-12-20, sitting
- * 20261220-p2q-paddr-eqcfg0): port 2 q0..3 in PE0 DLM, q4..7 in PE1 DLM, port 3
- * in DDR.  QM side only: the PE1 DLM ring words are NOT written, they fall inside
- * our PE1 .text; our PE1 consumer of P2Q4..7 is owed (pending.py). */
+/* QM drain-ring bases of the PE ports.  Port 2 = stock's (X400AXF read 2026-12-20): q0..3 in PE0 DLM, q4..7 in
+ * PE1 DLM.  Port 3 (ldpid 0x13, WiFi) is ours: PE1's reserved DRAM, FIFO profiles 6 and 5; stock's 0x0da00000 is
+ * inside our kernel.  Our PE1 consumer of P2Q4..7 is owed (pending.py). */
 static const struct cortina_ni_reg_run cortina_ni_stock_pe_epp_paddr[] = {
 	{ CA_NI_QM_EPP64_PADDR_START(2, 0), 1, 0x9021de00 },
 	{ CA_NI_QM_EPP64_PADDR_START(2, 1), 1, 0x9021ea80 },
@@ -3809,21 +3850,21 @@ static const struct cortina_ni_reg_run cortina_ni_stock_pe_epp_paddr[] = {
 	{ CA_NI_QM_EPP64_PADDR_START(2, 5), 1, 0x9081ea80 },
 	{ CA_NI_QM_EPP64_PADDR_START(2, 6), 1, 0x9081f100 },
 	{ CA_NI_QM_EPP64_PADDR_START(2, 7), 1, 0x9081f780 },
-	{ CA_NI_QM_EPP64_PADDR_START(3, 0), 1, 0x0da00000 },
-	{ CA_NI_QM_EPP64_PADDR_START(3, 1), 1, 0x0da08000 },
-	{ CA_NI_QM_EPP64_PADDR_START(3, 2), 1, 0x0da10000 },
-	{ CA_NI_QM_EPP64_PADDR_START(3, 3), 1, 0x0da18000 },
-	{ CA_NI_QM_EPP64_PADDR_START(3, 4), 1, 0x0da20000 },
-	{ CA_NI_QM_EPP64_PADDR_START(3, 5), 1, 0x0da28000 },
-	{ CA_NI_QM_EPP64_PADDR_START(3, 6), 1, 0x0da30000 },
-	{ CA_NI_QM_EPP64_PADDR_START(3, 7), 1, 0x0da38000 },
+	{ CA_NI_QM_EPP64_PADDR_START(3, 0), 1, 0x03160000 },
+	{ CA_NI_QM_EPP64_PADDR_START(3, 1), 1, 0x03160c80 },
+	{ CA_NI_QM_EPP64_PADDR_START(3, 2), 1, 0x03161300 },
+	{ CA_NI_QM_EPP64_PADDR_START(3, 3), 1, 0x03161980 },
+	{ CA_NI_QM_EPP64_PADDR_START(3, 4), 1, 0x03162000 },
+	{ CA_NI_QM_EPP64_PADDR_START(3, 5), 1, 0x03162680 },
+	{ CA_NI_QM_EPP64_PADDR_START(3, 6), 1, 0x03162d00 },
+	{ CA_NI_QM_EPP64_PADDR_START(3, 7), 1, 0x03163380 },
 };
 
 static void cortina_ni_rx_pe_ring_init(struct cortina_ni *ni)
 {
 	if (!CA_NI_STOCK_TABLES_ELNATH)
 		return;		/* cortina_ni_rx_epp_init() wrote every port's rings */
-	dev_info(ni->dev, "pe-ring: wrote %u EPP64_PADDR_START(2/3,q) = stock\n",
+	dev_info(ni->dev, "pe-ring: wrote %u EPP64_PADDR_START(2/3,q)\n",
 		 cortina_ni_rx_write_runs(ni, cortina_ni_stock_pe_epp_paddr, ARRAY_SIZE(cortina_ni_stock_pe_epp_paddr)));
 }
 
@@ -5751,7 +5792,10 @@ int cortina_ni_rx_probe(struct cortina_ni *ni)
 
 	/* ★ FBM bring-up (the RMU buffer-allocator, must be up BEFORE ...
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 158. */
-	if (fbm_enable) {
+	if (CA_NI_STOCK_TABLES_ELNATH) {
+		if (fbm_enable)
+			dev_warn(ni->dev, "fbm: fbm_enable=1 ignored, the FBM is PE1's\n");
+	} else if (fbm_enable) {
 		cortina_ni_rx_fbm_init(ni);	/* reset + GLB/AXI/POOL config + exstack base */
 		cortina_ni_rx_fbm_fill(ni);	/* FBM_CPU gated doorbell push */
 	} else {

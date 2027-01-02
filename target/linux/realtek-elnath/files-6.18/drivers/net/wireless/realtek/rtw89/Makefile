@@ -20,6 +20,7 @@ rtw89_core-y += core.o \
 rtw89_core-$(CONFIG_PM) += wow.o
 rtw89_core-$(CONFIG_RTW89_GEN_BE) += mac_be.o phy_be.o efuse_be.o
 rtw89_core-$(CONFIG_RTW89_LEDS) += led.o
+rtw89_core-$(CONFIG_RTW89_PE) += pe.o
 
 obj-$(CONFIG_RTW89_8851B) += rtw89_8851b.o
 rtw89_8851b-objs := rtw8851b.o \

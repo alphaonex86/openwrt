@@ -13,6 +13,7 @@
 #include "fw.h"
 #include "led.h"
 #include "mac.h"
+#include "pe.h"
 #include "phy.h"
 #include "ps.h"
 #include "reg.h"
@@ -1266,6 +1267,24 @@ static int rtw89_core_tx_write_link(struct rtw89_dev *rtwdev,
 		*qsel = tx_req.desc_info.qsel;
 
 	return 0;
+}
+
+/* The WD of a data frame like @skb to that station on @txch, for a sender other than the host (pe.c). */
+void rtw89_core_tx_template(struct rtw89_dev *rtwdev, struct rtw89_sta_link *rtwsta_link, struct sk_buff *skb,
+			    u8 txch, void *txdesc)
+{
+	struct rtw89_core_tx_request tx_req = {};
+
+	tx_req.skb = skb;
+	tx_req.vif = rtwvif_link_to_vif(rtwsta_link->rtwvif_link);
+	tx_req.sta = rtwsta_link_to_sta(rtwsta_link);
+	tx_req.rtwvif_link = rtwsta_link->rtwvif_link;
+	tx_req.rtwsta_link = rtwsta_link;
+	rtw89_core_tx_update_desc_info(rtwdev, &tx_req);
+	tx_req.desc_info.ch_dma = txch;
+	tx_req.desc_info.bk = false;
+	tx_req.desc_info.addr_info_nr = 1;
+	rtw89_chip_fill_txdesc(rtwdev, &tx_req.desc_info, txdesc);
 }
 
 int rtw89_core_tx_write(struct rtw89_dev *rtwdev, struct ieee80211_vif *vif,
@@ -5582,6 +5601,7 @@ void rtw89_core_stop(struct rtw89_dev *rtwdev)
 	 * can still reach the pad.
 	 */
 	rtw89_led_radio_state(rtwdev, false);
+	rtw89_pe_stop(rtwdev);
 
 	rtw89_tas_fw_timer_enable(rtwdev, false);
 	rtw89_btc_ntfy_radio_state(rtwdev, BTC_RFCTRL_WL_OFF);
@@ -5614,6 +5634,7 @@ void rtw89_core_stop(struct rtw89_dev *rtwdev)
 	rtw89_hci_deinit(rtwdev);
 	rtw89_mac_pwr_off(rtwdev);
 	rtw89_hci_reset(rtwdev);
+	rtw89_pe_free(rtwdev);
 }
 EXPORT_SYMBOL(rtw89_core_stop);
 
@@ -6536,6 +6557,7 @@ int rtw89_core_register(struct rtw89_dev *rtwdev)
 
 	rtw89_phy_dm_init_data(rtwdev);
 	rtw89_debugfs_init(rtwdev);
+	rtw89_pe_init(rtwdev);
 
 	/* Last, so a sibling that finds this device also finds it usable: the hw
 	 * is registered and its wiphy lock is meaningful.
@@ -6558,7 +6580,9 @@ void rtw89_core_unregister(struct rtw89_dev *rtwdev)
 	list_del_init(&rtwdev->sibling_entry);
 	mutex_unlock(&rtw89_dev_list_mutex);
 
-	rtw89_core_unregister_hw(rtwdev);
+	rtw89_pe_detach(rtwdev);
+	rtw89_core_unregister_hw(rtwdev);	/* stops the chip */
+	rtw89_pe_deinit(rtwdev);
 
 	rtw89_debugfs_deinit(rtwdev);
 }

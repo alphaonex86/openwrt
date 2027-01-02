@@ -21,7 +21,7 @@ typedef uint32_t u32;
 #define RFW_RSC_HOST		129	/* the host fills it before the start: where the RAM is, the DT's firmware-cfg */
 #define RFW_RSC_RING		130	/* a ring the host produces into: diagnostic frame injection */
 #define RFW_HOST_CFG_WORDS	8
-#define RFW_COUNTS		20
+#define RFW_COUNTS		32
 
 #define RFW_STATUS_MAGIC	0x52465730	/* "RFW0" */
 #define RFW_STATE_BOOTING	1
@@ -51,7 +51,9 @@ enum rfw_wfo_count {
 	RFW_WFO_CTL_DROP,	/* control messages not answered (no host buffer, or not addressed to it) */
 	RFW_WFO_CTL_BAD,	/* rpmsg descriptors outside the declared buffers */
 	RFW_WFO_DROP,		/* + the converter's verdict: frames it did not convert */
+	RFW_WTX = 20,		/* + enum wtx_count (rtl9607f_wifi_ring.h): PE1's WiFi downlink */
 };
+#define RFW_WTX_COUNTS		(RFW_COUNTS - RFW_WTX)
 
 struct rfw_rsc_trace {		/* = struct fw_rsc_trace */
 	u32 type;

@@ -6,6 +6,7 @@
 
 #include "mac.h"
 #include "pci.h"
+#include "pe.h"
 #include "reg.h"
 #include "ser.h"
 
@@ -611,6 +612,9 @@ static void rtw89_pci_release_rpp(struct rtw89_dev *rtwdev, void *rpp)
 			   rpp_info.txch);
 		return;
 	}
+
+	if (rtw89_pe_release(rtwdev, rpp_info.seq))
+		return;
 
 	if (unlikely(rpp_info.seq >= RTW89_PCI_TXWD_NUM_MAX)) {
 		rtw89_warn(rtwdev, "invalid seq %d\n", rpp_info.seq);
@@ -1390,6 +1394,9 @@ static void __pci_flush_txch(struct rtw89_dev *rtwdev, u8 txch, bool drop)
 	struct rtw89_pci_dma_ring *bd_ring = &tx_ring->bd_ring;
 	u32 cur_idx, cur_rp;
 	u8 i;
+
+	if (rtw89_pe_owns_txch(rtwdev, txch))
+		return;		/* the packet engine writes this ring's index */
 
 	/* Because the time taked by the I/O is a bit dynamic, it's hard to
 	 * define a reasonable fixed total timeout to use read_poll_timeout*

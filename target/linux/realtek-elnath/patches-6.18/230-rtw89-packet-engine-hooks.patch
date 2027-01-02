@@ -1,0 +1,120 @@
+From: OpenWrt realtek-elnath
+Subject: wifi: rtw89: tell the packet engine side of stations, keys and resets
+
+The calls into pe.c (the RTL9607F packet engine sends an AP station's routed
+downlink through one TX ring of the 8852C). Empty without CONFIG_RTW89_PE.
+
+--- a/drivers/net/wireless/realtek/rtw89/mac80211.c
++++ b/drivers/net/wireless/realtek/rtw89/mac80211.c
+@@ -8,6 +8,7 @@
+ #include "debug.h"
+ #include "fw.h"
+ #include "mac.h"
++#include "pe.h"
+ #include "phy.h"
+ #include "ps.h"
+ #include "reg.h"
+@@ -951,11 +952,34 @@
+ 			       enum ieee80211_sta_state new_state)
+ {
+ 	struct rtw89_dev *rtwdev = hw->priv;
++	int ret;
+ 
+ 	lockdep_assert_wiphy(hw->wiphy);
+ 
+ 	rtw89_leave_ps_mode(rtwdev);
+-	return __rtw89_ops_sta_state(hw, vif, sta, old_state, new_state);
++	if (new_state < old_state)
++		rtw89_pe_sta_state(rtwdev, vif, sta, old_state, new_state);
++	ret = __rtw89_ops_sta_state(hw, vif, sta, old_state, new_state);
++	if (!ret && new_state > old_state)
++		rtw89_pe_sta_state(rtwdev, vif, sta, old_state, new_state);
++	return ret;
++}
++
++static void rtw89_ops_sta_notify(struct ieee80211_hw *hw,
++				 struct ieee80211_vif *vif,
++				 enum sta_notify_cmd cmd,
++				 struct ieee80211_sta *sta)
++{
++	rtw89_pe_sta_notify(hw->priv, cmd, sta);
++}
++
++static int rtw89_ops_net_fill_forward_path(struct ieee80211_hw *hw,
++					   struct ieee80211_vif *vif,
++					   struct ieee80211_sta *sta,
++					   struct net_device_path_ctx *ctx,
++					   struct net_device_path *path)
++{
++	return rtw89_pe_fill_forward_path(hw->priv, sta, ctx, path);
+ }
+ 
+ static int rtw89_ops_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
+@@ -978,8 +1002,11 @@
+ 			rtw89_err(rtwdev, "failed to add key to sec cam\n");
+ 			return ret;
+ 		}
++		if (!ret)
++			rtw89_pe_set_key(rtwdev, sta, key);
+ 		break;
+ 	case DISABLE_KEY:
++		rtw89_pe_set_key(rtwdev, sta, NULL);
+ 		rtw89_hci_flush_queues(rtwdev, BIT(rtwdev->hw->queues) - 1,
+ 				       false);
+ 		rtw89_mac_flush_txq(rtwdev, BIT(rtwdev->hw->queues) - 1, false);
+@@ -1010,10 +1037,12 @@
+ 
+ 	switch (params->action) {
+ 	case IEEE80211_AMPDU_TX_START:
++		rtw89_pe_ampdu(rtwdev, params);
+ 		return IEEE80211_AMPDU_TX_START_IMMEDIATE;
+ 	case IEEE80211_AMPDU_TX_STOP_CONT:
+ 	case IEEE80211_AMPDU_TX_STOP_FLUSH:
+ 	case IEEE80211_AMPDU_TX_STOP_FLUSH_CONT:
++		rtw89_pe_ampdu(rtwdev, params);
+ 		clear_bit(RTW89_TXQ_F_AMPDU, &rtwtxq->flags);
+ 		clear_bit(tid, rtwsta->ampdu_map);
+ 		rtw89_chip_h2c_ampdu_cmac_tbl(rtwdev, rtwvif, rtwsta);
+@@ -1026,6 +1055,7 @@
+ 		set_bit(tid, rtwsta->ampdu_map);
+ 		rtw89_leave_ps_mode(rtwdev);
+ 		rtw89_chip_h2c_ampdu_cmac_tbl(rtwdev, rtwvif, rtwsta);
++		rtw89_pe_ampdu(rtwdev, params);
+ 		break;
+ 	case IEEE80211_AMPDU_RX_START:
+ 		rtw89_chip_h2c_ba_cam(rtwdev, rtwsta, true, params);
+@@ -1928,6 +1958,8 @@
+ 	.set_tim		= rtw89_ops_set_tim,
+ 	.conf_tx		= rtw89_ops_conf_tx,
+ 	.sta_state		= rtw89_ops_sta_state,
++	.sta_notify		= rtw89_ops_sta_notify,
++	.net_fill_forward_path	= rtw89_ops_net_fill_forward_path,
+ 	.set_key		= rtw89_ops_set_key,
+ 	.ampdu_action		= rtw89_ops_ampdu_action,
+ 	.get_survey		= rtw89_ops_get_survey,
+--- a/drivers/net/wireless/realtek/rtw89/ser.c
++++ b/drivers/net/wireless/realtek/rtw89/ser.c
+@@ -9,6 +9,7 @@
+ #include "debug.h"
+ #include "fw.h"
+ #include "mac.h"
++#include "pe.h"
+ #include "ps.h"
+ #include "reg.h"
+ #include "ser.h"
+@@ -500,6 +501,7 @@
+ 		wiphy_lock(wiphy);
+ 		wiphy_delayed_work_cancel(wiphy, &rtwdev->track_work);
+ 		wiphy_delayed_work_cancel(wiphy, &rtwdev->track_ps_work);
++		rtw89_pe_stop(rtwdev);
+ 		wiphy_unlock(wiphy);
+ 		drv_stop_tx(ser);
+ 
+@@ -533,6 +535,7 @@
+ 		hal_enable_dma(ser);
+ 		drv_resume_rx(ser);
+ 		drv_resume_tx(ser);
++		rtw89_pe_resume(rtwdev);
+ 		wiphy_delayed_work_queue(wiphy, &rtwdev->track_work,
+ 					 RTW89_TRACK_WORK_PERIOD);
+ 		wiphy_delayed_work_queue(wiphy, &rtwdev->track_ps_work,

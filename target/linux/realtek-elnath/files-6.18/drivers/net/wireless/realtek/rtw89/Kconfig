@@ -181,6 +181,14 @@ config RTW89_LED_NAME_PREFIX
 	  this to the board name to match the naming used by the board's other
 	  panel LEDs.
 
+config RTW89_PE
+	bool "RTL8852C downlink through the RTL9607F packet engine"
+	depends on RTW89_CORE && RTW89_PCI && RPMSG && RV32_REMOTEPROC
+	depends on NF_FLOW_TABLE=y || NF_FLOW_TABLE=RTW89_CORE
+	help
+	  Lends one TX ring of the 8852C to the packet engine firmware, which
+	  then sends the routed downlink of AP stations without the host CPU.
+
 config RTW89_DEBUG
 	bool
 

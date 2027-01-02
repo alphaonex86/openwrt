@@ -1,0 +1,87 @@
+From: OpenWrt realtek-elnath
+Subject: mac80211: let a driver's hardware send a station's routed traffic
+
+.net_fill_forward_path is asked only of a driver that also offloads the 802.11
+encapsulation of the host's own frames. Ask it in both cases; when it offers
+nothing the interface stays the end of the path, as it is without the op.
+
+Such a sender needs a TID of its own, with its own sequence numbers and BA
+session: let the driver that reserved a TID (ieee80211_reserve_tid) start and
+stop that TID's session. mac80211 itself never sends on a reserved TID.
+
+In the flowtable a path into such hardware ends at its net device, like a plain
+Ethernet one: a flow the hardware refuses is sent there by the CPU.
+
+--- a/net/mac80211/iface.c
++++ b/net/mac80211/iface.c
+@@ -929,7 +929,11 @@
+ 	return drv_net_setup_tc(local, sdata, dev, type, type_data);
+ }
+ 
++static int ieee80211_dataif_fill_forward_path(struct net_device_path_ctx *ctx,
++					      struct net_device_path *path);
++
+ static const struct net_device_ops ieee80211_dataif_ops = {
++	.ndo_fill_forward_path	= ieee80211_dataif_fill_forward_path,
+ 	.ndo_open		= ieee80211_open,
+ 	.ndo_stop		= ieee80211_stop,
+ 	.ndo_uninit		= ieee80211_uninit,
+@@ -1035,6 +1039,19 @@
+ 	return ret;
+ }
+ 
++static int ieee80211_dataif_fill_forward_path(struct net_device_path_ctx *ctx,
++					      struct net_device_path *path)
++{
++	if (!ieee80211_netdev_fill_forward_path(ctx, path))
++		return 0;
++
++	path->type = DEV_PATH_ETHERNET;
++	path->dev = ctx->dev;
++	ctx->dev = NULL;
++
++	return 0;
++}
++
+ static const struct net_device_ops ieee80211_dataif_8023_ops = {
+ 	.ndo_open		= ieee80211_open,
+ 	.ndo_stop		= ieee80211_stop,
+--- a/net/mac80211/agg-tx.c
++++ b/net/mac80211/agg-tx.c
+@@ -608,10 +608,6 @@
+ 
+ 	trace_api_start_tx_ba_session(pubsta, tid);
+ 
+-	if (WARN(sta->reserved_tid == tid,
+-		 "Requested to start BA session on reserved tid=%d", tid))
+-		return -EINVAL;
+-
+ 	if (!pubsta->valid_links &&
+ 	    !pubsta->deflink.ht_cap.ht_supported &&
+ 	    !pubsta->deflink.vht_cap.vht_supported &&
+@@ -889,9 +885,6 @@
+ 		goto unlock;
+ 	}
+ 
+-	WARN(sta->reserved_tid == tid,
+-	     "Requested to stop BA session on reserved tid=%d", tid);
+-
+ 	if (test_bit(HT_AGG_STATE_STOPPING, &tid_tx->state)) {
+ 		/* already in progress stopping it */
+ 		ret = 0;
+--- a/net/netfilter/nf_flow_table_path.c
++++ b/net/netfilter/nf_flow_table_path.c
+@@ -129,6 +129,13 @@
+ 			if (path->type == DEV_PATH_PPPOE)
+ 				memcpy(info->h_dest, path->encap.h_dest, ETH_ALEN);
+ 			break;
++#ifdef CONFIG_RTW89_PE
++		case DEV_PATH_MTK_WDMA:
++			info->indev = path->dev;
++			if (is_zero_ether_addr(info->h_source))
++				memcpy(info->h_source, path->dev->dev_addr, ETH_ALEN);
++			break;
++#endif
+ 		case DEV_PATH_BRIDGE:
+ 			if (is_zero_ether_addr(info->h_source))
+ 				memcpy(info->h_source, path->dev->dev_addr, ETH_ALEN);

@@ -204,7 +204,9 @@
 	/* Packet engine 0 (RV32), our firmware only. Reset: GLB 0xa0 bits 18 then 20; clock gate: GLB 0xc8 bit 28. */
 	pe0_rproc: remoteproc-pe0@90300000 {
 		compatible = "cortina,pe-rproc";
-		reg = <0x00 0x90300000 0x00 0x14>;	/* the core's ATU: address 0 -> memory-region */
+		reg = <0x00 0x90300000 0x00 0x14>,	/* the core's ATU: address 0 -> memory-region */
+		      <0x00 0xf4329000 0x00 0x100>;	/* the peripheral block: its timer 5 is the PEs' doorbell */
+		interrupts = <0x00 0x02 0x04>;		/* GIC SPI 2, one line for the three */
 		memory-region = <&pe0_mem>;
 		firmware-name = "cortina-pe.elf";
 		syscon = <&glb>;
@@ -215,7 +217,9 @@
 	/* Packet engine 1 (RV32), our firmware only. Reset: GLB 0xa0 bits 19 then 21; clock gate: GLB 0xc8 bit 29. */
 	pe1_rproc: remoteproc-pe1@90300100 {
 		compatible = "cortina,pe-rproc";
-		reg = <0x00 0x90300100 0x00 0x14>;	/* the core's ATU: address 0 -> memory-region */
+		reg = <0x00 0x90300100 0x00 0x14>,	/* the core's ATU: address 0 -> memory-region */
+		      <0x00 0xf4329000 0x00 0x100>;	/* the peripheral block: its timer 5 is the PEs' doorbell */
+		interrupts = <0x00 0x02 0x04>;		/* GIC SPI 2, one line for the three */
 		memory-region = <&pe1_mem>;
 		firmware-name = "cortina-pe.elf";
 		syscon = <&glb>;
@@ -226,7 +230,9 @@
 	/* Packet engine 2 (RV32), our firmware only. Reset: GLB 0xa0 bits 31 then 9; clock gate: GLB 0xc8 bit 1. */
 	pe2_rproc: remoteproc-pe2@90300500 {
 		compatible = "cortina,pe-rproc";
-		reg = <0x00 0x90300500 0x00 0x14>;	/* the core's ATU: address 0 -> memory-region */
+		reg = <0x00 0x90300500 0x00 0x14>,	/* the core's ATU: address 0 -> memory-region */
+		      <0x00 0xf4329000 0x00 0x100>;	/* the peripheral block: its timer 5 is the PEs' doorbell */
+		interrupts = <0x00 0x02 0x04>;		/* GIC SPI 2, one line for the three */
 		memory-region = <&pe2_mem>;
 		firmware-name = "cortina-pe.elf";
 		syscon = <&glb>;
@@ -310,6 +316,7 @@
 		      <0x00 0x90301000 0x00 0x60>,
 		      <0x00 0x90301600 0x00 0x40>,
 		      <0x00 0x903011a0 0x00 0x10>;
+		dma-channel-mask = <0x1>;	/* channel 1 copies for packet engine 1 (its firmware-cfg) */
 		interrupts = <0x00 0x1f 0x04>, <0x00 0x20 0x04>;	/* GIC SPI 31, 32 */
 	};
 

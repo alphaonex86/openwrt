@@ -5977,6 +5977,9 @@ struct rtw89_dev {
 	struct ieee80211_hw *hw;
 	struct device *dev;
 	const struct ieee80211_ops *ops;
+#ifdef CONFIG_RTW89_PE
+	struct rtw89_pe *pe;	/* the RTL9607F packet engine's side, pe.c */
+#endif
 
 	/* Entry on the module-wide list of probed rtw89 devices, so one radio can
 	 * ask about ANOTHER radio driven by this same module.  Needed because on
@@ -7578,6 +7581,8 @@ void rtw89_core_rfkill_poll(struct rtw89_dev *rtwdev, bool force);
 void rtw89_check_quirks(struct rtw89_dev *rtwdev, const struct dmi_system_id *quirks);
 int rtw89_core_init(struct rtw89_dev *rtwdev);
 void rtw89_core_deinit(struct rtw89_dev *rtwdev);
+void rtw89_core_tx_template(struct rtw89_dev *rtwdev, struct rtw89_sta_link *rtwsta_link, struct sk_buff *skb,
+			    u8 txch, void *txdesc);
 int rtw89_core_register(struct rtw89_dev *rtwdev);
 struct rtw89_dev *rtw89_core_sibling_lock(struct rtw89_dev *self,
 					 enum rtw89_core_chip_id chip_id);

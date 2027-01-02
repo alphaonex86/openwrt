@@ -11,6 +11,7 @@
 #include "cortina-ni-regs.h"
 #include "cortina_ni_tx_logic.h"
 #include "rpmsg.h"
+#include "rtl9607f_per.h"
 
 #define INJ_COUNT	32
 #define INJ_BUF		2048
@@ -22,7 +23,6 @@
 
 enum { CFG_VP, CFG_DMA_LSO, CFG_WORDS, CFG_IPC = CFG_WORDS };	/* CFG_IPC (optional): the PER block, 0xf4329000 */
 #define CTL_ADDR	0x400		/* the control channel's endpoint */
-#define PER_TIMER	0xc0		/* the PER timer stock fires as its PE -> host interrupt: LD, CTRL, IE0, INT0 */
 enum { INJ_FREE, INJ_SENDING, INJ_DONE };
 
 _Static_assert(RFW_WFO_DROP + WFO_RX_NVERDICT <= RFW_COUNTS, "a verdict without its counter");
@@ -135,10 +135,7 @@ void rpmsg_notify_host(void)
 {
 	if (!ipc)
 		return;
-	mmio_write(ipc + PER_TIMER + 0x00, 1);		/* stock's sequence: load 1, enable its interrupt, start */
-	mmio_write(ipc + PER_TIMER + 0x20, 0x10);
-	mmio_write(ipc + PER_TIMER + 0x0c, 1);
-	mmio_write(ipc + PER_TIMER + 0x04, 0x80);
+	per_ring_host(ipc);
 }
 
 /* the control channel: every message is answered with its own bytes (the host's sync/ack) */

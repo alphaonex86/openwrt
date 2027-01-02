@@ -115,6 +115,7 @@
 #define CG_GLB_EPON_CNTL	0x078
 #define CG_GLB_GPON_CNTL	0x080
 #define CG_GLB_PON_CNTL		0x09c
+#define CG_PON_CNTL_PTP_RST_N	BIT(3)
 /* Rogue-laser detector limits, stock's values. The detector itself stays off as in stock's boot: its input, the
  * module's TX signal-detect, never rises on this board. */
 #define CG_GLB_OPT_AT_THRESH	0x088
@@ -381,6 +382,9 @@ static const struct gpon_ind_tbl cg_ds_gem_tbl =
 #define CG_REG_DS_UNDERSIZE	0x090	/* DS undersized packets                 */
 #define CG_REG_DS_OVERSIZE	0x094	/* DS oversized packets                  */
 #define CG_REG_SUPERFRAME	0x0fc	/* 125 us superframe counter             */
+#define CG_SUPERFRAME_MASK	0x3fffffffu
+#define CG_SUPERFRAME_NS	125000ULL
+#define CG_REG_TOD_SUPERFRAME	0x1e8	/* [29:0] superframe that loads the 1588 timer */
 #define CG_REG_US_OMCC_CNT	0x200	/* upstream OMCC frames, GPON-MAC side.
 					 * Present in this board's register map
 					 * but stock never reads it, so there is
@@ -676,14 +680,15 @@ MODULE_PARM_DESC(intr, "enable the GPON MAC interrupt servicing path (default on
 static void cg_glb_reset(struct cortina_gpon *cg)
 {
 	void __iomem *glb = cg->glb;
+	u32 ptp_rst_n = readl(glb + CG_GLB_PON_CNTL) & CG_PON_CNTL_PTP_RST_N;	/* the clock keeps its time and rate */
 
 	/* aal_gpon __gpon_glb_reset: SerDes power OFF first, mode ...
 	 * dev/MEASURED-cortina-gpon.c.md sec 31. */
 	writel(0x00000001, glb + CG_GLB_PSDS_INIT);	/* __psds_ad_reset: POW_PCIX=0, SerDes off */
 	writel(0x00030000, glb + CG_GLB_EPON_CNTL);	/* select PON/ONU mode */
-	writel(0x00000000, glb + CG_GLB_PON_CNTL);	/* assert all PON-domain resets */
+	writel(ptp_rst_n, glb + CG_GLB_PON_CNTL);	/* assert all PON-domain resets but the 1588 timer's */
 	writel(0x00000000, glb + CG_GLB_GPON_CNTL);	/* GTC+ANI stay IN reset until SerDes lock */
-	writel(0x00000004, glb + CG_GLB_PON_CNTL);	/* __psds_csr_out_of_reset: psds_reg_rst_n 0->1 only */
+	writel(0x00000004 | ptp_rst_n, glb + CG_GLB_PON_CNTL);	/* __psds_csr_out_of_reset: psds_reg_rst_n 0->1 only */
 	mdelay(1);
 }
 
@@ -2927,6 +2932,34 @@ static void cg_selftest_answer(struct cortina_gpon *cg)
 		dev_warn_ratelimited(cg->dev, "ANI-G Test Result not sent (OMCI TX error)\n");
 }
 
+#ifdef CONFIG_CORTINA_NI_PTP
+/* The OLT's time of day (ME 131 #4) into the 1588 timer, at the superframe it names (stock pf_rt_SetTodInfo). */
+static void cg_tod_apply(struct cortina_gpon *cg)
+{
+	struct omci_tod tod;
+	u32 now, late;
+	bool owed;
+	int rc;
+
+	spin_lock_bh(&cg->omci_lock);
+	owed = cg->omci_active && omci_onu_tod_take(cg->omci, &tod);
+	spin_unlock_bh(&cg->omci_lock);
+	if (!owed)
+		return;
+	rc = cortina_ni_ptp_tod_arm(cg->mac + CG_REG_TOD_SUPERFRAME, tod.superframe & CG_SUPERFRAME_MASK,
+				    tod.sec, tod.nsec);
+	now = cg_mac_rd(cg, CG_REG_SUPERFRAME) & CG_SUPERFRAME_MASK;
+	late = (now - tod.superframe) & CG_SUPERFRAME_MASK;
+	if (!rc && late <= CG_SUPERFRAME_MASK / 2)	/* begun: left armed, it would load at the wrap, 37 h late */
+		rc = cortina_ni_ptp_tod_late(tod.sec, tod.nsec, late * CG_SUPERFRAME_NS);
+	if (rc)
+		dev_warn_ratelimited(cg->dev, "OLT time of day %llu.%09u not applied (%d)\n", tod.sec, tod.nsec, rc);
+	else
+		dev_info_ratelimited(cg->dev, "OLT time of day %llu.%09u of superframe %u (now %u)\n",
+				     tod.sec, tod.nsec, tod.superframe, now);
+}
+#endif
+
 /* The AVC the model owes after an answer; a failed TX stays owed for the next one. */
 static void cg_owed_avc_send(struct cortina_gpon *cg, const u8 *owed)
 {
@@ -2983,6 +3016,9 @@ static void cg_omci_process(struct cortina_gpon *cg, const u8 *pdu, u64 rx_ns)
 	if (m)
 		cg_owed_avc_send(cg, owed);
 	cg_selftest_answer(cg);
+#ifdef CONFIG_CORTINA_NI_PTP
+	cg_tod_apply(cg);
+#endif
 	if (unlikely(cg_omci_trace))
 		cg_omci_trace_one(cg, pdu, OMCI_LEN, resp, n);
 #ifdef CONFIG_GPON_OLT_DIAG

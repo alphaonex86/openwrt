@@ -413,6 +413,14 @@ extern struct gpon_vlan_census cortina_vlan_census;
 /* The OLT's downstream multicast tag control (ME 309/65531 #16), refreshed by cortina-gpon per OMCI message. */
 extern u8 cortina_mcast_ds_control;
 
+/* The NE's 1588 timer as a PTP hardware clock (cortina-ni-ptp.c). tod_arm() stages the time the PON MAC loads into
+ * it at its superframe match: -> 0, -EINVAL for a time the timer cannot hold, -ENODEV without the clock; a refused
+ * time touches no register, so an earlier load still armed keeps its own superframe. tod_late():
+ * that superframe began @late_ns ago; a load the timer missed is disarmed and its time, moved on, is set at once. */
+int cortina_ni_ptp_probe(struct cortina_ni *ni);
+int cortina_ni_ptp_tod_arm(void __iomem *superframe_reg, u32 superframe, u64 sec, u32 nsec);
+int cortina_ni_ptp_tod_late(u64 sec, u32 nsec, u64 late_ns);
+
 /* Print BOTH directions' CPU-forward counters (US ... -- dev/MEASURED-cortina-ni.h.md sec 14. */
 struct seq_file;
 void cortina_ni_cpu_fwd_show(struct seq_file *m, struct cortina_ni *ni);

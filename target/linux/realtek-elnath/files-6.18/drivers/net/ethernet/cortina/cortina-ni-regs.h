@@ -2753,6 +2753,23 @@ static_assert(CA_NI_L3FE_STG0_CTRL_VAL & CA_NI_NI_FLOWCTRL_EN_BIT,
 #define CA_NI_NI_RXFIFO_THR_B8		0xa1b8
 #define  CA_NI_NI_RXFIFO_THR_B8_VAL	0x00086FFCu	/* [6:0]=0x7C = l3qm_rxfifo_hi */
 
+/* The IEEE 1588 timer, running from reset. PERIOD is its rate, 0x80000000 = 1.0 (measured). LOAD_* is copied into
+ * the timer at MATCH_NS (LOCAL) or at the PON MAC's superframe match (PON); the hardware clears the bit then. */
+#define CA_NI_PTP_PPS_CFG_0			0xe000
+#define  CA_NI_PTP_PPS_CFG_0_EN		BIT(0)
+#define CA_NI_PTP_PERIOD		0xe00c
+#define  CA_NI_PTP_PERIOD_UNITY		0x80000000u
+#define CA_NI_PTP_LOAD_NS		0xe010
+#define CA_NI_PTP_MATCH_NS		0xe014
+#define CA_NI_PTP_MATCH_LOAD		0xe018
+#define  CA_NI_PTP_MATCH_LOAD_LOCAL	BIT(31)
+#define  CA_NI_PTP_MATCH_LOAD_PON	BIT(30)
+#define CA_NI_PTP_TIME_NS		0xe01c
+#define CA_NI_PTP_TIME_SEC_HI		0xe048
+#define CA_NI_PTP_TIME_SEC_LO		0xe04c
+#define CA_NI_PTP_LOAD_SEC_HI		0xe050
+#define CA_NI_PTP_LOAD_SEC_LO		0xe054
+
 /* the stock-value tables (QM config, deep-queue scheduler) are the Elnath's register map */
 #define CA_NI_STOCK_TABLES_ELNATH	1
 /* the NE words a SoC does not decode (a read aborts): ethtool reports them ~0, COULD NOT ASK;

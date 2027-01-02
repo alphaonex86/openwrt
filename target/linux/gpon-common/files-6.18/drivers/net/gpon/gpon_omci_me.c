@@ -758,7 +758,7 @@ static const struct omci_attr omci_attrs[] = {
 	A_OLTG(1, 0, 4),			/* #1  OLT vendor ID */
 	A_OLTG(2, 4, 20),			/* #2  Equipment ID */
 	A_OLTG(3, 24, 14),			/* #3  Version */
-	A_OLTG(4, 38, 14),			/* #4  Time of day */
+	A_OLTG(OMCI_OLT_G_TOD_ATTR, OMCI_OLT_G_TOD_OFF, 14),	/* #4  Time of day */
 
 	/* ---- ME 262 T-CONT (inst 0x8000..0x800b) ---- */
 	A_D(262, 1, 2, OMCI_DYN_TCONT_ALLOC),	/* #1  Alloc-ID */
@@ -1941,6 +1941,7 @@ void omci_me_reset_values(struct omci_onu *o)
 	for (i = 0; i < OMCI_TCONT_MAX; i++)
 		o->tcont_alloc[i] = 0x00ff;
 	memset(o->olt_g, 0, sizeof(o->olt_g));
+	o->tod_pending = false;
 	memcpy(o->olt_g + 4, omci_text[OMCI_TEXT_SPACES], 20);
 	o->olt_g[24] = '0';
 	o->anig_threshold[0] = o->anig_threshold[1] = 0xff;
@@ -2056,6 +2057,8 @@ static void omci_set_apply_one(struct omci_onu *o, const struct omci_attr *a,
 	}
 	else if (a->src == OMCI_SRC_OLT_G) {
 		memcpy(o->olt_g + a->v, v, a->size);
+		if (a->attr == OMCI_OLT_G_TOD_ATTR)
+			o->tod_pending = true;
 		if (a->v == 0 && a->size >= sizeof(o->olt_vendor_seen)) {
 			const struct omci_farend_profile *f;
 

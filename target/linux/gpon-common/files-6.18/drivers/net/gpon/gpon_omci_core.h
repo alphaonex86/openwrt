@@ -80,6 +80,7 @@
 
 /* Owned by the ME-model layer; the message layer only holds a pointer. */
 struct omci_onu;
+struct omci_tod;
 struct gpon_optic_reading;
 
 enum omci_accept_kind {
@@ -199,6 +200,10 @@ u16 omci_alarm_count(const struct omci_onu *o);
 bool omci_onu_selftest_pending(const struct omci_onu *o);
 int omci_onu_selftest_result(struct omci_onu *o,
 			     const struct gpon_optic_reading *v, u8 *out);
+
+/* The OLT's time of day (ME 131 #4), once per write: false when none is pending. The values are the
+ * OLT's own: the shell that owns a clock checks them. */
+bool omci_onu_tod_take(struct omci_onu *o, struct omci_tod *tod);
 
 /* The general autonomous-notification emitter behind the VEIP one above.
  * ★ EXPORTED 2026-09-01 FOR A SECOND CALLER, so nobody deletes it as unused:

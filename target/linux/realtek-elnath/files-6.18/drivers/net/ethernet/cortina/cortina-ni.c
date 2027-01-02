@@ -1142,6 +1142,10 @@ static int cortina_ni_probe_engine(struct platform_device *pdev)
 			return ret;
 	}
 
+	ret = IS_ENABLED(CONFIG_CORTINA_NI_PTP) ? cortina_ni_ptp_probe(ni) : 0;
+	if (ret)
+		dev_warn(dev, "no PTP hardware clock (%d), the OLT's time of day is not applied\n", ret);
+
 	/* ★ EVERY hand-debugging dump this driver has, in ONE generic ...
 	 * dev/MEASURED-cortina-ni.c.md sec 28. */
 	cortina_ni_debugfs_init(ni);

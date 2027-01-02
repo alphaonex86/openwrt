@@ -588,6 +588,25 @@ void omci_onu_alarm_sent(struct omci_onu *o, const u8 *sent)
 	o->alarm_emitted++;
 }
 
+bool omci_onu_tod_take(struct omci_onu *o, struct omci_tod *tod)
+{
+	const u8 *v;
+	unsigned int i;
+
+	if (!o || !tod || !o->tod_pending)
+		return false;
+	o->tod_pending = false;
+	v = o->olt_g + OMCI_OLT_G_TOD_OFF;
+	*tod = (struct omci_tod){ 0 };
+	for (i = 0; i < 4; i++)
+		tod->superframe = tod->superframe << 8 | v[i];
+	for (i = 4; i < 10; i++)
+		tod->sec = tod->sec << 8 | v[i];
+	for (i = 10; i < 14; i++)
+		tod->nsec = tod->nsec << 8 | v[i];
+	return true;
+}
+
 bool omci_onu_selftest_pending(const struct omci_onu *o)
 {
 	return o && o->selftest_pending;

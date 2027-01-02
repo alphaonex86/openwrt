@@ -49,6 +49,14 @@ config CORTINA_NI_XFI
 	  a DT port with phy-mode 10gbase-r is driven by phylink, its SFP cage
 	  (CONFIG_SFP) choosing the interface from the module's EEPROM.
 
+config CORTINA_NI_PTP
+	def_bool y
+	depends on CORTINA_NI && PTP_1588_CLOCK=y
+	depends on !CORTINA_NI_RTL8277C	# no PTP service on that OLT: stock's own probe fails
+	help
+	  The NE's IEEE 1588 timer as a PTP hardware clock (/dev/ptpN), set
+	  by the OLT's OMCI time of day at the superframe it names.
+
 config CORTINA_NI_FLOWOFFLOAD
 	bool "Cortina-Access NI L3FE nf_flow_table hardware flow offload"
 	depends on CORTINA_NI

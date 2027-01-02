@@ -169,6 +169,15 @@ struct omci_slot {
 /* ME 131 OLT-G as the OLT last wrote it: vendor (4), equipment ID (20),
  * version (14), time of day (14). */
 #define OMCI_OLT_G_LEN 52
+#define OMCI_OLT_G_TOD_OFF 38
+#define OMCI_OLT_G_TOD_ATTR 4
+
+/* ME 131 #4: the IEEE 1588 time at which GEM superframe @superframe starts. */
+struct omci_tod {
+	u32	superframe;	/* 30 bits, the PLOu counter */
+	u64	sec;		/* 48 bits */
+	u32	nsec;
+};
 
 /* What this UNIT tells the OLT it is.  A production OLT may match any of these
  * against its provisioning (equipment ID -> ONT type, LOID -> subscriber), so
@@ -270,6 +279,7 @@ struct omci_onu {
 	u16	extra_me[OMCI_EXTRA_ME_MAX][2];	/* class, instance */
 	u8	extra_me_n;
 	u8	olt_g[OMCI_OLT_G_LEN];
+	bool	tod_pending;		/* ME 131 #4 written, omci_onu_tod_take() owed */
 	u8	olt_vendor_seen[4];	/* ME 131 #1 as last written; survives MIB-Reset */
 	u8	farend;			/* enum omci_farend: its MEs; MIB-Reset and ME 131 */
 	u8	omcc_farend;		/* the one whose OMCC version was uploaded */

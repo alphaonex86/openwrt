@@ -17,6 +17,7 @@
 #include <linux/workqueue.h>
 
 #include "cortina-ni-regs.h"
+#include "eth_queue_watch.h"
 #include "eth_tx_hang.h"
 #include "eth_port_netdev.h"
 #include "eth_regs_dump.h"
@@ -375,6 +376,8 @@ struct cortina_ni {
 	u32			my_mac_cam[2];	/* its <access entry>: the L3 CAM MAC-DA entry keyed on our MAC */
 	struct cortina_ni_tx	*tx;
 	struct cortina_ni_rx	*rx;
+	struct eth_ring_watch	ring_watch;	/* eth0's rings: RX stall, TX timeout */
+	bool			lan_rx_pause_off;	/* ethtool -A rx off: a link-up must not turn it back on */
 	struct eth_port_set	ports;	/* front-panel socket netdevs, by NI port (eth_port_netdev.h) */
 	struct l2f		*l2flow;	/* RTL8277C: the sockets' flower offload, NULL = none */
 	/* NI_HV read-and-clear counter totals - see cortina_ni_nihv_sample().
@@ -441,6 +444,9 @@ void cortina_ni_xfi_interfaces(void *owner, unsigned int port, struct device_nod
 int cortina_ni_xfi_config(void *owner, unsigned int port, struct device_node *np, phy_interface_t iface);
 bool cortina_ni_xfi_link(void *owner, unsigned int port);
 extern const struct eth_port_stats cortina_ni_xfi_stats;
+void cortina_ni_port_pause_get(void *owner, unsigned int port, bool xge, bool *tx, bool *rx);
+void cortina_ni_port_pause_set(void *owner, unsigned int port, bool xge, bool tx, bool rx);
+void cortina_ni_lan_pause_set(struct cortina_ni *ni, bool tx, bool rx);	/* every LAN socket eth0 stands for */
 void cortina_ni_xfi_pause_get(struct cortina_ni *ni, bool *tx, bool *rx);
 void cortina_ni_xfi_pause_set(struct cortina_ni *ni, bool tx, bool rx);
 extern const struct eth_reg_range cortina_ni_xfi_regs[];
@@ -489,6 +495,8 @@ void cortina_ni_pon_data_set_tcont(u8 tcont);
 
 #if IS_ENABLED(CONFIG_CORTINA_NI_FLOWOFFLOAD)
 int cortina_ni_flowoffload_probe(struct cortina_ni *ni);
+/* the DMA-LSO reset clears the DMA-AFT tables: write the live VLAN edits again */
+int cortina_ni_flowoffload_aft_replay(void);
 int cortina_ni_setup_tc(struct net_device *dev, enum tc_setup_type type,
 			void *type_data);
 void cortina_ni_flowoffload_exit(void);
@@ -581,6 +589,7 @@ static inline void cortina_ni_pppoe_punt_inspect(const u8 *f, unsigned int len)
 /* ★ THE ONE STUB THAT WAS MISSING FROM THIS #else (added ...
  * dev/MEASURED-cortina-ni.h.md sec 26. */
 static inline void cortina_ni_flowoffload_exit(void) { }
+static inline int cortina_ni_flowoffload_aft_replay(void) { return 0; }
 static inline void cortina_ni_flowoffload_quiesce(void) { }
 static inline void cortina_ni_ipmr_kick(void) { }
 static inline void cortina_ni_ipmr_stop(void) { }

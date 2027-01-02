@@ -116,6 +116,12 @@ static inline bool eth_tx_hang_check(struct eth_tx_hang *h, unsigned int outstan
 	return h->on && outstanding > min && eth_reg_match(h->base, &h->stuck) && eth_core_recovery_ask(&h->rec);
 }
 
+/* the kernel's transmit watchdog: the queue stood still, whatever the debug word says */
+static inline bool eth_tx_hang_timeout(struct eth_tx_hang *h)
+{
+	return h->on && eth_core_recovery_ask(&h->rec);
+}
+
 /* a recovery asked and cancelled never ran: the next hang may ask again */
 static inline void eth_tx_hang_cancel(struct eth_tx_hang *h)
 {

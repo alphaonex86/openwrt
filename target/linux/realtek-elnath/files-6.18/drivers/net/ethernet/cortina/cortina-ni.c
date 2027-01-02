@@ -1060,6 +1060,7 @@ static int cortina_ni_probe_engine(struct platform_device *pdev)
 	 * live before anything can sample them (the rx/l3fe /proc nodes and
 	 * `ethtool -S` all go through it) */
 	spin_lock_init(&ni->nihv_lock);
+	spin_lock_init(&ni->ring_watch.lock);
 	platform_set_drvdata(pdev, ni);
 
 	/* Front-panel per-RJ45 link lamps: publish the per-port LED ...

@@ -31,6 +31,9 @@
 		memory-region = <&ddr_cache_buffer>, <&ddr_noncache_buffer>;
 		/* the internal GPHYs take the APRO uC patch, interface establish and calibration restore */
 		cortina,gphy-uc-patch;
+		/* stock's DMA-LSO hang recovery: DEBUG0 state [7:4] == 5 means stuck; reset = CTRL bits 8 and 10, then 0xf00 bit 31 */
+		cortina,dma-lso-stuck = <0x050 0xf0 0x50>;
+		cortina,dma-lso-reset = <0x000 0x500  0xf00 0x80000000>;
 		/* stock's queue admission, live unit 2026-12-24: <1 access mask first count data..> per table (eth_reg_ops_dt):
 		 * CB VoQ profiles, the profile of each VoQ (port * 8 + queue), deep-queue VoQ profiles */
 		cortina,voq-stock = <

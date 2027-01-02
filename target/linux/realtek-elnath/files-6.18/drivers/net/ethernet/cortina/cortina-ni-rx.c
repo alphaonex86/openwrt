@@ -1319,13 +1319,43 @@ static int cortina_ni_rx_poll_voq(struct cortina_ni *ni, unsigned int voq,
 	return work;
 }
 
+static bool cortina_ni_rx_waiting(struct cortina_ni *ni)
+{
+	unsigned int voq;
+
+	for (voq = 0; voq < CA_NI_RX_VOQ_COUNT; voq++)
+		if (cortina_ni_rx_wptr_voq(ni, voq) != READ_ONCE(ni->rx->rptr[voq]))
+			return true;
+	return false;
+}
+
+/* 1 Hz: frames wait and NAPI takes none = a lost interrupt; run it */
+static void cortina_ni_rx_stall_check(struct cortina_ni *ni)
+{
+	struct cortina_ni_rx *rx = ni->rx;
+	u32 taken = 0;
+	unsigned int voq;
+	bool waiting;
+
+	for (voq = 0; voq < CA_NI_RX_VOQ_COUNT; voq++)
+		taken += (u32)READ_ONCE(rx->voq_frames[voq]);
+	/* a link-up re-arms this tick with eth0 down: its full ring owes nothing then */
+	waiting = netif_running(rx->netdev) && cortina_ni_rx_waiting(ni);
+	if (!eth_ring_watch_rx(&ni->ring_watch, rx->netdev, waiting, taken))
+		return;
+	local_bh_disable();
+	if (napi_schedule(&rx->napi))
+		cortina_ni_rx_irq_set(ni, false);
+	local_bh_enable();
+}
+
 static int cortina_ni_rx_poll(struct napi_struct *napi, int budget)
 {
 	struct cortina_ni_rx *rx =
 		container_of(napi, struct cortina_ni_rx, napi);
 	struct cortina_ni *ni = rx->ni;
 	unsigned int voq;
-	int work = 0, more;
+	int work = 0;
 
 	rx->polls++;
 
@@ -1336,11 +1366,7 @@ static int cortina_ni_rx_poll(struct napi_struct *napi, int budget)
 	if (work < budget && napi_complete_done(napi, work)) {
 		cortina_ni_rx_irq_set(ni, true);
 		/* close the enable-vs-new-frame race across all voqs */
-		more = 0;
-		for (voq = 0; voq < CA_NI_RX_VOQ_COUNT; voq++)
-			if (cortina_ni_rx_wptr_voq(ni, voq) != rx->rptr[voq])
-				more = 1;
-		if (more && napi_schedule(&rx->napi))
+		if (cortina_ni_rx_waiting(ni) && napi_schedule(&rx->napi))
 			cortina_ni_rx_irq_set(ni, false);
 	}
 	return work;
@@ -4217,6 +4243,7 @@ static void cortina_ni_rx_recovery_work(struct work_struct *work)
 	 * dev/MEASURED-cortina-ni-rx.c.md sec 127. */
 	if (ni->mii)
 		cortina_ni_lan_link_scan(ni);
+	cortina_ni_rx_stall_check(ni);
 
 	schedule_delayed_work(&rx->recovery_work, HZ);
 }
@@ -4316,7 +4343,7 @@ void cortina_ni_rx_link_up(struct cortina_ni *ni)
 			       CA_NI_PORT_GLB_PWR_DWN_RX, 0);
 			if (!rx_skip_portcfg && !ni->ne_stock)
 				ni_rmw(ni, CA_NI_PORT_RXMAC_CFG(p),
-				       CA_NI_PORT_RXMAC_STOCK_CLR,
+				       ni->lan_rx_pause_off ? 0 : CA_NI_PORT_RXMAC_STOCK_CLR,
 				       CA_NI_PORT_RXMAC_RX_EN |
 				       CA_NI_PORT_RXMAC_STOCK_SET);
 			else	/* leave U-Boot's rxmac bits, just ensure RX_EN on */
@@ -4351,6 +4378,17 @@ void cortina_ni_rx_link_up(struct cortina_ni *ni)
 /* open/stop hooks (called from the netdev ops in cortina-ni-tx.c)     */
 /* ------------------------------------------------------------------ */
 
+void cortina_ni_lan_pause_set(struct cortina_ni *ni, bool tx, bool rx)
+{
+	unsigned int p;
+
+	mutex_lock(&cortina_ni_uni_lock);	/* a link-up edits the same MAC words */
+	ni->lan_rx_pause_off = !rx;
+	for (p = 0; p < CA_NI_LAN_PORT_COUNT; p++)
+		cortina_ni_port_pause_set(ni, p, false, tx, rx);
+	mutex_unlock(&cortina_ni_uni_lock);
+}
+
 void cortina_ni_rx_open(struct cortina_ni *ni)
 {
 	if (!ni->rx)
@@ -4373,7 +4411,7 @@ void cortina_ni_rx_open(struct cortina_ni *ni)
 	} else {
 		if (!rx_skip_portcfg && !ni->ne_stock)
 			ni_rmw(ni, CA_NI_PORT_RXMAC_CFG(CA_NI_RX_PORT),
-			       CA_NI_PORT_RXMAC_STOCK_CLR,
+			       ni->lan_rx_pause_off ? 0 : CA_NI_PORT_RXMAC_STOCK_CLR,
 			       CA_NI_PORT_RXMAC_RX_EN | CA_NI_PORT_RXMAC_STOCK_SET);
 		else	/* leave U-Boot's rxmac bits, just ensure RX_EN on */
 			ni_rmw(ni, CA_NI_PORT_RXMAC_CFG(CA_NI_RX_PORT), 0,

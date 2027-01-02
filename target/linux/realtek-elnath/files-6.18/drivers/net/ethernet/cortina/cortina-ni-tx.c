@@ -726,7 +726,7 @@ static int cortina_ni_tx_lso_restart(void *ctx)
 	ret = ret < 0 ? ret : cortina_ni_tx_engine_init(ni);
 	for (i = 0; !ret && i < CA_NI_TX_NUM_VPS; i++)
 		ret = cortina_ni_tx_ring_start(ni, &ni->tx->txq[i]);
-	return ret;
+	return ret ?: cortina_ni_flowoffload_aft_replay();
 }
 
 static void cortina_ni_tx_lso_wake(void *ctx)
@@ -749,15 +749,17 @@ static void cortina_ni_tx_reclaim_timer(struct timer_list *t)
 {
 	struct cortina_ni_tx *tx = timer_container_of(tx, t, reclaim_timer);
 	struct cortina_ni *ni = *(struct cortina_ni **)netdev_priv(tx->netdev);
+	unsigned int freed = 0, n;
 	bool pending = false;
-	unsigned int freed = 0;
 	int i;
 
 	for (i = 0; i < CA_NI_TX_NUM_VPS; i++) {
 		struct cortina_ni_txq *q = &tx->txq[i];
 
 		spin_lock_bh(&q->lock);
-		freed += cortina_ni_tx_reclaim_q(ni, q);
+		n = cortina_ni_tx_reclaim_q(ni, q);
+		if (i == CA_NI_TX_ETH_RING)	/* a wake restarts eth0's watchdog: PON sends must not hide its stall */
+			freed = n;
 		if (q->finished != q->wptr) {
 			pending = true;
 			cortina_ni_tx_lso_check(ni, q);
@@ -1322,10 +1324,21 @@ static int cortina_ni_set_mac_address(struct net_device *ndev, void *addr)
 	return 0;
 }
 
+static void cortina_ni_tx_timeout(struct net_device *ndev, unsigned int txqueue)
+{
+	struct cortina_ni *ni = *(struct cortina_ni **)netdev_priv(ndev);
+
+	eth_ring_watch_tx(&ni->ring_watch, ndev);
+	if (!eth_tx_hang_timeout(&ni->tx->lso))
+		netdev_err(ndev, "tx timeout: no engine reset asked (%s)\n",
+			   ni->tx->lso.on ? "one is running" : "the DT describes none");
+}
+
 static const struct net_device_ops cortina_ni_netdev_ops = {
 	.ndo_open		= cortina_ni_open,
 	.ndo_stop		= cortina_ni_stop,
 	.ndo_start_xmit		= cortina_ni_start_xmit,
+	.ndo_tx_timeout		= cortina_ni_tx_timeout,
 	.ndo_set_mac_address	= cortina_ni_set_mac_address,
 	.ndo_validate_addr	= eth_validate_addr,
 #if IS_ENABLED(CONFIG_CORTINA_NI_FLOWOFFLOAD)
@@ -1464,6 +1477,7 @@ int cortina_ni_tx_probe(struct cortina_ni *ni)
 		return ret;
 
 	ndev->netdev_ops = &cortina_ni_netdev_ops;
+	ndev->watchdog_timeo = msecs_to_jiffies(ETH_TX_TIMEOUT_MS);
 	/* The kernel's offload paths key on the FEATURE BIT, not on the presence
 	 * of .ndo_setup_tc: without it `ethtool -k` says "hw-tc-offload: off
 	 * [fixed]", nft cannot build a hardware flowtable, fw4 falls back to
@@ -1550,7 +1564,7 @@ static const struct eth_port_stats cortina_ni_ge_stats = {
 	.read = cortina_ni_ge_stats_read,
 };
 
-static void cortina_ni_port_pause_get(void *owner, unsigned int port, bool xge, bool *tx, bool *rx)
+void cortina_ni_port_pause_get(void *owner, unsigned int port, bool xge, bool *tx, bool *rx)
 {
 	void __iomem *ne = ((struct cortina_ni *)owner)->win[CA_NI_WIN_NI];
 
@@ -1562,7 +1576,7 @@ static void cortina_ni_port_pause_get(void *owner, unsigned int port, bool xge, 
 	*rx = !(readl(ne + CA_NI_PORT_RXMAC_CFG(port)) & CA_NI_PORT_RXMAC_FLOW_DIS);
 }
 
-static void cortina_ni_port_pause_set(void *owner, unsigned int port, bool xge, bool tx, bool rx)
+void cortina_ni_port_pause_set(void *owner, unsigned int port, bool xge, bool tx, bool rx)
 {
 	void __iomem *ne = ((struct cortina_ni *)owner)->win[CA_NI_WIN_NI];
 	u32 v;
@@ -1664,8 +1678,7 @@ int cortina_ni_tx_publish(struct cortina_ni *ni)
 	struct net_device *ndev = ni->tx->netdev;
 	int ret;
 
-	ret = eth_register_netdev(ndev, NULL, ETH_NO_ndo_tx_timeout | ETH_NO_get_pauseparam | ETH_NO_set_pauseparam |
-					      ETH_NO_get_ringparam | ETH_NO_rx_watch);
+	ret = eth_register_netdev(ndev, &ni->ring_watch.w, 0);
 	if (ret)
 		return dev_err_probe(ni->dev, ret, "register_netdev failed\n");
 

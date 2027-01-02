@@ -1951,6 +1951,25 @@ release:
 	return err;
 }
 
+int cortina_ni_flowoffload_aft_replay(void)
+{
+	struct cn_l3e *l3e;
+	int k, i, slot, err = 0;
+
+	mutex_lock(&cn_flow_offload_mutex);	/* no install or release runs meanwhile */
+	l3e = cn_l3e;
+	for (k = CA_DMA_AFT_FIB_DYN_FIRST; l3e && l3e->dma_base && !err && k < CA_DMA_AFT_FIB_COUNT; k++) {
+		if (!l3e->aft_fib_ref[k])
+			continue;
+		slot = l3e->aft_fib_cnt[k] ? cn_aft_tpid_slot(l3e, CA_DMA_AFT_TPID_8021Q) : 0;
+		err = slot < 0 ? slot : cn_aft_fib_program(l3e, k, l3e->aft_fib_vid[k], l3e->aft_fib_cnt[k], slot);
+		for (i = 0; !err && i < 2; i++)
+			err = cn_aft_map_program(l3e, l3e->aft_fib_map[k][i], i, k);
+	}
+	mutex_unlock(&cn_flow_offload_mutex);
+	return err;
+}
+
 /* release this flow's share of the edit; clears the hardware only when the
  * last user goes away, so a second flow on the same VLAN keeps working. */
 static void cn_aft_release(struct cn_l3e *l3e, struct cn_aft_ref *ref)

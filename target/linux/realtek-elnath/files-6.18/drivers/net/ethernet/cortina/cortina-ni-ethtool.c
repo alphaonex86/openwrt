@@ -112,6 +112,7 @@ u32 cortina_ni_sampled_readl(struct cortina_ni *ni, const u64 *sample, u32 off)
 enum ca_ni_stat_src {
 	CA_ST_RX_U64,		/* u64 at @arg bytes into struct cortina_ni_rx */
 	CA_ST_TX_U64,		/* u64 at @arg bytes into struct cortina_ni_tx */
+	CA_ST_NI_U32,		/* u32 at @arg bytes into struct cortina_ni    */
 	CA_ST_NI_REG,		/* plain cumulative register at NI + @arg      */
 	CA_ST_NIHV,		/* index @arg into the read-and-clear totals   */
 	CA_ST_PORT_MIB,		/* @arg = counter id, @step = access word, i = port */
@@ -145,6 +146,8 @@ struct ca_ni_stat_grp {
 #define S_RX(f)		((u32)offsetof(struct cortina_ni_rx, f))
 #define S_TX(f)		((u32)offsetof(struct cortina_ni_tx, f))
 
+#define S_WATCH(f)	((u32)offsetof(struct cortina_ni, ring_watch.w.f))
+
 #define PORT_MIB(name, id, access)	{ "port%u_mac_" name, CA_NI_MIB_PORT_COUNT, CA_ST_PORT_MIB, id, access }
 
 static const struct ca_ni_stat_grp cortina_ni_stat_grps[] = {
@@ -174,6 +177,9 @@ static const struct ca_ni_stat_grp cortina_ni_stat_grps[] = {
 	{ "rx_pool_push_fail",		1, CA_ST_RX_U64, S_RX(push_fail) },
 	{ "rx_gphy_recoveries",		1, CA_ST_RX_U64, S_RX(recoveries) },
 	{ "rx_link_rearms",		1, CA_ST_RX_U64, S_RX(rearms) },
+	{ "rx_ring_stalls",		1, CA_ST_NI_U32, S_WATCH(rx_stalls) },
+	{ "tx_ring_timeouts",		1, CA_ST_NI_U32, S_WATCH(tx_timeouts) },
+	{ "ring_recoveries",		1, CA_ST_NI_U32, S_WATCH(recoveries) },
 	/* one flow must stay on ONE VoQ: two of these climbing during a
 	 * unidirectional run means the hardware spread it and the fixed drain
 	 * order can reorder the flow */
@@ -375,6 +381,8 @@ static u64 ca_ni_stat_value(struct cortina_ni *ni,
 			return 0;
 		return *(const u64 *)((const u8 *)ni->tx + g->arg +
 				      (size_t)i * g->step);
+	case CA_ST_NI_U32:
+		return READ_ONCE(*(const u32 *)((const u8 *)ni + g->arg));
 	case CA_ST_NI_REG:
 		if (!ni_base(ni))
 			return 0;
@@ -512,12 +520,42 @@ static void cortina_ni_get_drvinfo(struct net_device *dev,
 		sizeof(info->bus_info));
 }
 
+/* eth0 stands for every LAN socket of a chip without per-socket netdevs; where those exist, each has its own pause */
+static void cortina_ni_get_pauseparam(struct net_device *dev, struct ethtool_pauseparam *p)
+{
+	bool tx, rx;
+
+	cortina_ni_port_pause_get(cortina_ni_of_netdev(dev), 0, false, &tx, &rx);
+	p->tx_pause = tx;
+	p->rx_pause = rx;
+}
+
+static int cortina_ni_set_pauseparam(struct net_device *dev, struct ethtool_pauseparam *p)
+{
+	struct cortina_ni *ni = cortina_ni_of_netdev(dev);
+
+	if (IS_ENABLED(CONFIG_CORTINA_NI_RTL8277C) || p->autoneg)	/* the MAC's pause autosync stays off */
+		return -EOPNOTSUPP;
+	cortina_ni_lan_pause_set(ni, p->tx_pause, p->rx_pause);
+	return 0;
+}
+
+static void cortina_ni_get_ringparam(struct net_device *dev, struct ethtool_ringparam *r,
+				     struct kernel_ethtool_ringparam *kr, struct netlink_ext_ack *ack)
+{
+	r->rx_pending = r->rx_max_pending = CA_NI_RX_RING_SLOTS_PER_VOQ * CA_NI_RX_VOQ_COUNT;
+	r->tx_pending = r->tx_max_pending = CA_NI_TX_RING_SIZE;
+}
+
 const struct ethtool_ops cortina_ni_ethtool_ops = {
 	.get_drvinfo		= cortina_ni_get_drvinfo,
 	.get_link		= ethtool_op_get_link,
 	.get_link_ksettings	= phy_ethtool_get_link_ksettings,
 	.set_link_ksettings	= phy_ethtool_set_link_ksettings,
 	.nway_reset		= phy_ethtool_nway_reset,
+	.get_pauseparam		= cortina_ni_get_pauseparam,
+	.set_pauseparam		= cortina_ni_set_pauseparam,
+	.get_ringparam		= cortina_ni_get_ringparam,
 	.get_sset_count		= cortina_ni_get_sset_count,
 	.get_strings		= cortina_ni_get_strings,
 	.get_ethtool_stats	= cortina_ni_get_ethtool_stats,

@@ -59,6 +59,9 @@
 #include "gpon_log.h"	/* the protocol log: gpon_log_raw() */
 #include "gpon_mon.h"	/* the control plane as packets, gponmon0 */
 #include "gpon_timing.h"	/* /proc/gpon_timing */
+#include "eth_pon_link.h"	/* the WAN netdev's link by ethtool */
+#include "eth_regs_dump.h"	/* ethtool -d */
+#include "eth_stat_table.h"	/* ethtool -S */
 
 #define DRV_NAME		"cortina-gpon"
 
@@ -413,9 +416,7 @@ static const struct gpon_ind_tbl cg_ds_gem_tbl =
 #define CG_REG_DS_ASMBL_DROP	0x1cc	/* DS reassembly-FIFO drops              */
 #define CG_REG_BWMAP_UNCORR	0x1f8	/* BWmap uncorrectable bit errors        */
 #define CG_REG_BWMAP_CORR	0x1fc	/* BWmap corrected bit errors            */
-/* FEC block.  The five counters have no clear function in stock, so whether they
- * self-clear is NOT established -- they are published raw and labelled accordingly
- * rather than presented as cumulative totals. */
+/* FEC block; what a read does to each counter: CG_MIB_LIST. */
 #define CG_REG_FEC_CTRL		0x800
 #define CG_REG_FEC_MISC_STATUS	0x804
 #define CG_REG_FEC_CORR_BLK	0x808	/* correctable FEC blocks   */
@@ -497,6 +498,55 @@ static const char *const cg_sn_src_name[] = {
 	"NONE", "module-param", "board",
 };
 
+/* The GPON MAC's counters: name, register, width, what a read does to it. 0x080-0x088, 0x810 and 0x814 measured
+ * restarting at each read (2027-01-02); an UNPROVEN one's first count decides.
+ * cg_mib_fold() is their only reader. */
+enum cg_mib_read {
+	CG_MIB_UNPROVEN,
+	CG_MIB_RUNS,
+	CG_MIB_CLEARS,
+};
+
+#define CG_MIB_LIST(X) \
+	X(ds_bip_errors,		CG_REG_BIP_ERR_ACCUM,	32, CG_MIB_UNPROVEN) \
+	X(ds_bip_frames,		CG_REG_BIP_ERR_FRAMES,	32, CG_MIB_CLEARS) \
+	X(ds_omci_gem_frames,		CG_REG_DS_OMCI_GEM,	32, CG_MIB_CLEARS) \
+	X(ds_omci_packets,		CG_REG_DS_OMCI_PKT,	32, CG_MIB_CLEARS) \
+	X(ds_crc_errors,		CG_REG_DS_PKT_CRC,	32, CG_MIB_UNPROVEN) \
+	X(ds_undersize,			CG_REG_DS_UNDERSIZE,	32, CG_MIB_UNPROVEN) \
+	X(ds_oversize,			CG_REG_DS_OVERSIZE,	32, CG_MIB_UNPROVEN) \
+	X(ds_gem_fragment_drops,	CG_REG_GEM_FRAG_DROP,	16, CG_MIB_UNPROVEN) \
+	X(ds_gem_header_1bit,		CG_REG_GEM_1BITERR,	16, CG_MIB_UNPROVEN) \
+	X(ds_gem_header_2bit,		CG_REG_GEM_2BITERR,	16, CG_MIB_UNPROVEN) \
+	X(ds_gem_header_uncorrectable,	CG_REG_GEM_UNCORR,	16, CG_MIB_UNPROVEN) \
+	X(ds_omci_crc_errors,		CG_REG_OMCI_CRC,	16, CG_MIB_UNPROVEN) \
+	X(ds_reassembly_drops,		CG_REG_DS_ASMBL_DROP,	32, CG_MIB_UNPROVEN) \
+	X(ds_plend_errors,		CG_REG_PLEND_ERR,	16, CG_MIB_UNPROVEN) \
+	X(ds_plend_bit_errors,		CG_REG_PLEND_BITERR,	16, CG_MIB_UNPROVEN) \
+	X(us_bwmap_drops,		CG_REG_BWMAP_DROP,	16, CG_MIB_UNPROVEN) \
+	X(us_bwmap_corrected,		CG_REG_BWMAP_CORR,	16, CG_MIB_UNPROVEN) \
+	X(us_bwmap_uncorrectable,	CG_REG_BWMAP_UNCORR,	16, CG_MIB_UNPROVEN) \
+	X(fec_blocks,			CG_REG_FEC_BLK_TOTAL,	32, CG_MIB_CLEARS) \
+	X(fec_clean_blocks,		CG_REG_FEC_CLEAN_BLK,	32, CG_MIB_CLEARS) \
+	X(fec_corrected_blocks,		CG_REG_FEC_CORR_BLK,	32, CG_MIB_UNPROVEN) \
+	X(fec_uncorrectable_blocks,	CG_REG_FEC_UNCORR_BLK,	32, CG_MIB_UNPROVEN) \
+	X(fec_corrected_bytes,		CG_REG_FEC_CORR_BYTES,	32, CG_MIB_UNPROVEN)
+
+enum cg_mib_id {
+#define X(name, reg, bits, read) CG_MIB_##name,
+	CG_MIB_LIST(X)
+#undef X
+	CG_MIB_N
+};
+
+struct cg_mib {
+	spinlock_t lock;	/* one read-and-add at a time */
+	u64 total[CG_MIB_N];	/* since probe */
+	u32 last[CG_MIB_N];	/* of a register that runs on */
+	u8 proven[CG_MIB_N];	/* what the first count of an UNPROVEN one showed */
+	bool held;		/* the driver has the MAC in reset */
+};
+
 struct cortina_gpon {
 	struct device *dev;
 	void __iomem *pon;		/* ioremap of the whole PON window */
@@ -557,6 +607,7 @@ struct cortina_gpon {
 	u32 puc_ctrl_mac;		/* upstream MAC-type control frames */
 	u32 puc_len_err;		/* upstream frames failing the length check */
 	u32 puc_cnt_samples;		/* reads folded in (0 = never sampled) */
+	struct cg_mib mib;
 
 	/* Stage C: the G.988 OMCI responder + US OMCI TX */
 	struct omci_onu *omci;		/* responder context (kzalloc'd at probe) */
@@ -675,6 +726,80 @@ static bool cg_do_intr = true;
 module_param_named(intr, cg_do_intr, bool, 0444);
 MODULE_PARM_DESC(intr, "enable the GPON MAC interrupt servicing path (default on)");
 
+static inline u32 cg_mac_rd(struct cortina_gpon *cg, u32 off)
+{
+	return readl(cg->mac + off);
+}
+
+static const struct { const char *name; u16 reg; u8 bits, read; } cg_mib_src[CG_MIB_N] = {
+#define X(name, reg, bits, read) { #name, reg, bits, read },
+	CG_MIB_LIST(X)
+#undef X
+};
+
+/* A counter: a raw dump that read it could take its count away from cg_mib_fold(). */
+static bool cg_mib_owns(u32 off)
+{
+	unsigned int i;
+
+	for (i = 0; i < CG_MIB_N && cg_mib_src[i].reg != off; i++)
+		;
+	return i < CG_MIB_N;
+}
+
+/* Adds what the MAC counted since the last call; the caller holds the lock. false = the block reads all-ones. */
+static bool cg_mib_add(struct cortina_gpon *cg)
+{
+	struct cg_mib *mib = &cg->mib;
+	u32 v[CG_MIB_N], again;
+	unsigned int i;
+	u8 read;
+
+	for (i = 0; i < CG_MIB_N; i++)
+		v[i] = cg_mac_rd(cg, cg_mib_src[i].reg);
+	if (v[CG_MIB_ds_bip_frames] == U32_MAX && v[CG_MIB_fec_blocks] == U32_MAX)
+		return false;
+	for (i = 0; i < CG_MIB_N; i++) {
+		read = cg_mib_src[i].read ?: mib->proven[i];
+		if (read == CG_MIB_UNPROVEN && v[i]) {
+			again = cg_mac_rd(cg, cg_mib_src[i].reg);
+			read = again < v[i] ? CG_MIB_CLEARS : CG_MIB_RUNS;
+			v[i] = read == CG_MIB_CLEARS ? v[i] + again : again;
+			mib->proven[i] = read;
+			dev_info(cg->dev, "counter %s %s\n", cg_mib_src[i].name, read == CG_MIB_CLEARS ? "clears on read" : "runs on");
+		}
+		mib->total[i] += (v[i] - mib->last[i]) & GENMASK(cg_mib_src[i].bits - 1, 0);
+		mib->last[i] = read == CG_MIB_RUNS ? v[i] : 0;
+	}
+	return true;
+}
+
+/* -> the totals since probe. false = the MAC is in reset: nothing added. */
+static bool cg_mib_fold(struct cortina_gpon *cg, u64 *total)
+{
+	struct cg_mib *mib = &cg->mib;
+	bool live;
+
+	spin_lock(&mib->lock);
+	live = !mib->held && cg_mib_add(cg);
+	memcpy(total, mib->total, sizeof(mib->total));
+	spin_unlock(&mib->lock);
+	return live;
+}
+
+/* Around a MAC reset, which restarts every register: what it held is added first. */
+static void cg_mib_hold(struct cortina_gpon *cg, bool held)
+{
+	struct cg_mib *mib = &cg->mib;
+
+	spin_lock(&mib->lock);
+	if (held && !mib->held)
+		cg_mib_add(cg);
+	memset(mib->last, 0, sizeof(mib->last));
+	mib->held = held;
+	spin_unlock(&mib->lock);
+}
+
 /* Put the whole PON domain into a known reset state so the ...
  * dev/MEASURED-cortina-gpon.c.md sec 30. */
 static void cg_glb_reset(struct cortina_gpon *cg)
@@ -682,6 +807,7 @@ static void cg_glb_reset(struct cortina_gpon *cg)
 	void __iomem *glb = cg->glb;
 	u32 ptp_rst_n = readl(glb + CG_GLB_PON_CNTL) & CG_PON_CNTL_PTP_RST_N;	/* the clock keeps its time and rate */
 
+	cg_mib_hold(cg, true);
 	/* aal_gpon __gpon_glb_reset: SerDes power OFF first, mode ...
 	 * dev/MEASURED-cortina-gpon.c.md sec 31. */
 	writel(0x00000001, glb + CG_GLB_PSDS_INIT);	/* __psds_ad_reset: POW_PCIX=0, SerDes off */
@@ -766,6 +892,7 @@ static void cg_psds_init(struct cortina_gpon *cg)
 	writel(0x0000030e, cg->glb + CG_GLB_PON_CNTL);	/* pon_serdes/psds/ptp + puc/pdc */
 	writel(0x00000003, cg->glb + CG_GLB_GPON_CNTL);	/* ani_rst_n + gpon_rst_n: the live-clock edge */
 	mdelay(100);
+	cg_mib_hold(cg, false);
 
 	/* Drive the laser burst-enable output NOW, while the MAC is ...
 	 * dev/MEASURED-cortina-gpon.c.md sec 37. */
@@ -1479,11 +1606,6 @@ static void cg_frame_var_update(struct cortina_gpon *cg)
 		return;
 	writel((us & ~0x1ffu) | fv, cg->mac + CG_REG_US);
 	cg_log("us.frame_var = 0x%03x (t3_preamble 0x%08x)\n", fv, t3);
-}
-
-static inline u32 cg_mac_rd(struct cortina_gpon *cg, u32 off)
-{
-	return readl(cg->mac + off);
 }
 
 /* Re-lock the PON-SerDes CMU/PLL (vendor aal_psds_reset). At ...
@@ -3368,6 +3490,69 @@ static int cg_wan_set_mac(struct net_device *ndev, void *addr)
 	return rc;
 }
 
+static const struct eth_stat cg_mib_stat[] = {
+#define X(name, reg, bits, read) { #name, CG_MIB_##name * sizeof(u64) },
+	CG_MIB_LIST(X)
+#undef X
+};
+
+static int cg_wan_sset_count(struct net_device *ndev, int sset)
+{
+	return eth_stat_count(sset, ARRAY_SIZE(cg_mib_stat));
+}
+
+static void cg_wan_strings(struct net_device *ndev, u32 sset, u8 *data)
+{
+	eth_stat_strings(sset, data, cg_mib_stat, ARRAY_SIZE(cg_mib_stat));
+}
+
+static void cg_wan_stats(struct net_device *ndev, struct ethtool_stats *st, u64 *data)
+{
+	cg_mib_fold(cg_singleton, data);
+}
+
+/* MAC words with no read side effect; left out: password 0x01c, AES keys 0x030, the counters, 0x1a8 (clears on
+ * read), interrupt_top 0x0a4, the PLOAM FIFO 0x114. */
+static const struct eth_reg_range cg_mac_ranges[] = {
+	{ CG_REG_GPON_DS, 7 }, { 0x028, 2 }, { 0x070, 2 }, { 0x098, 3 }, { CG_REG_INT_TOP_EN, 27 }, { 0x128, 32 },
+	{ 0x1d0, 10 }, { CG_REG_FEC_CTRL, 2 }, { CG_REG_PUCIF_PROTECT, 1 },
+};
+
+static u32 cg_mac_reg(void *cg, u32 at)
+{
+	return cg_mac_rd(cg, at);
+}
+
+static int cg_wan_regs_len(struct net_device *ndev)
+{
+	return eth_regs_words(cg_mac_ranges, ARRAY_SIZE(cg_mac_ranges)) * 2 * sizeof(u32);
+}
+
+static void cg_wan_regs(struct net_device *ndev, struct ethtool_regs *regs, void *data)
+{
+	struct cg_mib *mib = &cg_singleton->mib;
+	bool held;
+
+	regs->version = 1;
+	spin_lock(&mib->lock);
+	held = mib->held;
+	if (!held)
+		eth_regs_pairs(cg_mac_ranges, ARRAY_SIZE(cg_mac_ranges), cg_mac_reg, cg_singleton, data);
+	spin_unlock(&mib->lock);
+	if (held)
+		netdev_warn(ndev, "no register dump: the PON MAC is in reset\n");
+}
+
+static const struct ethtool_ops cg_wan_ethtool_ops = {
+	.get_link		= ethtool_op_get_link,
+	.get_link_ksettings	= eth_pon_get_link_ksettings,
+	.get_sset_count		= cg_wan_sset_count,
+	.get_strings		= cg_wan_strings,
+	.get_ethtool_stats	= cg_wan_stats,
+	.get_regs_len		= cg_wan_regs_len,
+	.get_regs		= cg_wan_regs,
+};
+
 static const struct net_device_ops cg_wan_ops = {
 	.ndo_open		= cg_wan_open,
 	.ndo_stop		= cg_wan_stop,
@@ -3404,6 +3589,7 @@ static void cg_wan_create(struct cortina_gpon *cg)
 		return;
 	strscpy(ndev->name, "gpon0", sizeof(ndev->name));
 	ndev->netdev_ops = &cg_wan_ops;
+	ndev->ethtool_ops = &cg_wan_ethtool_ops;
 	/* The kernel's offload paths key on the FEATURE BIT, not on the presence
 	 * of .ndo_setup_tc: without it `ethtool -k` says "hw-tc-offload: off
 	 * [fixed]", nft cannot build a hardware flowtable, fw4 falls back to
@@ -3414,9 +3600,8 @@ static void cg_wan_create(struct cortina_gpon *cg)
 	eth_hw_addr_set(ndev, mac);
 	SET_NETDEV_DEV(ndev, cg->dev);
 	netif_carrier_off(ndev);
-	if (eth_register_netdev(ndev, NULL, ETH_NO_ndo_tx_timeout | ETH_NO_get_link_ksettings |
-					    ETH_NO_set_link_ksettings | ETH_NO_get_pauseparam | ETH_NO_set_pauseparam |
-					    ETH_NO_get_ethtool_stats | ETH_NO_get_ringparam | ETH_NO_get_regs | ETH_NO_rx_watch)) {
+	if (eth_register_netdev(ndev, NULL, ETH_NO_ndo_tx_timeout | ETH_NO_set_link_ksettings | ETH_NO_get_pauseparam |
+					    ETH_NO_set_pauseparam | ETH_NO_get_ringparam | ETH_NO_rx_watch)) {
 		dev_warn(cg->dev, "gpon0 register failed - no WAN netdev\n");
 		free_netdev(ndev);
 		return;
@@ -3439,41 +3624,25 @@ static void cg_read_vendor(struct cortina_gpon *cg, char out[5])
  * dev/MEASURED-cortina-gpon.c.md sec 110. */
 static void cg_show_gpon_mib(struct seq_file *m, struct cortina_gpon *cg)
 {
-	u32 bip = cg_mac_rd(cg, CG_REG_BIP_ERR);
-	u32 accum = cg_mac_rd(cg, CG_REG_BIP_ERR_ACCUM);
-	u32 frames = cg_mac_rd(cg, CG_REG_BIP_ERR_FRAMES);
-	u32 fec_total = cg_mac_rd(cg, CG_REG_FEC_BLK_TOTAL);
+	u64 t[CG_MIB_N];
+	bool live = cg_mib_fold(cg, t);
 	u32 v;
-	bool live = !(bip == U32_MAX && accum == U32_MAX &&
-		      frames == U32_MAX && fec_total == U32_MAX);
 
 	seq_printf(m,
-		   "gpon_ds_err    = %s bip=%u bip_accum=%u bip_frames=%u gem_frag_drop=%u gem_1bit=%u gem_2bit=%u gem_uncorr=%u omci_crc=%u ds_asmbl_drop=%u (accumulating, sw-cleared)\n",
+		   "gpon_ds_err    = %s bip=%u bip_accum=%llu bip_frames=%llu gem_frag_drop=%llu gem_1bit=%llu gem_2bit=%llu gem_uncorr=%llu omci_crc=%llu ds_asmbl_drop=%llu (since boot)\n",
 		   live ? "live" : "UNAVAILABLE (block reads all-ones)",
-		   bip, accum, frames,
-		   cg_mac_rd(cg, CG_REG_GEM_FRAG_DROP),
-		   cg_mac_rd(cg, CG_REG_GEM_1BITERR),
-		   cg_mac_rd(cg, CG_REG_GEM_2BITERR),
-		   cg_mac_rd(cg, CG_REG_GEM_UNCORR),
-		   cg_mac_rd(cg, CG_REG_OMCI_CRC),
-		   cg_mac_rd(cg, CG_REG_DS_ASMBL_DROP));
+		   cg_mac_rd(cg, CG_REG_BIP_ERR), t[CG_MIB_ds_bip_errors], t[CG_MIB_ds_bip_frames],
+		   t[CG_MIB_ds_gem_fragment_drops], t[CG_MIB_ds_gem_header_1bit], t[CG_MIB_ds_gem_header_2bit],
+		   t[CG_MIB_ds_gem_header_uncorrectable], t[CG_MIB_ds_omci_crc_errors], t[CG_MIB_ds_reassembly_drops]);
 	seq_printf(m,
-		   "gpon_ds_mib    = omci_gem=%u omci_pkt=%u ds_crc=%u undersize=%u oversize=%u superframe=%u (hardware DS counts)\n",
-		   cg_mac_rd(cg, CG_REG_DS_OMCI_GEM),
-		   cg_mac_rd(cg, CG_REG_DS_OMCI_PKT),
-		   cg_mac_rd(cg, CG_REG_DS_PKT_CRC),
-		   cg_mac_rd(cg, CG_REG_DS_UNDERSIZE),
-		   cg_mac_rd(cg, CG_REG_DS_OVERSIZE),
-		   cg_mac_rd(cg, CG_REG_SUPERFRAME));
+		   "gpon_ds_mib    = omci_gem=%llu omci_pkt=%llu ds_crc=%llu undersize=%llu oversize=%llu superframe=%u (since boot)\n",
+		   t[CG_MIB_ds_omci_gem_frames], t[CG_MIB_ds_omci_packets], t[CG_MIB_ds_crc_errors],
+		   t[CG_MIB_ds_undersize], t[CG_MIB_ds_oversize], cg_mac_rd(cg, CG_REG_SUPERFRAME));
 	seq_printf(m,
-		   "gpon_us_grant  = bwmap_drop=%u bwmap_corr=%u bwmap_uncorr=%u plend_err=%u plend_biterr=%u o5=%u us_omcc=%u (us_omcc UNVALIDATED)\n",
-		   cg_mac_rd(cg, CG_REG_BWMAP_DROP),
-		   cg_mac_rd(cg, CG_REG_BWMAP_CORR),
-		   cg_mac_rd(cg, CG_REG_BWMAP_UNCORR),
-		   cg_mac_rd(cg, CG_REG_PLEND_ERR),
-		   cg_mac_rd(cg, CG_REG_PLEND_BITERR),
-		   cg_mac_rd(cg, CG_REG_O5),
-		   cg_mac_rd(cg, CG_REG_US_OMCC_CNT));
+		   "gpon_us_grant  = bwmap_drop=%llu bwmap_corr=%llu bwmap_uncorr=%llu plend_err=%llu plend_biterr=%llu o5=%u us_omcc=%u (us_omcc UNVALIDATED)\n",
+		   t[CG_MIB_us_bwmap_drops], t[CG_MIB_us_bwmap_corrected], t[CG_MIB_us_bwmap_uncorrectable],
+		   t[CG_MIB_ds_plend_errors], t[CG_MIB_ds_plend_bit_errors],
+		   cg_mac_rd(cg, CG_REG_O5), cg_mac_rd(cg, CG_REG_US_OMCC_CNT));
 	/*
 	 * The hardware's own upstream-wedge witness: there is NO other witness for
 	 * "the GPON-MAC to PUC interface hung", and this one names the T-CONT.
@@ -3483,14 +3652,11 @@ static void cg_show_gpon_mib(struct seq_file *m, struct cortina_gpon *cg)
 		   "gpon_pucif_hang= %s (raw=0x%08x, tcont=%u) (latched, not cleared by this read)\n",
 		   (v & BIT(0)) ? "★ HUNG" : "no", v, (v >> 1) & 0x1f);
 	seq_printf(m,
-		   "gpon_fec       = ctrl=0x%08x status=0x%08x total=%u clean=%u corr=%u uncorr=%u corr_bytes=%u (clear semantics UNPROVEN)\n",
+		   "gpon_fec       = ctrl=0x%08x status=0x%08x total=%llu clean=%llu corr=%llu uncorr=%llu corr_bytes=%llu (since boot)\n",
 		   cg_mac_rd(cg, CG_REG_FEC_CTRL),
 		   cg_mac_rd(cg, CG_REG_FEC_MISC_STATUS),
-		   fec_total,
-		   cg_mac_rd(cg, CG_REG_FEC_CLEAN_BLK),
-		   cg_mac_rd(cg, CG_REG_FEC_CORR_BLK),
-		   cg_mac_rd(cg, CG_REG_FEC_UNCORR_BLK),
-		   cg_mac_rd(cg, CG_REG_FEC_CORR_BYTES));
+		   t[CG_MIB_fec_blocks], t[CG_MIB_fec_clean_blocks], t[CG_MIB_fec_corrected_blocks],
+		   t[CG_MIB_fec_uncorrectable_blocks], t[CG_MIB_fec_corrected_bytes]);
 }
 
 /* No cached, separately decoded LOS exists on this family yet. */
@@ -3679,14 +3845,14 @@ static int cg_proc_show(struct seq_file *m, void *v)
 
 	/* full GPON MAC block dump (nonzero) for diffing against the stock golden.
 	 * SKIP int_top (0xa4, READ-CLEARS: a cat of /proc must never eat a pending
-	 * interrupt from under the ISR).  0x80-0x94 (DS MIB) and 0x1a8 (o5 count)
-	 * are clear-on-read: dumped, but a read zeroes them. */
-	seq_puts(m, "-- MAC block (nonzero; 0xa4 skipped; 0x80-0x94/0x1a8 clear-on-read) --\n");
+	 * interrupt from under the ISR), 0x1a8 (clears on read) and the
+	 * counters, which cg_mib_fold() sums. */
+	seq_puts(m, "-- MAC block (nonzero; 0xa4, 0x1a8 and the counters skipped) --\n");
 	{
 		u32 off, val;
 
 		for (off = 0; off <= 0x1f4; off += 4) {
-			if (off == CG_REG_INT_TOP)
+			if (off == CG_REG_INT_TOP || off == CG_REG_O5 || cg_mib_owns(off))
 				continue;
 			if (off == CG_REG_AES_BANK(0)) {	/* 8 key words + mirrors: secret */
 				off = CG_REG_AES_BANK(1) + CG_AES_BANK_MIRROR + 0xc;
@@ -3940,6 +4106,7 @@ static int cortina_gpon_probe(struct platform_device *pdev)
 	spin_lock_init(&cg->omci_lock);
 	mutex_init(&cg->sn_lock);
 	spin_lock_init(&cg->puc_cnt_lock);
+	spin_lock_init(&cg->mib.lock);
 	/* The event ring and the bottom half are initialised HERE, ...
 	 * dev/MEASURED-cortina-gpon.c.md sec 117. */
 	spin_lock_init(&cg->evt_lock);
@@ -3983,6 +4150,7 @@ static int cortina_gpon_probe(struct platform_device *pdev)
 		dev_info(dev, "GLB reset regs (stock released): EPON_CNTL=0x00030000 GPON_CNTL=0x00000003 PON_CNTL=0x0000030e\n");
 
 		if (cg_do_reset) {
+			cg->mib.held = true;	/* its clock may be off: nothing to read before the reset */
 			cg_glb_reset(cg);
 			cg_psds_init(cg);
 			dev_info(dev, "GLB after: EPON=0x%08x GPON=0x%08x PON=0x%08x PSDS_INIT=0x%08x\n",
